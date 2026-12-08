@@ -1,0 +1,671 @@
+//! Main-thread window coordinator. Polling uses GPUI timers, never a Tokio block.
+use crate::{
+    AppView,
+    components::{close_command, send},
+};
+use gpui_kit::{
+    component::{Theme, ThemeMode},
+    *,
+};
+use mystocks_application::ui::WindowKind;
+use mystocks_application::ui::*;
+use mystocks_platform::{
+    hotkey::{HotkeyAction, HotkeyManager, HotkeyState},
+    modifiers::{self, Modifier},
+    raw_window_handle::HasWindowHandle,
+    threading::MainThread,
+    tray::{Tray, TrayAction, TrayEvent, TrayMouseButton, TrayOptions},
+    window::{self as native, NativeWindow},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const KINDS: [WindowKind; 7] = [
+    WindowKind::Floating,
+    WindowKind::Market,
+    WindowKind::Settings,
+    WindowKind::Chart,
+    WindowKind::HoverChart,
+    WindowKind::Constituents,
+    WindowKind::Update,
+];
+
+struct RuntimeGlobal {
+    _runtime: Entity<UiRuntime>,
+}
+impl Global for RuntimeGlobal {}
+
+struct Slot {
+    kind: WindowKind,
+    handle: Option<AnyWindowHandle>,
+    view: Option<WeakEntity<AppView>>,
+    opening: bool,
+    retry_after: Instant,
+}
+
+pub(crate) struct UiRuntime {
+    bridge: UiBridge,
+    snapshot: Arc<AppSnapshot>,
+    slots: Vec<Slot>,
+    thread: Option<MainThread>,
+    tray: Option<Tray>,
+    hotkeys: Option<HotkeyManager>,
+    bindings_signature: String,
+    tray_icon_signature: String,
+    regular: bool,
+}
+
+pub(crate) fn launch(bridge: UiBridge, cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+    let runtime = cx.new(|cx| UiRuntime::new(bridge, cx));
+    cx.set_global(RuntimeGlobal { _runtime: runtime });
+}
+
+impl UiRuntime {
+    fn new(mut bridge: UiBridge, cx: &mut Context<Self>) -> Self {
+        let snapshot = bridge.take_snapshot();
+        let thread = MainThread::new()
+            .map_err(|error| tracing::warn!(%error, "native UI unavailable"))
+            .ok();
+        let tray = thread.as_ref().and_then(|thread| {
+            Tray::new(
+                thread,
+                TrayOptions {
+                    icon: tray_source(""),
+                    window_visible: snapshot.visibility.floating,
+                    ..Default::default()
+                },
+            )
+            .map_err(|error| tracing::error!(%error, "tray initialization failed"))
+            .ok()
+        });
+        let hotkeys = thread.as_ref().and_then(|thread| {
+            HotkeyManager::new(thread)
+                .map_err(|error| tracing::warn!(%error, "global hotkeys unavailable"))
+                .ok()
+        });
+        let mut state = Self {
+            bridge,
+            snapshot,
+            thread,
+            tray,
+            hotkeys,
+            bindings_signature: String::new(),
+            tray_icon_signature: String::new(),
+            regular: false,
+            slots: KINDS
+                .into_iter()
+                .map(|kind| Slot {
+                    kind,
+                    handle: None,
+                    view: None,
+                    opening: false,
+                    retry_after: Instant::now(),
+                })
+                .collect(),
+        };
+        state.reconcile(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let running = this.update(cx, |this, cx| this.tick(cx))?;
+                if !running {
+                    break;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach_and_log_err(cx);
+        state
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.bridge.has_changed() {
+            let previous_reset = self.snapshot.position_reset_revision;
+            self.snapshot = self.bridge.take_snapshot();
+            if self.snapshot.position_reset_revision != previous_reset {
+                for slot in &mut self.slots {
+                    if matches!(slot.kind, WindowKind::Floating | WindowKind::Market) {
+                        if let Some(handle) = slot.handle.take() {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        }
+                        slot.view = None;
+                    }
+                }
+            }
+            if self.snapshot.quit {
+                cx.quit();
+                return false;
+            }
+            if let Some(tray) = self.tray.as_mut() {
+                if let Err(error) = tray.set_window_visible(self.snapshot.visibility.floating) {
+                    tracing::warn!(%error, "tray label update failed");
+                }
+                let tooltip = self
+                    .snapshot
+                    .rows
+                    .iter()
+                    .take(16)
+                    .map(|row| {
+                        let cells = row
+                            .cells
+                            .iter()
+                            .skip(2)
+                            .take(2)
+                            .map(|cell| cell.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("  ");
+                        format!("{} {}  {}", row.code, row.name, cells)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let settings_key = |key: &str| {
+                    self.snapshot
+                        .committed_settings
+                        .iter()
+                        .flat_map(|section| &section.fields)
+                        .find(|field| field.key == key)
+                        .map(|field| field.value.clone())
+                };
+                let tooltip_enabled = settings_key("appearance.tray_tooltip_enabled")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let tooltip = if tooltip_enabled {
+                    tooltip.as_str()
+                } else {
+                    "myStocks"
+                };
+                if let Err(error) = tray.set_tooltip(if tooltip.is_empty() {
+                    "myStocks · 等待行情"
+                } else {
+                    tooltip
+                }) {
+                    tracing::warn!(%error, "tray tooltip update failed");
+                }
+            }
+            self.reconcile(cx);
+        }
+        self.poll_native();
+        self.apply_passthrough(cx);
+        // Retrying only failed openings avoids a single transient native error losing a window.
+        if self.slots.iter().any(|slot| {
+            slot.handle.is_none()
+                && !slot.opening
+                && visible(&self.snapshot, slot.kind)
+                && Instant::now() >= slot.retry_after
+        }) {
+            self.reconcile(cx);
+        }
+        true
+    }
+
+    fn poll_native(&mut self) {
+        let events = self.tray.as_mut().map(Tray::drain).unwrap_or_default();
+        for event in events {
+            let command = match event {
+                TrayEvent::Action(action) => Some(match action {
+                    TrayAction::ToggleWindow => UiCommand::ToggleWindow(WindowKind::Floating),
+                    TrayAction::ToggleMarketBreadth => UiCommand::ToggleWindow(WindowKind::Market),
+                    TrayAction::Settings => UiCommand::SetWindowVisible {
+                        window: WindowKind::Settings,
+                        visible: true,
+                    },
+                    TrayAction::Reload => UiCommand::Reload,
+                    TrayAction::ResetPosition => UiCommand::ResetPosition,
+                    TrayAction::OpenDataDirectory => UiCommand::OpenDirectory("data".into()),
+                    TrayAction::OpenLogDirectory => UiCommand::OpenDirectory("log".into()),
+                    TrayAction::OpenConfigDirectory => UiCommand::OpenDirectory("config".into()),
+                    TrayAction::Quit => UiCommand::Quit,
+                }),
+                TrayEvent::Click {
+                    button: TrayMouseButton::Left,
+                    ..
+                } => Some(UiCommand::ToggleWindow(WindowKind::Floating)),
+                _ => None,
+            };
+            if let Some(command) = command {
+                send(&self.bridge, command);
+            }
+        }
+        for event in self
+            .hotkeys
+            .as_mut()
+            .map(HotkeyManager::drain)
+            .unwrap_or_default()
+        {
+            if event.state != HotkeyState::Pressed {
+                continue;
+            }
+            match event.action {
+                HotkeyAction::ToggleWindow => {
+                    send(&self.bridge, UiCommand::ToggleWindow(WindowKind::Floating))
+                }
+                HotkeyAction::ToggleMarketBreadth => {
+                    send(&self.bridge, UiCommand::ToggleWindow(WindowKind::Market))
+                }
+                HotkeyAction::SwitchGroup(index) => {
+                    let group = if index == 0 {
+                        self.snapshot.groups.iter().find(|g| g.is_all)
+                    } else {
+                        self.snapshot
+                            .groups
+                            .iter()
+                            .filter(|g| !g.is_all)
+                            .nth(index - 1)
+                    };
+                    if let Some(group) = group {
+                        send(&self.bridge, UiCommand::SelectGroup(group.name.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn reconcile(&mut self, cx: &mut Context<Self>) {
+        self.register_hotkeys();
+        let icon = self
+            .snapshot
+            .committed_settings
+            .iter()
+            .flat_map(|section| &section.fields)
+            .find(|field| field.key == "appearance.tray_icon_path")
+            .and_then(|field| field.value.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if icon != self.tray_icon_signature {
+            self.tray_icon_signature = icon.clone();
+            if let Some(tray) = self.tray.as_mut() {
+                let source = tray_source(&icon);
+                if let Err(error) =
+                    tray.set_icon(source, cfg!(target_os = "macos") && icon.is_empty())
+                {
+                    tracing::warn!(%error,"tray icon update failed");
+                }
+            }
+        }
+        let regular = self.snapshot.visibility.market
+            || self.snapshot.visibility.settings
+            || self.snapshot.visibility.chart
+            || self.snapshot.visibility.constituents
+            || self.snapshot.visibility.update;
+        if regular != self.regular {
+            self.regular = regular;
+            #[cfg(target_os = "macos")]
+            if let Some(thread) = &self.thread
+                && let Err(error) = native::set_activation_policy(
+                    thread,
+                    if regular {
+                        native::ActivationPolicy::Regular
+                    } else {
+                        native::ActivationPolicy::Accessory
+                    },
+                )
+            {
+                tracing::warn!(%error, "application activation policy failed");
+            }
+        }
+        for index in 0..self.slots.len() {
+            let kind = self.slots[index].kind;
+            let wanted = visible(&self.snapshot, kind);
+            if !wanted {
+                if let Some(handle) = self.slots[index].handle.take() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                self.slots[index].view = None;
+                continue;
+            }
+            if let Some(view) = self.slots[index]
+                .view
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+            {
+                let snapshot = self.snapshot.clone();
+                view.update(cx, |view, cx| {
+                    view.set_snapshot(snapshot, cx);
+                });
+                if let Some(handle) = self.slots[index].handle {
+                    let thread = self.thread.clone();
+                    let snapshot = self.snapshot.clone();
+                    let _ = handle.update(cx, |_, window, _| {
+                        apply_native(window, kind, &snapshot, thread.as_ref())
+                    });
+                }
+            } else if !self.slots[index].opening && Instant::now() >= self.slots[index].retry_after
+            {
+                self.open(index, cx);
+            }
+        }
+    }
+
+    fn open(&mut self, index: usize, cx: &mut Context<Self>) {
+        let kind = self.slots[index].kind;
+        self.slots[index].opening = true;
+        let snapshot = self.snapshot.clone();
+        let bridge = self.bridge.clone();
+        let thread = self.thread.clone();
+        let options = options(kind, &snapshot, cx);
+        let pending = gpui_kit::open_window(options, cx, move |window, cx| {
+            apply_native(window, kind, &snapshot, thread.as_ref());
+            let closing_bridge = bridge.clone();
+            window.on_window_should_close(cx, move |_, _| {
+                send(&closing_bridge, close_command(kind));
+                false
+            });
+            cx.new(|cx| AppView::new(kind, bridge, snapshot, window, cx))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = pending.await;
+            this.update(cx, |this, cx| {
+                this.slots[index].opening = false;
+                match result {
+                    Ok((handle, view)) => {
+                        if visible(&this.snapshot, kind) {
+                            view.update(cx, |view, cx| {
+                                view.set_snapshot(this.snapshot.clone(), cx)
+                            });
+                            this.slots[index].handle = Some(handle);
+                            this.slots[index].view = Some(view.downgrade());
+                        } else {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(?kind, %error, "window could not be opened");
+                        this.slots[index].retry_after = Instant::now() + Duration::from_secs(3);
+                    }
+                }
+            })?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn register_hotkeys(&mut self) {
+        let value = |key: &str| {
+            self.snapshot
+                .committed_settings
+                .iter()
+                .flat_map(|s| &s.fields)
+                .find(|f| f.key == key)
+                .and_then(|f| f.value.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let toggle = value("interaction.hotkey");
+        let market = value("interaction.market_breadth_hotkey");
+        let prefix = value("interaction.group_switch_hotkey_prefix");
+        let all_position = self
+            .snapshot
+            .groups
+            .iter()
+            .position(|g| g.is_all)
+            .unwrap_or(0);
+        let signature = format!(
+            "{toggle}|{market}|{prefix}|{}|{all_position}",
+            self.snapshot.groups.len()
+        );
+        if signature == self.bindings_signature {
+            return;
+        }
+        self.bindings_signature = signature;
+        if let Some(hotkeys) = self.hotkeys.as_mut() {
+            for failure in hotkeys.unregister_all() {
+                tracing::warn!(?failure, "hotkey removal failed");
+            }
+            let mut statuses = hotkeys.register_application(&toggle, &market);
+            statuses.extend(hotkeys.register_groups(
+                &prefix,
+                self.snapshot.groups.iter().filter(|g| !g.is_all).count(),
+                all_position,
+            ));
+            for status in statuses {
+                if let Some(error) = status.error {
+                    tracing::warn!(%error, shortcut = %status.binding.shortcut, "hotkey registration failed");
+                }
+            }
+        }
+    }
+
+    fn apply_passthrough(&self, cx: &mut Context<Self>) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let Some(handle) = self
+            .slots
+            .iter()
+            .find(|s| s.kind == WindowKind::Floating)
+            .and_then(|s| s.handle)
+        else {
+            return;
+        };
+        let style = &self.snapshot.floating_style;
+        let activation = style
+            .activation_key
+            .parse::<Modifier>()
+            .unwrap_or(Modifier::Control);
+        let state = modifiers::physical_state().unwrap_or_default();
+        let dragging = self
+            .slots
+            .iter()
+            .find(|s| s.kind == WindowKind::Floating)
+            .and_then(|s| s.view.as_ref())
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|view| view.read(cx).dragging);
+        let passthrough =
+            modifiers::should_passthrough(style.mouse_passthrough, activation, state, dragging);
+        let _ = handle.update(cx, |_, window, _| {
+            if let Ok(raw) = HasWindowHandle::window_handle(window)
+                && let Ok(native) = NativeWindow::from_handle(raw, thread)
+            {
+                let mouse = window.mouse_position();
+                let size = window.bounds().size;
+                let inside = mouse.x >= px(0.)
+                    && mouse.y >= px(0.)
+                    && mouse.x <= size.width
+                    && mouse.y <= size.height;
+                let enabled = passthrough || (style.mouse_passthrough && !inside && !dragging);
+                if let Err(error) = native.set_input_passthrough(enabled) {
+                    tracing::debug!(%error, "passthrough unavailable");
+                }
+            }
+        });
+    }
+}
+
+fn tray_source(value: &str) -> mystocks_platform::tray::TrayIconSource {
+    use mystocks_platform::tray::TrayIconSource;
+    let filename = value.rsplit('/').next().unwrap_or_default();
+    let executable = std::env::current_exe().ok();
+    let bundled = executable
+        .as_ref()
+        .and_then(|path| path.parent())
+        .map(|directory| {
+            if cfg!(target_os = "macos") {
+                directory.join("../Resources")
+            } else {
+                directory.to_path_buf()
+            }
+        });
+    if value.is_empty() {
+        if let Some(resources) = bundled
+            && resources.join("icon-runtime.png").exists()
+        {
+            return TrayIconSource::File(resources.join("icon-runtime.png"));
+        }
+        return TrayIconSource::File(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/icons/icon-runtime.png"),
+        );
+    }
+    if value.starts_with(":/") {
+        if let Some(resources) = bundled
+            && resources.join("tray").join(filename).exists()
+        {
+            return TrayIconSource::File(resources.join("tray").join(filename));
+        }
+        return TrayIconSource::File(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/tray")
+                .join(filename),
+        );
+    }
+    TrayIconSource::File(value.into())
+}
+
+fn visible(snapshot: &AppSnapshot, kind: WindowKind) -> bool {
+    let v = &snapshot.visibility;
+    match kind {
+        // Keep startup failures actionable even before application data is ready.
+        WindowKind::Floating => {
+            v.floating
+                || matches!(
+                    snapshot.startup,
+                    StartupState::Preparing
+                        | StartupState::Connecting { .. }
+                        | StartupState::Failed { .. }
+                )
+        }
+        WindowKind::Market => v.market,
+        WindowKind::Settings => v.settings,
+        WindowKind::Chart => v.chart,
+        WindowKind::HoverChart => v.hover_chart,
+        WindowKind::Constituents => v.constituents,
+        WindowKind::Update => v.update,
+    }
+}
+
+fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions {
+    let (width, height, title) = match kind {
+        WindowKind::Floating => (760., 280., "myStocks · 实时行情"),
+        WindowKind::Market => (1240., 820., "myStocks · 市场全景"),
+        WindowKind::Settings => (1080., 780., "myStocks · 设置"),
+        WindowKind::Chart => (1060., 720., "myStocks · 行情详情"),
+        WindowKind::HoverChart => (620., 400., "myStocks · 预览"),
+        WindowKind::Constituents => (920., 680., "myStocks · 板块成分"),
+        WindowKind::Update => (620., 520., "myStocks · 软件更新"),
+    };
+    let saved = match kind {
+        WindowKind::Floating => snapshot.floating_rect,
+        WindowKind::Market => snapshot.market_rect,
+        _ => None,
+    };
+    let mut bounds = saved
+        .filter(|r| {
+            r.width.is_finite()
+                && r.height.is_finite()
+                && r.x.is_finite()
+                && r.y.is_finite()
+                && r.width > 100.
+                && r.height > 50.
+        })
+        .map(|r| Bounds::new(point(px(r.x), px(r.y)), size(px(r.width), px(r.height))))
+        .unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx));
+    if kind == WindowKind::HoverChart
+        && let Some(anchor) = snapshot.floating_rect
+    {
+        bounds.origin = point(px(anchor.x + anchor.width + 8.), px(anchor.y));
+    }
+    if let Some(display) = cx
+        .displays()
+        .into_iter()
+        .find(|display| display.bounds().intersects(&bounds))
+        .or_else(|| cx.primary_display())
+    {
+        let available = display.visible_bounds();
+        bounds.size.width = bounds.size.width.min(available.size.width);
+        bounds.size.height = bounds.size.height.min(available.size.height);
+        if kind == WindowKind::HoverChart
+            && bounds.origin.x + bounds.size.width > available.origin.x + available.size.width
+            && let Some(anchor) = snapshot.floating_rect
+        {
+            bounds.origin.x = px(anchor.x) - bounds.size.width - px(8.);
+        }
+        bounds.origin.x = bounds.origin.x.clamp(
+            available.origin.x,
+            available.origin.x + available.size.width - bounds.size.width,
+        );
+        bounds.origin.y = bounds.origin.y.clamp(
+            available.origin.y,
+            available.origin.y + available.size.height - bounds.size.height,
+        );
+    }
+    let floating = matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: if floating {
+            None
+        } else {
+            Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            })
+        },
+        window_background: if floating {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        focus: !floating,
+        kind: if kind == WindowKind::HoverChart {
+            gpui_kit::WindowKind::PopUp
+        } else {
+            gpui_kit::WindowKind::Normal
+        },
+        show: true,
+        app_owns_titlebar_drag: floating,
+        is_resizable: !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
+        ..Default::default()
+    }
+}
+
+fn apply_native(
+    window: &mut Window,
+    kind: WindowKind,
+    snapshot: &AppSnapshot,
+    thread: Option<&MainThread>,
+) {
+    let Some(thread) = thread else {
+        return;
+    };
+    let Ok(raw) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let Ok(native_window) = NativeWindow::from_handle(raw, thread) else {
+        return;
+    };
+    let mut options = match kind {
+        WindowKind::Floating => {
+            native::WindowOptions::floating(snapshot.floating_style.always_on_top)
+        }
+        WindowKind::HoverChart => native::WindowOptions {
+            transparent: true,
+            no_activate: cfg!(target_os = "macos"),
+            show_in_taskbar: false,
+            level: native::WindowLevel::Popup,
+            space_behavior: if cfg!(target_os = "macos") {
+                native::SpaceBehavior::AllSpaces
+            } else {
+                native::SpaceBehavior::Default
+            },
+            ..Default::default()
+        },
+        _ => native::WindowOptions {
+            space_behavior: if cfg!(target_os = "macos") {
+                native::SpaceBehavior::Managed
+            } else {
+                native::SpaceBehavior::Default
+            },
+            ..Default::default()
+        },
+    };
+    if kind == WindowKind::Floating {
+        options.opacity = snapshot.floating_style.opacity.clamp(0., 1.);
+    }
+    if let Err(error) = native_window.apply(&options) {
+        tracing::warn!(%error, ?kind, "native window settings failed");
+    }
+}

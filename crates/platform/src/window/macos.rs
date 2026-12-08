@@ -1,0 +1,160 @@
+//! 所有不安全 AppKit 指针转换集中于本模块。
+use super::{ActivationPolicy, SpaceBehavior, WindowLevel, WindowOptions};
+use crate::{Error, Result, threading::MainThread};
+use objc2::runtime::NSObjectProtocol;
+use objc2::{ClassType, rc::Retained};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSColor, NSPanel, NSView, NSWindow,
+    NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
+};
+use objc2_core_graphics::{kCGFloatingWindowLevel, kCGNormalWindowLevel, kCGPopUpMenuWindowLevel};
+use std::{ffi::c_void, ptr::NonNull};
+
+pub(super) struct Window {
+    window: Retained<NSWindow>,
+}
+
+impl Window {
+    pub(super) unsafe fn from_view(pointer: NonNull<c_void>) -> Result<Self> {
+        // SAFETY: 上层 from_handle / unsafe from_raw 保证指针为仍然存活的 NSView，且已经验证主线程。
+        let view = unsafe { pointer.cast::<NSView>().as_ref() };
+        let window = view.window().ok_or_else(|| {
+            Error::InvalidWindow("NSView is not attached to an NSWindow yet".into())
+        })?;
+        Ok(Self { window })
+    }
+
+    pub(super) unsafe fn from_window(pointer: NonNull<c_void>) -> Result<Self> {
+        // SAFETY: 上层 unsafe 构造函数的契约保证指针为存活的 NSWindow；retain 在当前主线程执行。
+        let window = unsafe { Retained::retain(pointer.cast::<NSWindow>().as_ptr()) }
+            .ok_or_else(|| Error::InvalidWindow("could not retain NSWindow".into()))?;
+        Ok(Self { window })
+    }
+
+    pub(super) fn apply(&self, options: &WindowOptions) -> Result<()> {
+        if options.no_activate && !self.window.isKindOfClass(NSPanel::class()) {
+            return Err(Error::unsupported(
+                "persistent non-activation requires an NSPanel; use show(false) for a GPUI NSWindow",
+            ));
+        }
+        let mut mask = self.window.styleMask();
+        mask.set(NSWindowStyleMask::NonactivatingPanel, options.no_activate);
+        self.window.setStyleMask(mask);
+        self.window.setOpaque(!options.transparent);
+        if options.transparent {
+            self.window.setBackgroundColor(Some(&NSColor::clearColor()));
+        } else {
+            self.window
+                .setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
+        }
+        self.window.setAlphaValue(options.opacity as f64);
+        self.window
+            .setExcludedFromWindowsMenu(!options.show_in_taskbar);
+        self.window.setHidesOnDeactivate(false);
+        self.set_input_passthrough(options.input_passthrough)?;
+        let managed_flags = Behavior::CanJoinAllSpaces
+            | Behavior::MoveToActiveSpace
+            | Behavior::Managed
+            | Behavior::Transient
+            | Behavior::Stationary
+            | Behavior::ParticipatesInCycle
+            | Behavior::IgnoresCycle
+            | Behavior::FullScreenPrimary
+            | Behavior::FullScreenAuxiliary
+            | Behavior::FullScreenNone;
+        let mut behavior = self.window.collectionBehavior();
+        behavior.remove(managed_flags);
+        behavior |= match options.space_behavior {
+            SpaceBehavior::Default => Behavior::empty(),
+            SpaceBehavior::Managed => {
+                Behavior::Managed | Behavior::MoveToActiveSpace | Behavior::ParticipatesInCycle
+            }
+            SpaceBehavior::AllSpaces => {
+                Behavior::CanJoinAllSpaces
+                    | Behavior::Stationary
+                    | Behavior::IgnoresCycle
+                    | Behavior::FullScreenAuxiliary
+            }
+        };
+        self.window.setCollectionBehavior(behavior);
+        self.set_level(options.level)
+    }
+
+    pub(super) fn set_input_passthrough(&self, enabled: bool) -> Result<()> {
+        self.window.setIgnoresMouseEvents(enabled);
+        if self.window.ignoresMouseEvents() != enabled {
+            return Err(Error::native(
+                "set NSWindow input passthrough",
+                "AppKit did not retain the requested state",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_level(&self, level: WindowLevel) -> Result<()> {
+        let native_level = match level {
+            WindowLevel::Normal => kCGNormalWindowLevel,
+            WindowLevel::Topmost => kCGFloatingWindowLevel,
+            WindowLevel::Bottom => kCGNormalWindowLevel - 1,
+            WindowLevel::Popup => kCGPopUpMenuWindowLevel,
+        } as isize;
+        self.window.setLevel(native_level);
+        if level == WindowLevel::Bottom {
+            self.window.orderBack(None);
+        }
+        if self.window.level() != native_level {
+            return Err(Error::native(
+                "set NSWindow level",
+                "AppKit did not retain the requested level",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn show(&self, activate: bool) -> Result<()> {
+        if activate {
+            let thread = MainThread::new()?;
+            activate_application(&thread)?;
+            self.window.makeKeyAndOrderFront(None);
+        } else {
+            self.window.orderFrontRegardless();
+        }
+        if !self.window.isVisible() {
+            return Err(Error::native("show NSWindow", "window is still hidden"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn hide(&self) -> Result<()> {
+        self.window.orderOut(None);
+        if self.window.isVisible() {
+            return Err(Error::native("hide NSWindow", "window is still visible"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn set_activation_policy(thread: &MainThread, policy: ActivationPolicy) -> Result<()> {
+    let app = NSApplication::sharedApplication(thread.marker()?);
+    let policy = match policy {
+        ActivationPolicy::Regular => NSApplicationActivationPolicy::Regular,
+        ActivationPolicy::Accessory => NSApplicationActivationPolicy::Accessory,
+        ActivationPolicy::Prohibited => NSApplicationActivationPolicy::Prohibited,
+    };
+    if app.activationPolicy() == policy {
+        return Ok(());
+    }
+    if !app.setActivationPolicy(policy) && app.activationPolicy() != policy {
+        return Err(Error::native(
+            "set application activation policy",
+            "AppKit rejected activation policy",
+        ));
+    }
+    Ok(())
+}
+
+#[allow(deprecated)]
+pub(super) fn activate_application(thread: &MainThread) -> Result<()> {
+    NSApplication::sharedApplication(thread.marker()?).activateIgnoringOtherApps(true);
+    Ok(())
+}

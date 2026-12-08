@@ -1,0 +1,27 @@
+[package]
+name = "mystocks-ui-gpui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+
+[features]
+visual-tests = ["gpui-kit/test-support"]
+
+[[test]]
+name = "rendering"
+harness = false
+required-features = ["visual-tests"]
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+gpui-kit.workspace = true
+mystocks-application.workspace = true
+mystocks-domain.workspace = true
+mystocks-platform.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

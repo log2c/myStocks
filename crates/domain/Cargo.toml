@@ -1,0 +1,17 @@
+[package]
+name = "mystocks-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "myStocks 的纯 Rust 领域模型、配置规则与图表计算"
+
+[dependencies]
+serde.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

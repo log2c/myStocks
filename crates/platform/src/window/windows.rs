@@ -1,0 +1,236 @@
+//! Win32 不安全调用集中封装；验证 HWND 所属 UI 线程并保留无关扩展样式。
+use super::{SpaceBehavior, WindowLevel, WindowOptions};
+use crate::{Error, Result};
+use std::{ffi::c_void, io};
+use windows_sys::Win32::{
+    Foundation::{ERROR_SUCCESS, GetLastError, HWND, SetLastError},
+    Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled},
+    System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
+    UI::Controls::MARGINS,
+    UI::WindowsAndMessaging::*,
+};
+
+pub(super) struct Window {
+    hwnd: HWND,
+}
+
+impl Window {
+    pub(super) unsafe fn new(hwnd: *mut c_void) -> Result<Self> {
+        let result = Self { hwnd };
+        result.validate()?;
+        Ok(result)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut pid = 0;
+        // SAFETY: IsWindow/GetWindowThreadProcessId 接受不透明 HWND，不解引用用户指针；输出 pid 有效。
+        let tid = unsafe {
+            if IsWindow(self.hwnd) == 0 {
+                return Err(Error::InvalidWindow("HWND no longer exists".into()));
+            }
+            GetWindowThreadProcessId(self.hwnd, &mut pid)
+        };
+        // SAFETY: 两个查询均无指针参数，仅读取当前进程/线程标识。
+        if unsafe { GetCurrentProcessId() } != pid || unsafe { GetCurrentThreadId() } != tid {
+            return Err(Error::WrongThread {
+                operation: "operate on HWND owned by another process/thread",
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply(&self, options: &WindowOptions) -> Result<()> {
+        self.validate()?;
+        if options.space_behavior != SpaceBehavior::Default {
+            // macOS 的 Space 策略在 Windows 没有对应的已公开虚拟桌面置顶 API。
+            return Err(Error::unsupported(
+                "macOS Space window behavior on Windows; set SpaceBehavior::Default",
+            ));
+        }
+        let mut ex = self.ex_style()?;
+        ex = set_flag(ex, WS_EX_NOACTIVATE, options.no_activate);
+        ex = set_flag(ex, WS_EX_TOOLWINDOW, !options.show_in_taskbar);
+        ex = set_flag(ex, WS_EX_APPWINDOW, options.show_in_taskbar);
+        ex = set_flag(ex, WS_EX_TRANSPARENT, options.input_passthrough);
+        let layered = options.opacity < 1.0 || options.input_passthrough;
+        ex = set_flag(ex, WS_EX_LAYERED, layered);
+        self.set_ex_style(ex)?;
+        if layered {
+            let alpha = (options.opacity * 255.0).round() as u8;
+            // SAFETY: HWND 已验证属于当前线程；标量参数符合 LWA_ALPHA 文档。
+            if unsafe { SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA) } == 0 {
+                return Err(last_error("set window opacity"));
+            }
+        }
+        if options.transparent {
+            let mut enabled = 0;
+            // SAFETY: enabled 是有效 BOOL 输出，Dwm 函数按 HRESULT 报告失败。
+            let hr = unsafe { DwmIsCompositionEnabled(&mut enabled) };
+            if hr < 0 {
+                return Err(Error::native(
+                    "query desktop composition",
+                    format!("HRESULT {hr:#x}"),
+                ));
+            }
+            if enabled == 0 {
+                return Err(Error::unsupported(
+                    "transparent GPUI surface without DWM composition",
+                ));
+            }
+        }
+        let margin = if options.transparent { -1 } else { 0 };
+        let margins = MARGINS {
+            cxLeftWidth: margin,
+            cxRightWidth: margin,
+            cyTopHeight: margin,
+            cyBottomHeight: margin,
+        };
+        // SAFETY: 当前线程有效 HWND 与初始化完成的 MARGINS 仅在调用期间借用。
+        let hr = unsafe { DwmExtendFrameIntoClientArea(self.hwnd, &margins) };
+        if hr < 0 {
+            return Err(Error::native(
+                "set transparent window frame",
+                format!("HRESULT {hr:#x}"),
+            ));
+        }
+        self.set_level(options.level)
+    }
+
+    pub(super) fn set_input_passthrough(&self, enabled: bool) -> Result<()> {
+        self.validate()?;
+        let previous = self.ex_style()?;
+        let mut style = set_flag(previous, WS_EX_TRANSPARENT, enabled);
+        if enabled {
+            style |= WS_EX_LAYERED;
+        }
+        self.set_ex_style(style)?;
+        if enabled && previous & WS_EX_LAYERED == 0 {
+            // SAFETY: HWND 已验证，仅首次启用 layered 时设全不透明，保留既有 opacity。
+            if unsafe { SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA) } == 0 {
+                return Err(last_error("enable layered input passthrough"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_level(&self, level: WindowLevel) -> Result<()> {
+        self.validate()?;
+        if level == WindowLevel::Bottom {
+            self.position(HWND_NOTOPMOST)?;
+        }
+        self.position(match level {
+            WindowLevel::Normal => HWND_NOTOPMOST,
+            WindowLevel::Topmost | WindowLevel::Popup => HWND_TOPMOST,
+            WindowLevel::Bottom => HWND_BOTTOM,
+        })
+    }
+
+    fn position(&self, after: HWND) -> Result<()> {
+        // SAFETY: 当前线程有效 HWND，NOACTIVATE/NOMOVE/NOSIZE 不改变焦点、位置和尺寸。
+        if unsafe {
+            SetWindowPos(
+                self.hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING,
+            )
+        } == 0
+        {
+            return Err(last_error("set HWND level"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn show(&self, activate: bool) -> Result<()> {
+        self.validate()?;
+        if activate && self.ex_style()? & WS_EX_NOACTIVATE != 0 {
+            return Err(Error::invalid(
+                "activation",
+                "window has no_activate enabled",
+            ));
+        }
+        // SAFETY: 当前线程有效 HWND，ShowWindow 的返回值为之前可见状态而非错误码。
+        unsafe {
+            ShowWindow(
+                self.hwnd,
+                if activate { SW_SHOW } else { SW_SHOWNOACTIVATE },
+            );
+        }
+        // SAFETY: IsWindowVisible 对有效 HWND 只读。
+        if unsafe { IsWindowVisible(self.hwnd) } == 0 {
+            return Err(Error::native("show HWND", "window is still hidden"));
+        }
+        // SAFETY: 显式请求激活时才尝试前台切换，返回 false 必须上报。
+        if activate && unsafe { SetForegroundWindow(self.hwnd) } == 0 {
+            return Err(Error::native(
+                "activate HWND",
+                "Windows denied foreground activation",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn hide(&self) -> Result<()> {
+        self.validate()?;
+        // SAFETY: 当前线程有效 HWND，ShowWindow 返回原状态，隐藏结果单独验证。
+        unsafe {
+            ShowWindow(self.hwnd, SW_HIDE);
+        }
+        // SAFETY: 只读检查有效 HWND。
+        if unsafe { IsWindowVisible(self.hwnd) } != 0 {
+            return Err(Error::native("hide HWND", "window is still visible"));
+        }
+        Ok(())
+    }
+
+    fn ex_style(&self) -> Result<u32> {
+        // SAFETY: 当前线程 HWND 已在公开操作入口验证；先清除错误以区分合法的 0 返回值。
+        let style = unsafe {
+            SetLastError(ERROR_SUCCESS);
+            GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
+        };
+        // SAFETY: 读取当前线程最近错误。
+        if style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+            return Err(last_error("read HWND extended style"));
+        }
+        Ok(style as u32)
+    }
+
+    fn set_ex_style(&self, style: u32) -> Result<()> {
+        // SAFETY: 只修改当前线程 HWND 扩展样式，保留无关 flags，正确处理 0 旧样式值。
+        let previous = unsafe {
+            SetLastError(ERROR_SUCCESS);
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style as isize)
+        };
+        // SAFETY: 读取当前线程最近错误。
+        if previous == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+            return Err(last_error("set HWND extended style"));
+        }
+        // SAFETY: 应用缓存样式，无移动、无缩放、无激活或层级变化。
+        if unsafe {
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            )
+        } == 0
+        {
+            return Err(last_error("apply HWND extended style"));
+        }
+        Ok(())
+    }
+}
+
+fn set_flag(style: u32, flag: u32, enabled: bool) -> u32 {
+    if enabled { style | flag } else { style & !flag }
+}
+fn last_error(operation: &'static str) -> Error {
+    Error::io(operation, io::Error::last_os_error())
+}

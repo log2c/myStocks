@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/domain",
+    "crates/application",
+    "crates/tdx",
+    "crates/infrastructure",
+    "crates/platform",
+    "crates/ui-gpui",
+    "apps/mystocks",
+]
+default-members = ["apps/mystocks"]
+
+[workspace.package]
+version = "0.0.7-beta.7"
+edition = "2024"
+rust-version = "1.100"
+authors = ["myStocks contributors"]
+license-file = "LICENSE"
+repository = "https://github.com/log2c/myStocks"
+
+[workspace.dependencies]
+mystocks-domain = { path = "crates/domain" }
+mystocks-application = { path = "crates/application" }
+mystocks-tdx = { path = "crates/tdx" }
+mystocks-infrastructure = { path = "crates/infrastructure" }
+mystocks-platform = { path = "crates/platform" }
+mystocks-ui-gpui = { path = "crates/ui-gpui" }
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "socks", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tempfile = "3"
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"

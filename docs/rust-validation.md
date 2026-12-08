@@ -1,0 +1,54 @@
+# Rust 重写验收记录
+
+记录日期：2026-12-08。行为基线：`feat/rust` 的 d512531f；工具链 Rust 1.100.0，GPUI Kit 0.13.0。以下区分实际执行与尚未验证的范围。
+
+## 自动检查
+
+- `cargo fmt --all -- --check`：通过。
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`：通过。
+- `cargo test --workspace --locked --offline`：**151 passed，0 failed，3 ignored**。
+  - 桌面服务适配：19。
+  - 应用设置与状态机：2 + 14。
+  - 领域规则：32。
+  - 基础设施：31 + 7 本地 HTTP 模拟。
+  - 平台：13。
+  - TDX：10 单元 + 12 模拟服务器 + 10 协议回归 + 1 文档测试。
+  - 默认跳过项：需要真实网络的期货测试、大盘 HTTP 聚合测试、平台 GPUI 接入文档示例。两项联网测试已另外显式执行并通过。
+- `cargo build -p mystocks --release --locked --offline`：通过。
+- `cargo test -p mystocks-ui-gpui --features visual-tests --test rendering --locked --offline`：通过。
+
+## 渲染与控件
+
+通过 GPUI 自带的真实 Metal renderer 生成悬浮窗、大盘、设置和 K 线四类窗口，检查并修复页面布局留白、摘要条比例、可视高低标记和标题拖动区域。
+
+渲染测试同时派发真实控件点击，验证设置复选框与总保存、板块成分入口、市场标签页、周 K 切换产生对应应用命令。输入夹具明确标识为非实时行情，仅存在于测试功能，生产路径不使用假数据。
+
+生成图位于忽略的 `target/verification/rendered/`，不替换 README 原图。直接运行未打包程序时系统截图 API 未能捕获窗口；最终签名 `.app` 的设置和市场窗口系统截图已成功，保存为 `target/verification/settings-final-native.png` 和 `market-final-native.png`，与真实渲染器布局一致。
+
+## 真实行情
+
+最终 release 在独立数据目录下执行 `--no-cloud-sync --check`，返回 0：
+
+- 主行情和扩展行情真实协议测速、验证通过。
+- 5/5 个订阅证券有有效价格。
+- 上证指数分时 240 点。
+- 上证指数日 K **1049 根**。联测发现的 699 根截断已修复并有跨页前收连续性回归。
+- 市场宽度返回有效涨平跌计数。
+
+期货可选联网测试显式执行通过：AGL8/AUL8 下一交易日夜盘正确还原为前一自然日 21:00 开始；前交易日完整分时各 555 点、4 个区间；日/周/月各 5 根，零点保留交易日语义。内嵌日历截止 2027-12-31，缺失日期明确失败。
+
+真实大盘 HTTP 聚合测试显式执行通过：约 1.1 秒结束加载，涨/平/跌 5235/32/312、241 个趋势点、11 档 THS 直接分布、成交额 1,568,604,400,000、行业/概念各 5 条、人气榜各 30 条、涨跌停池 108/4 条，快照无错误。联测发现并修复 THS 首尾同名误标签的兼容问题，以及不同计数来源的整组合并；回归新增真实响应 fixture，未使用 TDX 回退掩盖 THS 失败。
+
+没有执行真实 Gist 上传；云同步通过本地 HTTP 模拟测试验证。调试使用 `--data-dir`，不读取或修改既有用户的自选与配置。
+
+## 原生运行与交付
+
+macOS arm64：完整二进制实际启动，系统窗口列表证实悬浮窗、设置窗口显示，悬浮窗透明度 0.9、层级 3；已生成 `.app` 和 ZIP，Info.plist、ad-hoc 签名与严格签名校验通过，包内二进制离线诊断通过。动态依赖仅为 macOS 系统库和系统框架，没有 Qt 或 Go 桥接库。
+
+Windows：`mystocks-platform` 使用真实 `x86_64-pc-windows-msvc` target 执行 `cargo check` 及 `--all-targets`，均通过，修复两处平台 cfg 问题。**没有在 Windows 上链接、运行完整 GUI 或验收焦点、穿透、多屏等行为。** CI 已配置 Windows 原生构建和回归，但本次未推送或触发远端工作流。
+
+macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍需用户桌面交互验收；渲染及纯逻辑测试不能替代。Mac 包为本地 ad-hoc 签名，未做 Developer ID 签名或公证。
+
+最终包：`target/package/MyStocks-macos-release-v0.0.7.beta7-arm64.zip`，约 13 MB，release 可执行文件约 32 MB。SHA-256：`c919c555e8c03f0361528f64add6f98a3b4a3301aff123ccade4d4deb200fb56`。
+
+旧 Qt/Go 源码及其原测试暂保留为迁移对照，不参与 Cargo 运行时。待两平台交互验收后再清理，避免删除尚需对照的实现。未提交、推送或发布。

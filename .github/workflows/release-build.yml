@@ -1,211 +1,65 @@
-name: Build Release (macOS + Windows)
+name: Build Release (Rust macOS + Windows)
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-release:
-    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
-            artifact_name: MyStocks-macos-release
-            artifact_platform: macos
+            arch: arm64
+            target: aarch64-apple-darwin
+            artifact: MyStocks-macos-arm64-release
+          - os: macos-latest
+            arch: x86_64
+            target: x86_64-apple-darwin
+            artifact: MyStocks-macos-x86_64-release
           - os: windows-latest
-            artifact_name: MyStocks-windows-release
-            artifact_platform: windows
-            qt_arch: win64_msvc2022_64
-
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+            artifact: MyStocks-windows-release
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set artifact filename
-        shell: bash
-        run: |
-          SAFE_REF="${{ github.ref_name }}"
-          SAFE_REF="${SAFE_REF//\//-}"
-          echo "ARTIFACT_FILE=MyStocks-${{ matrix.artifact_platform }}-release-${SAFE_REF}.zip" >> "$GITHUB_ENV"
-
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
         with:
-          # Qt 6.7.2 links the removed macOS AGL framework on current runners.
-          version: '6.8.3'
-          arch: ${{ matrix.qt_arch }}
-          cache: true
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+          toolchain: '1.100.0'
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
         with:
-          go-version: '1.27.x'
-          cache: false
-
-      - name: Setup MinGW for Go cgo
-        if: runner.os == 'Windows'
-        id: msys2
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          install: mingw-w64-x86_64-gcc
-          path-type: inherit
-
-      - name: Setup MSVC
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Select cgo compiler
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+          key: release-${{ matrix.target }}
+      - name: Format and business regression
         run: |
-          $mingwBin = Join-Path $env:MSYS2_LOCATION "mingw64/bin"
-          $gcc = (Join-Path $mingwBin "gcc.exe").Replace('\', '/')
-          if (!(Test-Path -Path $gcc -PathType Leaf)) {
-            throw "MinGW GCC not found: $gcc"
-          }
-          & $gcc --version
-          if ($LASTEXITCODE -ne 0) {
-            throw "MinGW GCC failed with exit code $LASTEXITCODE"
-          }
-          "CC=$gcc" >> $env:GITHUB_ENV
-          "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
-          $mingwBin >> $env:GITHUB_PATH
-
-      - name: Configure (Release)
-        shell: bash
-        run: |
-          VERSION_ARGS=()
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            VERSION_ARGS+=("-DMYSTOCKS_VERSION=${GITHUB_REF_NAME#v}")
-          fi
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cmake -S . -B build -G Ninja \
-              "${VERSION_ARGS[@]}" \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DBUILD_TESTING=OFF \
-              -DQt6_DIR="${Qt6_DIR}" \
-              -DCMAKE_CXX_COMPILER=cl \
-              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-          else
-            cmake -S . -B build -G Ninja \
-              "${VERSION_ARGS[@]}" \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DBUILD_TESTING=OFF \
-              -DQt6_DIR="${Qt6_DIR}"
-          fi
-
-      - name: Build (Release)
-        shell: bash
-        run: |
-          cmake --build build --config Release --parallel --verbose
-
-      - name: Package macOS bundle
+          cargo fmt --all -- --check
+          cargo test -p mystocks-domain -p mystocks-application -p mystocks-tdx -p mystocks-infrastructure -p mystocks-platform --locked
+      - name: Build release
+        run: cargo build -p mystocks --release --locked --target ${{ matrix.target }}
+      - name: Package macOS
         if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          APP_PATH="build/MyStocks.app"
-          if [[ ! -d "$APP_PATH" && -d "build/Release/MyStocks.app" ]]; then
-            APP_PATH="build/Release/MyStocks.app"
-          fi
-
-          if [[ ! -d "$APP_PATH" ]]; then
-            echo "MyStocks.app not found"
-            exit 1
-          fi
-
-          macdeployqt "$APP_PATH"
-
-          # The app is built for the runner's architecture, while the official Qt
-          # frameworks are universal. Thin the bundled Qt binaries to match so the
-          # release does not carry an unused CPU slice. If the app is ever built as
-          # a universal binary, this block is skipped and both slices are kept.
-          APP_BIN="$APP_PATH/Contents/MacOS/MyStocks"
-          APP_ARCHS="$(lipo -archs "$APP_BIN")"
-          echo "MyStocks architectures: $APP_ARCHS"
-          if [[ "$APP_ARCHS" == "arm64" || "$APP_ARCHS" == "x86_64" ]]; then
-            echo "Thinning bundled Qt binaries to $APP_ARCHS"
-            find "$APP_PATH" -type f -print0 | while IFS= read -r -d '' file; do
-              if lipo -info "$file" 2>/dev/null | grep -q "Architectures in the fat file"; then
-                lipo -thin "$APP_ARCHS" "$file" -output "$file.thin" &&
-                  chmod "$(stat -f '%Lp' "$file")" "$file.thin" &&
-                  mv "$file.thin" "$file"
-              fi
-            done
-          fi
-
-          # Re-sign bundled code after thinning. Sign frameworks and plugins first,
-          # then the app; avoid `--deep` so resources are never treated as code.
-          while IFS= read -r -d '' framework; do
-            codesign --force --sign - "$framework" || exit 1
-          done < <(find "$APP_PATH/Contents/Frameworks" -maxdepth 1 -type d -name "*.framework" -print0)
-          while IFS= read -r -d '' dylib; do
-            codesign --force --sign - "$dylib" || exit 1
-          done < <(find "$APP_PATH/Contents/Frameworks" -maxdepth 1 -type f -name "*.dylib" -print0)
-          while IFS= read -r -d '' plugin; do
-            codesign --force --sign - "$plugin" || exit 1
-          done < <(find "$APP_PATH/Contents/PlugIns" -type f -name "*.dylib" -print0)
-          codesign --force --sign - "$APP_PATH"
-          codesign --verify --deep --strict "$APP_PATH"
-
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "${{ env.ARTIFACT_FILE }}"
-
-      - name: Package Windows bundle
+        env:
+          MYSTOCKS_TAG: ${{ github.ref_name }}
+        run: bash scripts/package-macos.sh '${{ matrix.arch }}' --no-build
+      - name: Package Windows
         if: runner.os == 'Windows'
+        env:
+          MYSTOCKS_TAG: ${{ github.ref_name }}
         shell: pwsh
-        run: |
-          $exePath = "build/MyStocks.exe"
-          if (!(Test-Path $exePath) -and (Test-Path "build/Release/MyStocks.exe")) {
-            $exePath = "build/Release/MyStocks.exe"
-          }
-
-          if (!(Test-Path $exePath)) {
-            throw "MyStocks.exe not found"
-          }
-
-          $bundleDir = "build/windows-bundle"
-          if (Test-Path $bundleDir) {
-            Remove-Item -Recurse -Force $bundleDir
-          }
-
-          New-Item -ItemType Directory -Path $bundleDir | Out-Null
-
-          $bundleExe = Join-Path $bundleDir "MyStocks.exe"
-          Copy-Item -Path $exePath -Destination $bundleExe -Force
-
-          if (Test-Path "data.yaml") {
-            Copy-Item -Path "data.yaml" -Destination (Join-Path $bundleDir "data.yaml") -Force
-          }
-
-          $tdxDll = Join-Path (Split-Path $exePath) "mystocks_gotdx.dll"
-          if (!(Test-Path $tdxDll)) { throw "gotdx bridge DLL not found" }
-          Copy-Item -Path $tdxDll -Destination $bundleDir -Force
-          Copy-Item -Path (Join-Path (Split-Path $exePath) "gotdx-futures-calendar.db") -Destination $bundleDir -Force
-          Copy-Item -Path (Join-Path (Split-Path $exePath) "gotdx-LICENSE.txt") -Destination $bundleDir -Force
-          # MinGW's runtime dependencies, when linked dynamically by cgo.
-          foreach ($dll in @("libgcc_s_seh-1.dll", "libwinpthread-1.dll")) {
-            $runtimeDll = Join-Path $env:MINGW_BIN $dll
-            if (Test-Path $runtimeDll) { Copy-Item -Path $runtimeDll -Destination $bundleDir -Force }
-          }
-
-          # Qt Widgets uses the raster paint engine; the software OpenGL and D3D/DXC
-          # compiler DLLs are not needed and account for ~39 MB uncompressed.
-          windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --dir $bundleDir $bundleExe
-          Compress-Archive -Path "$bundleDir/*" -DestinationPath "${{ env.ARTIFACT_FILE }}" -Force
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        run: ./scripts/package-windows.ps1 -NoBuild
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ env.ARTIFACT_FILE }}
-          compression-level: 9
+          name: ${{ matrix.artifact }}
+          path: target/package/*.zip
           if-no-files-found: error
+          compression-level: 9
 
   create-release:
     needs: build-release
@@ -214,38 +68,23 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download macOS artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: MyStocks-macos-release
-
-      - name: Download Windows artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: MyStocks-windows-release
-
-      - name: Set safe ref name
-        run: |
-          SAFE_REF="${{ github.ref_name }}"
-          SAFE_REF="${SAFE_REF//\//-}"
-          echo "SAFE_REF=${SAFE_REF}" >> "$GITHUB_ENV"
-
+          pattern: MyStocks-*-release
+          merge-multiple: true
       - name: Detect prerelease
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.ref_name }}"
-          if [[ "$TAG" == *beta* || "$TAG" == *alpha* || "$TAG" == *rc* ]]; then
-            echo "IS_PRERELEASE=true" >> "$GITHUB_ENV"
+          if [[ "$RELEASE_TAG" == *beta* || "$RELEASE_TAG" == *alpha* || "$RELEASE_TAG" == *rc* ]]; then
+            printf 'prerelease=true\n' >> "$GITHUB_OUTPUT"
           else
-            echo "IS_PRERELEASE=false" >> "$GITHUB_ENV"
+            printf 'prerelease=false\n' >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: myStocks ${{ github.ref_name }}
-          draft: false
-          prerelease: ${{ env.IS_PRERELEASE }}
-          files: |
-            MyStocks-macos-release-${{ env.SAFE_REF }}.zip
-            MyStocks-windows-release-${{ env.SAFE_REF }}.zip
+          prerelease: ${{ steps.version.outputs.prerelease }}
+          files: MyStocks-*-release-*.zip

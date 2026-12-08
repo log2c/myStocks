@@ -1,0 +1,470 @@
+//! GPUI 界面适配器：只处理窗口、布局、绘制及用户输入。
+//!
+//! 后台工作通过 UiBridge 交给应用层，换用其他 UI 时无需修改领域或行情 crate。
+extern crate gpui_kit as gpui;
+
+#[cfg(feature = "visual-tests")]
+mod acceptance;
+mod charts;
+#[cfg(feature = "visual-tests")]
+pub use acceptance::render_acceptance;
+mod components;
+mod floating;
+mod market;
+mod settings;
+mod windows;
+
+use gpui_kit::Size;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    component::{input::InputState, *},
+    *,
+};
+use mystocks_application::ui::WindowKind;
+use mystocks_application::ui::*;
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
+
+/// 必须在平台主线程调用，Tokio runtime 由入口单独持有。
+pub fn run(bridge: UiBridge) -> anyhow::Result<()> {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            windows::launch(bridge, cx);
+        });
+    Ok(())
+}
+
+struct AppView {
+    kind: WindowKind,
+    bridge: UiBridge,
+    snapshot: Arc<AppSnapshot>,
+    dragging: bool,
+    press: Option<Point<Pixels>>,
+    hover_code: Option<String>,
+    hover_at: Instant,
+    reading_at: Instant,
+    reading: bool,
+    hover_control: bool,
+    floating_widths: BTreeMap<usize, f32>,
+    floating_size: Size<Pixels>,
+    flashes: BTreeMap<String, Instant>,
+    selected_section: String,
+    confirm_watch_delete: Option<String>,
+    inputs: BTreeMap<String, Entity<InputState>>,
+    settings_input_baselines: BTreeMap<String, String>,
+    _subscriptions: Vec<Subscription>,
+    search: Entity<InputState>,
+    new_group: Entity<InputState>,
+    market_tab: usize,
+    rank_tab: usize,
+    sort_column: usize,
+    sort_desc: bool,
+    chart_state: charts::ChartState,
+    last_rect: Option<WindowRect>,
+}
+
+impl AppView {
+    fn new(
+        kind: WindowKind,
+        bridge: UiBridge,
+        snapshot: Arc<AppSnapshot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码、名称或拼音"));
+        let new_group = cx.new(|cx| InputState::new(window, cx).placeholder("新分组名称"));
+        let subscription = cx.subscribe(&search, |this: &mut Self, input, event, cx| {
+            if matches!(event, input::InputEvent::Change) {
+                components::send(
+                    &this.bridge,
+                    UiCommand::Search(input.read(cx).value().to_string()),
+                );
+            }
+        });
+        let view = Self {
+            kind,
+            bridge,
+            snapshot,
+            dragging: false,
+            press: None,
+            hover_code: None,
+            hover_at: Instant::now(),
+            reading_at: Instant::now(),
+            reading: false,
+            hover_control: false,
+            floating_widths: BTreeMap::new(),
+            floating_size: size(px(1.), px(1.)),
+            flashes: BTreeMap::new(),
+            selected_section: "refresh".into(),
+            confirm_watch_delete: None,
+            inputs: BTreeMap::new(),
+            settings_input_baselines: BTreeMap::new(),
+            _subscriptions: vec![subscription],
+            search,
+            new_group,
+            market_tab: 0,
+            rank_tab: 0,
+            sort_column: 0,
+            sort_desc: true,
+            chart_state: charts::ChartState::default(),
+            last_rect: None,
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this.kind == WindowKind::Floating {
+                        let previous_reading = this.reading;
+                        this.hover_tick();
+                        if previous_reading != this.reading || !this.flashes.is_empty() {
+                            this.flashes.retain(|_, at| {
+                                at.elapsed() < std::time::Duration::from_millis(800)
+                            });
+                            cx.notify();
+                        }
+                    }
+                    if this.kind == WindowKind::HoverChart {
+                        let held = mystocks_platform::modifiers::is_pressed(
+                            mystocks_platform::modifiers::Modifier::Control,
+                        )
+                        .unwrap_or(false);
+                        if held != this.hover_control {
+                            this.hover_control = held;
+                            this.command(UiCommand::SetChartPeriod {
+                                period: if held {
+                                    ChartPeriod::Day
+                                } else {
+                                    ChartPeriod::Timeline
+                                },
+                                hover: true,
+                            });
+                        }
+                    }
+                })?;
+            }
+            #[allow(unreachable_code)]
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach_and_log_err(cx);
+        view
+    }
+
+    fn set_snapshot(&mut self, snapshot: Arc<AppSnapshot>, cx: &mut Context<Self>) {
+        if self.snapshot.floating_style.font_size != snapshot.floating_style.font_size
+            || self.snapshot.floating_style.padding != snapshot.floating_style.padding
+            || self.snapshot.floating_style.font_family != snapshot.floating_style.font_family
+        {
+            self.floating_widths.clear();
+        }
+        let blink = snapshot
+            .committed_settings
+            .iter()
+            .flat_map(|section| &section.fields)
+            .find(|field| field.key == "appearance.blink_reminder_enabled")
+            .and_then(|field| field.value.as_bool())
+            .unwrap_or(false);
+        if blink {
+            for row in &snapshot.rows {
+                if let Some(previous) = self
+                    .snapshot
+                    .rows
+                    .iter()
+                    .find(|previous| previous.code == row.code)
+                    && previous.cells.get(5).and_then(|cell| cell.value)
+                        != row.cells.get(5).and_then(|cell| cell.value)
+                    && previous.cells.get(5).and_then(|cell| cell.value).is_some()
+                {
+                    self.flashes.insert(row.code.clone(), Instant::now());
+                }
+            }
+        }
+        self.snapshot = snapshot;
+        let chart = self.current_chart().clone();
+        self.chart_state.update(&chart);
+        cx.notify();
+    }
+
+    fn current_chart(&self) -> &ChartView {
+        if self.kind == WindowKind::HoverChart {
+            &self.snapshot.hover_chart
+        } else {
+            &self.snapshot.chart
+        }
+    }
+
+    fn command(&self, command: UiCommand) {
+        components::send(&self.bridge, command);
+    }
+
+    fn hover_tick(&mut self) {
+        if !self.dragging
+            && let Some(code) = &self.hover_code
+            && self.hover_at.elapsed().as_millis()
+                >= u128::from(self.snapshot.floating_style.hover_delay_ms)
+            && (!self.snapshot.visibility.hover_chart || self.snapshot.hover_chart.code != *code)
+        {
+            let name = self
+                .snapshot
+                .rows
+                .iter()
+                .find(|row| &row.code == code)
+                .map(|row| row.name.clone())
+                .unwrap_or_default();
+            self.command(UiCommand::OpenChart {
+                code: code.clone(),
+                name,
+                period: ChartPeriod::Timeline,
+                hover: true,
+            });
+        }
+        if self.snapshot.floating_style.hover_reading
+            && self.reading_at.elapsed().as_millis()
+                >= u128::from(self.snapshot.floating_style.reading_delay_ms)
+        {
+            self.reading = self.hover_code.is_some();
+        }
+    }
+
+    fn ensure_input(
+        &mut self,
+        key: &str,
+        value: &str,
+        secret: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(input) = self.inputs.get(key) {
+            return input.clone();
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(value.to_string())
+                .masked(secret)
+        });
+        self.inputs.insert(key.into(), input.clone());
+        input
+    }
+
+    fn render_startup(&self, cx: &App) -> Div {
+        let (title, detail) = match &self.snapshot.startup {
+            StartupState::Preparing => (
+                "正在准备 myStocks",
+                "读取配置、自选和历史兼容数据".to_string(),
+            ),
+            StartupState::Connecting { message, .. } => ("正在连接行情", message.clone()),
+            StartupState::Failed { message } => ("行情准备失败", message.clone()),
+            _ => ("myStocks", self.snapshot.status.clone()),
+        };
+        components::base()
+            .p_4()
+            .gap_3()
+            .child(components::empty_state(title, detail, cx))
+            .child(
+                div()
+                    .h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(components::action_button(
+                        "startup-settings",
+                        "设置",
+                        &self.bridge,
+                        UiCommand::SetWindowVisible {
+                            window: WindowKind::Settings,
+                            visible: true,
+                        },
+                    ))
+                    .child(components::action_button(
+                        "startup-offline",
+                        "离线进入",
+                        &self.bridge,
+                        UiCommand::WorkOffline,
+                    ))
+                    .child(components::action_button(
+                        "startup-retry",
+                        "重试",
+                        &self.bridge,
+                        UiCommand::RetryStartup,
+                    )),
+            )
+    }
+
+    fn window_interactions(&self, content: Div, cx: &mut Context<Self>) -> Stateful<Div> {
+        content
+            .id("registered-window")
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, _| this.press = Some(event.position)),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseUpEvent, _, _| {
+                    if this.snapshot.floating_style.right_click_close
+                        && this.press.is_some_and(|press| {
+                            (event.position.x - press.x).abs() + (event.position.y - press.y).abs()
+                                < px(5.)
+                        })
+                    {
+                        this.command(components::close_command(this.kind));
+                    }
+                    this.press = None;
+                }),
+            )
+    }
+
+    fn render_update(&self, _: &mut Window, _cx: &mut Context<Self>) -> Div {
+        let update = &self.snapshot.update;
+        let percentage = update
+            .total
+            .filter(|total| *total > 0)
+            .map(|total| update.downloaded as f32 / total as f32)
+            .unwrap_or(0.)
+            .clamp(0., 1.);
+        let mut body = components::base()
+            .child(components::window_header(
+                "发现新版本",
+                format!("myStocks {}", update.version),
+                WindowKind::Update,
+                &self.bridge,
+            ))
+            .child(
+                div()
+                    .id("release-notes")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_5()
+                    .child(update.notes.clone()),
+            );
+        if update.downloading {
+            body = body.child(
+                div()
+                    .px_5()
+                    .py_3()
+                    .gap_2()
+                    .v_flex()
+                    .child(format!(
+                        "已下载 {} / {}",
+                        components::amount(Some(update.downloaded as f64)),
+                        update
+                            .total
+                            .map(|v| components::amount(Some(v as f64)))
+                            .unwrap_or_else(|| "未知大小".into())
+                    ))
+                    .child(
+                        div()
+                            .h(px(5.))
+                            .w_full()
+                            .rounded_full()
+                            .bg(rgb(components::BORDER))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(percentage))
+                                    .bg(rgb(components::ACCENT)),
+                            ),
+                    ),
+            );
+        }
+        if let Some(error) = &update.error {
+            body = body.child(
+                div()
+                    .px_5()
+                    .text_color(rgb(components::UP))
+                    .child(error.clone()),
+            );
+        }
+        body.child(
+            div()
+                .p_5()
+                .h_flex()
+                .gap_2()
+                .justify_end()
+                .child(components::action_button(
+                    "update-cancel",
+                    if update.downloading {
+                        "取消下载"
+                    } else {
+                        "跳过"
+                    },
+                    &self.bridge,
+                    if update.downloading {
+                        UiCommand::CancelDownload
+                    } else {
+                        UiCommand::SetWindowVisible {
+                            window: WindowKind::Update,
+                            visible: false,
+                        }
+                    },
+                ))
+                .child(components::action_button(
+                    "update-download",
+                    "更新",
+                    &self.bridge,
+                    UiCommand::DownloadUpdate { accelerated: false },
+                ))
+                .child(components::action_button(
+                    "update-proxy",
+                    "更新（国内加速）",
+                    &self.bridge,
+                    UiCommand::DownloadUpdate { accelerated: true },
+                ))
+                .when(update.path.is_some(), |this| {
+                    this.child(components::action_button(
+                        "update-open",
+                        "打开下载包",
+                        &self.bridge,
+                        UiCommand::OpenDownload,
+                    ))
+                }),
+        )
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds = window.bounds();
+        if matches!(self.kind, WindowKind::Floating | WindowKind::Market) {
+            let rect = WindowRect {
+                x: bounds.origin.x.into(),
+                y: bounds.origin.y.into(),
+                width: bounds.size.width.into(),
+                height: bounds.size.height.into(),
+            };
+            if self.last_rect.is_some_and(|previous| previous != rect) && !self.dragging {
+                self.command(UiCommand::SaveWindowRect {
+                    window: self.kind,
+                    rect,
+                });
+            }
+            self.last_rect = Some(rect);
+        }
+        if self.kind == WindowKind::Floating
+            && matches!(
+                self.snapshot.startup,
+                StartupState::Preparing
+                    | StartupState::Connecting { .. }
+                    | StartupState::Failed { .. }
+            )
+        {
+            return self.render_startup(cx).into_any_element();
+        }
+        match self.kind {
+            WindowKind::Floating => self.render_floating(window, cx).into_any_element(),
+            WindowKind::Market => {
+                let content = self.render_market(window, cx);
+                self.window_interactions(content, cx).into_any_element()
+            }
+            WindowKind::Settings => self.render_settings(window, cx).into_any_element(),
+            WindowKind::Chart | WindowKind::HoverChart => {
+                self.render_chart(window, cx).into_any_element()
+            }
+            WindowKind::Constituents => {
+                let content = self.render_constituents(window, cx);
+                self.window_interactions(content, cx).into_any_element()
+            }
+            WindowKind::Update => self.render_update(window, cx).into_any_element(),
+        }
+    }
+}

@@ -1,0 +1,182 @@
+use mystocks_domain::*;
+
+#[test]
+fn defaults_and_persisted_column_ids_match_old_app() {
+    let cfg = Config::default();
+    assert_eq!(cfg.refresh.poll_ms, 1000);
+    assert_eq!(cfg.refresh.quote_snapshot_secs, 3);
+    assert_eq!(cfg.refresh.daily_kline_refresh_secs, 2);
+    assert_eq!(cfg.chart.daily_kline_days, 60);
+    assert_eq!(cfg.chart.daily_kline_ma_periods, vec![5, 10, 20, 30]);
+    assert_eq!(cfg.chart.timeline_chart_hover_delay_ms, 500);
+    assert_eq!(cfg.chart.timeline_chart_candle_style, "hollow");
+    assert!(cfg.tdx.main_auto_select && cfg.tdx.ex_auto_select);
+    assert!(cfg.tdx.main_server_pool.is_empty() && cfg.tdx.ex_server_pool.is_empty());
+    assert_eq!(cfg.tdx.quote_source, "tdx");
+    assert!(cfg.interaction.global_right_click_close);
+    assert_eq!(QuoteColumn::BreakevenGain.id(), 8);
+    assert_eq!(QuoteColumn::RiseSpeed.id(), 9);
+    assert_eq!(
+        normalized_column_order(&[8, 8, -1, 22, 0]),
+        vec![8, 0, 1, 2, 3, 4, 5, 6, 7, 9]
+    );
+    assert_eq!(
+        normalized_column_order(&[0, 1, 2, 3, 4, 5, 6, 7, 8]).last(),
+        Some(&9)
+    );
+    assert_eq!(
+        cfg.appearance.visible_logical_columns(),
+        vec![
+            QuoteColumn::Name,
+            QuoteColumn::Price,
+            QuoteColumn::Pct,
+            QuoteColumn::RiseSpeed
+        ]
+    );
+    assert_eq!(cfg.appearance.window_rect, Rect::new(120, 120, 760, 280));
+    assert_eq!(cfg.appearance.grid_color, Color::rgba(255, 255, 255, 80));
+}
+
+#[test]
+fn network_interface_wins_and_preserves_proxy_details() {
+    let mut network = NetworkConfig {
+        network_interface: " en0 ".into(),
+        proxy_type: "SOCKS".into(),
+        proxy_host: "proxy.example".into(),
+        proxy_port: 1080,
+        proxy_user: "u".into(),
+        proxy_password: "p".into(),
+        ..NetworkConfig::default()
+    };
+    network.normalize();
+    assert_eq!(network.network_interface, "en0");
+    assert_eq!(network.proxy_type, "none");
+    assert_eq!(network.proxy_host, "proxy.example");
+    assert_eq!(network.proxy_port, 1080);
+    assert_eq!(network.proxy_password, "p");
+    assert!(!network.proxy_active());
+    network.network_interface.clear();
+    network.proxy_type = "socks".into();
+    network.normalize();
+    assert_eq!(network.proxy_type, "socks5");
+    assert!(network.proxy_active());
+    network.proxy_port = 65536;
+    network.normalize();
+    assert_eq!(network.proxy_port, 0);
+    network.proxy_type = "invalid".into();
+    network.normalize();
+    assert_eq!(network.proxy_type, "none");
+}
+
+#[test]
+fn user_agent_migration_and_session_selection_are_deterministic() {
+    let mut cfg = NetworkConfig::default();
+    assert_eq!(cfg.user_agent_mode, "random");
+    let chosen = cfg.session_user_agent(7);
+    assert!(builtin_user_agent_presets().contains(&chosen.as_str()));
+    assert_eq!(chosen, cfg.session_user_agent(7));
+    cfg.migrate_user_agent_mode(None, Some("legacy-agent/1.0"));
+    assert_eq!(cfg.user_agent_mode, "custom");
+    assert_eq!(cfg.session_user_agent(0).as_str(), "legacy-agent/1.0");
+    assert_eq!(cfg.session_user_agent(999).as_str(), "legacy-agent/1.0");
+    cfg.user_agent = "other-agent".into();
+    assert_ne!(chosen.as_str(), "other-agent");
+    cfg.migrate_user_agent_mode(Some("random"), Some("stored-custom"));
+    assert_eq!(cfg.user_agent_mode, "random");
+    assert_eq!(cfg.user_agent, "stored-custom");
+    cfg.user_agent_mode = "custom".into();
+    cfg.user_agent = " ".into();
+    cfg.normalize();
+    assert_eq!(cfg.user_agent, default_chrome100_user_agent());
+}
+
+#[test]
+fn normalization_covers_config_ranges_and_empty_ma_choice() {
+    let mut cfg = Config::default();
+    cfg.refresh.poll_ms = 1;
+    cfg.refresh.quote_snapshot_secs = 900;
+    cfg.refresh.market_breadth_refresh_secs = 1;
+    cfg.refresh.daily_kline_refresh_secs = 900;
+    cfg.appearance.opacity = -4.0;
+    cfg.appearance.transparent_background_opacity = 300;
+    cfg.appearance.floating_window_font_size = 100;
+    cfg.appearance.floating_window_padding_px = -1.0;
+    cfg.appearance.column_order = vec![9, 9, -5, 11];
+    cfg.appearance.column_max_widths.insert(0, -10);
+    cfg.chart.daily_kline_days = 900;
+    cfg.chart.timeline_chart_hover_delay_ms = 20000;
+    cfg.chart.daily_kline_ma_periods = vec![250, 10, 10, 99, 60];
+    cfg.chart.timeline_chart_candle_style = "diagonal".into();
+    cfg.tdx.quote_source = "eastmoney".into();
+    cfg.watch.hot_rank_flip_secs = 0.1;
+    cfg.watch.hot_sector_count = -4;
+    cfg.interaction.hover_reading_delay_secs = 70.0;
+    cfg.normalize();
+    assert_eq!(cfg.refresh.poll_ms, 500);
+    assert_eq!(cfg.refresh.quote_snapshot_secs, 300);
+    assert_eq!(cfg.refresh.market_breadth_refresh_secs, 10);
+    assert_eq!(cfg.refresh.daily_kline_refresh_secs, 300);
+    assert_eq!(cfg.appearance.opacity, 0.2);
+    assert_eq!(cfg.appearance.transparent_background_opacity, 100);
+    assert_eq!(cfg.appearance.floating_window_font_size, 72);
+    assert_eq!(cfg.appearance.floating_window_padding_px, 0.0);
+    assert_eq!(
+        cfg.appearance.column_order,
+        vec![9, 0, 1, 2, 3, 4, 5, 6, 7, 8]
+    );
+    assert_eq!(cfg.appearance.column_max_widths[&0], 0);
+    assert_eq!(cfg.chart.daily_kline_days, 800);
+    assert_eq!(cfg.chart.timeline_chart_hover_delay_ms, 10000);
+    assert_eq!(cfg.chart.daily_kline_ma_periods, vec![10, 60, 250]);
+    assert_eq!(cfg.chart.timeline_chart_candle_style, "hollow");
+    assert_eq!(cfg.tdx.quote_source, "tdx");
+    assert_eq!(cfg.watch.hot_rank_flip_secs, 0.5);
+    assert_eq!(cfg.watch.hot_sector_count, 1);
+    assert_eq!(cfg.interaction.hover_reading_delay_secs, 60.0);
+    cfg.chart.daily_kline_ma_periods.clear();
+    cfg.chart.daily_kline_days = 0;
+    cfg.chart.timeline_chart_hover_delay_ms = -1;
+    cfg.normalize();
+    assert!(cfg.chart.daily_kline_ma_periods.is_empty());
+    assert_eq!(cfg.chart.daily_kline_days, 1);
+    assert_eq!(cfg.chart.timeline_chart_hover_delay_ms, 0);
+    let once = cfg.clone();
+    cfg.normalize();
+    assert_eq!(cfg, once);
+}
+
+#[test]
+fn persistence_requires_explicit_token_opt_in_and_keeps_runtime_token() {
+    let mut cfg = Config::default();
+    cfg.tdx.token = "session-secret".into();
+    assert!(cfg.for_persistence().tdx.token.is_empty());
+    assert_eq!(cfg.tdx.token, "session-secret");
+    cfg.tdx.remember_token = true;
+    assert_eq!(cfg.for_persistence().tdx.token, "session-secret");
+}
+
+#[test]
+fn nonfinite_config_values_fall_back_and_color_alpha_roundtrips() {
+    let mut cfg = Config::default();
+    cfg.appearance.opacity = f64::NAN;
+    cfg.interaction.hover_reading_delay_secs = f64::INFINITY;
+    cfg.watch.hot_rank_flip_secs = f64::NAN;
+    cfg.normalize();
+    assert_eq!(cfg.appearance.opacity, 0.9);
+    assert_eq!(cfg.interaction.hover_reading_delay_secs, 1.0);
+    assert_eq!(cfg.watch.hot_rank_flip_secs, 2.6);
+    assert_eq!(
+        Color::parse_hex("#8c244867").unwrap(),
+        Color::rgba(36, 72, 103, 140)
+    );
+    assert_eq!(
+        Color::parse_hex("#d66823").unwrap(),
+        Config::default().appearance.cost_line_color
+    );
+    assert_eq!(Color::parse_hex("#abc").unwrap(), Color::rgb(170, 187, 204));
+    assert!(Color::parse_hex("#１２３").is_err());
+    assert_eq!(
+        Color::parse_hex(&Color::rgba(36, 72, 103, 140).to_hex_argb()).unwrap(),
+        Color::rgba(36, 72, 103, 140)
+    );
+}
