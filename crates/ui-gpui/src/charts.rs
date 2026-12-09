@@ -604,10 +604,23 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
         })
 }
 
+fn candle_change_to_latest(chart: &ChartView, index: usize) -> Option<f64> {
+    if chart.period.is_timeline() {
+        return None;
+    }
+    let reference = chart.candles.get(index)?.close;
+    let latest = chart.candles.last()?.close;
+    chart_change(
+        Some(latest).filter(|value| value.is_finite() && *value > 0.),
+        Some(reference),
+    )
+}
+
 fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) -> Stateful<Div> {
     let bar = selected.and_then(|index| chart.candles.get(index));
     let reference = selected.and_then(|index| candle_reference(chart, index));
     let change = chart_change(bar.map(|bar| bar.close), reference);
+    let to_latest = selected.and_then(|index| candle_change_to_latest(chart, index));
     let (period_label, change_label) = chart_period_labels(chart.period);
     let mut metrics = vec![
         ("开", number(bar.map(|bar| bar.open), 3)),
@@ -663,6 +676,13 @@ fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) ->
                         .flex_shrink_0()
                         .text_color(chart_change_color(chart, change))
                         .child(format!("{change_label} {}", percent(change))),
+                )
+                .child(
+                    div()
+                        .id("chart-selected-to-now")
+                        .flex_shrink_0()
+                        .text_color(chart_change_color(chart, to_latest))
+                        .child(format!("至今涨幅 {}", percent(to_latest))),
                 ),
         )
         .child(if compact {
@@ -1510,9 +1530,9 @@ fn text(window: &mut Window, cx: &mut App, position: Point<Pixels>, value: Strin
 #[cfg(test)]
 mod tests {
     use super::{
-        Candle, ChartPeriod, ChartView, breadth_count_label, breadth_count_step, candle_reference,
-        chart_change, chart_period_labels, price_axis_range, timeline_data_range,
-        timeline_price_extrema,
+        Candle, ChartPeriod, ChartView, breadth_count_label, breadth_count_step,
+        candle_change_to_latest, candle_reference, chart_change, chart_period_labels,
+        price_axis_range, timeline_data_range, timeline_price_extrema,
     };
     use mystocks_application::ui::TimelinePoint;
 
@@ -1555,6 +1575,41 @@ mod tests {
         assert_eq!(candle_reference(&chart, 1), None);
         assert_eq!(candle_reference(&chart, chart.candles.len()), None);
         assert_eq!(chart_period_labels(ChartPeriod::Timeline).1, "日涨幅");
+    }
+
+    #[test]
+    fn selected_kline_return_uses_selected_close_and_latest_loaded_close() {
+        let mut chart = ChartView {
+            candles: vec![
+                Candle {
+                    close: 100.,
+                    ..Default::default()
+                },
+                Candle {
+                    close: 120.,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        for period in [ChartPeriod::Day, ChartPeriod::Week, ChartPeriod::Month] {
+            chart.period = period;
+            assert_eq!(candle_change_to_latest(&chart, 0), Some(20.));
+            assert_eq!(candle_change_to_latest(&chart, 1), Some(0.));
+            assert_eq!(candle_change_to_latest(&chart, 2), None);
+            chart.candles[1].close = 80.;
+            assert_eq!(candle_change_to_latest(&chart, 0), Some(-20.));
+            chart.candles[1].close = 120.;
+        }
+        for close in [0., -1., f64::NAN, f64::INFINITY] {
+            chart.candles[0].close = close;
+            assert_eq!(candle_change_to_latest(&chart, 0), None);
+        }
+        chart.candles[0].close = 100.;
+        chart.candles[1].close = 0.;
+        assert_eq!(candle_change_to_latest(&chart, 0), None);
+        chart.period = ChartPeriod::FiveDay;
+        assert_eq!(candle_change_to_latest(&chart, 0), None);
     }
 
     #[test]
