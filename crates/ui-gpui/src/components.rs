@@ -115,6 +115,8 @@ pub(crate) fn window_header(
         .border_color(rgb(BORDER))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .v_flex()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, on_drag)
