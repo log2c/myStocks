@@ -7,6 +7,7 @@ use windows_sys::Win32::{
     Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled},
     System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::Controls::MARGINS,
+    UI::Input::KeyboardAndMouse::ReleaseCapture,
     UI::WindowsAndMessaging::*,
 };
 
