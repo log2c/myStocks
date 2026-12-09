@@ -449,6 +449,26 @@ mod tests {
         assert_eq!(config, original);
     }
     #[test]
+    fn interface_selection_works_while_a_proxy_is_configured() {
+        let mut config = Config::default();
+        config.network.proxy_type = "http".into();
+        config.network.proxy_host = "127.0.0.1".into();
+        config.network.proxy_port = 8080;
+        let field = sections(&config)
+            .into_iter()
+            .flat_map(|section| section.fields)
+            .find(|field| field.key == "network.network_interface")
+            .unwrap();
+        assert!(
+            field.enabled,
+            "interface selection must not be disabled by a proxy"
+        );
+        set_value(&mut config, "network.network_interface", json!("en0")).unwrap();
+        assert_eq!(config.network.network_interface, "en0");
+        assert_eq!(config.network.proxy_type, "none");
+    }
+
+    #[test]
     fn empty_ma_selection_is_preserved() {
         let mut config = Config::default();
         set_value(&mut config, "chart.daily_kline_ma_periods", json!([])).unwrap();

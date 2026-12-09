@@ -72,3 +72,11 @@ macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍�
 - 目录与期货联网 smoke：上证证券数 28046、证券列表、板块 560、扩展目录 112349、搜索命中均通过；AGL8/AUL8 夜盘分时按交易日正确归并，日/周/月 K 线各 5 根通过。
 
 本次网络复验覆盖主/扩展行情、分时、K 线、宽度和推送。macOS 原生窗口、代理真实上游、Windows 与发布打包未在本次迁移中重新执行；连接池替换后的桌面交互仍需按上文桌面验收项人工确认。
+
+## 窗口与网卡修复（2026-12-09 晚）
+
+- 启动 splash 改为 420×210 紧凑窗口，保留悬浮窗已保存位置；启动完成后由悬浮窗内容恢复尺寸。
+- 设置、大盘、图表、成分、更新窗口移除系统标题栏，统一使用应用内关闭按钮；标题区新增自定义拖动，macOS/Windows 原生补回无边框窗口的缩放能力。
+- 新建窗口显式 order-front/activate；macOS 实测窗口进入 WindowServer 屏幕列表（此前只存在窗口对象但在屏幕外/不可见）。
+- 网卡选择：设置页不再在代理启用时禁用网卡按钮；选择网卡会按既有配置规则关闭代理。TDX 链路实测 `en0` 正常、`lo0` 无可用服务器，启动与运行时 re-configure 均生效。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（150 passed，3 ignored）通过；Rust checks 与 Windows/macOS release 构建均成功。
