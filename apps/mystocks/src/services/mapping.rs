@@ -360,7 +360,14 @@ fn server_pool(
     let mut seen = BTreeSet::new();
     let mut servers = Vec::new();
     for address in addresses {
-        let server = tdx::Server::parse(address).map_err(tdx_error)?;
+        let mut server = tdx::Server::parse(address).map_err(tdx_error)?;
+        if server.name.is_empty()
+            && let Some(default) = defaults
+                .iter()
+                .find(|default| default.address() == server.address())
+        {
+            server.name = default.name.clone();
+        }
         if seen.insert(server.address()) {
             servers.push(server);
         }

@@ -96,6 +96,17 @@ impl Window {
         self.set_level(options.level)
     }
 
+    pub(super) fn begin_drag(&self) -> Result<()> {
+        self.validate()?;
+        // SAFETY: HWND belongs to this UI thread. WM_NCLBUTTONDOWN is the
+        // standard borderless-window drag path and blocks until the drag ends.
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        }
+        Ok(())
+    }
+
     pub(super) fn set_resizable(&self, resizable: bool) -> Result<()> {
         self.validate()?;
         // GPUI creates a borderless window for `titlebar: None`; restore the

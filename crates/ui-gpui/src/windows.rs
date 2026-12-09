@@ -189,7 +189,7 @@ impl UiRuntime {
             }
             self.reconcile(cx);
         }
-        self.poll_native();
+        self.poll_native(cx);
         self.apply_passthrough(cx);
         // Retrying only failed openings avoids a single transient native error losing a window.
         if self.slots.iter().any(|slot| {
@@ -203,7 +203,7 @@ impl UiRuntime {
         true
     }
 
-    fn poll_native(&mut self) {
+    fn poll_native(&mut self, cx: &mut Context<Self>) {
         let events = self.tray.as_mut().map(Tray::drain).unwrap_or_default();
         for event in events {
             let command = match event {
@@ -219,6 +219,9 @@ impl UiRuntime {
                     TrayAction::OpenDataDirectory => UiCommand::OpenDirectory("data".into()),
                     TrayAction::OpenLogDirectory => UiCommand::OpenDirectory("log".into()),
                     TrayAction::OpenConfigDirectory => UiCommand::OpenDirectory("config".into()),
+                    // Quit is user intent with the highest priority. Do not wait
+                    // for another snapshot round-trip; the application task still
+                    // receives the command for ordered shutdown.
                     TrayAction::Quit => UiCommand::Quit,
                 }),
                 TrayEvent::Click {
@@ -228,7 +231,12 @@ impl UiRuntime {
                 _ => None,
             };
             if let Some(command) = command {
+                let quit = matches!(command, UiCommand::Quit);
                 send(&self.bridge, command);
+                if quit {
+                    cx.quit();
+                    return;
+                }
             }
         }
         for event in self
@@ -548,7 +556,7 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         WindowKind::Floating if starting => (420., 210.),
         WindowKind::Floating => (760., 280.),
         WindowKind::Market => (1240., 820.),
-        WindowKind::Settings => (1080., 780.),
+        WindowKind::Settings => (960., 680.),
         WindowKind::Chart => (1060., 720.),
         WindowKind::HoverChart => (620., 400.),
         WindowKind::Constituents => (920., 680.),
@@ -633,7 +641,10 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         },
         show: true,
         app_owns_titlebar_drag: true,
-        is_resizable: !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
+        is_resizable: !matches!(
+            kind,
+            WindowKind::Floating | WindowKind::HoverChart | WindowKind::Settings
+        ),
         ..Default::default()
     }
 }
@@ -684,8 +695,10 @@ fn apply_native(
     if let Err(error) = native_window.apply(&options) {
         tracing::warn!(%error, ?kind, "native window settings failed");
     }
-    if !matches!(kind, WindowKind::Floating | WindowKind::HoverChart)
-        && let Err(error) = native_window.set_resizable(true)
+    if !matches!(
+        kind,
+        WindowKind::Floating | WindowKind::HoverChart | WindowKind::Settings
+    ) && let Err(error) = native_window.set_resizable(true)
     {
         tracing::warn!(%error, ?kind, "native window resize support failed");
     }
@@ -693,6 +706,22 @@ fn apply_native(
 
 /// A newly created window has to be ordered front explicitly. `orderFront`
 /// alone can leave an accessory app's startup window behind the active app.
+/// Starts a window move on the platform that owns it. Windows needs the native
+/// `WM_NCLBUTTONDOWN` path; GPUI's `start_window_move` is a no-op there.
+pub(crate) fn start_window_drag(window: &mut Window) {
+    #[cfg(windows)]
+    {
+        if let Ok(thread) = MainThread::new()
+            && let Ok(raw) = HasWindowHandle::window_handle(window)
+            && let Ok(native_window) = NativeWindow::from_handle(raw, &thread)
+            && native_window.begin_drag().is_ok()
+        {
+            return;
+        }
+    }
+    window.start_window_move();
+}
+
 fn show_native(window: &mut Window, kind: WindowKind, thread: Option<&MainThread>) {
     let Some(thread) = thread else {
         return;

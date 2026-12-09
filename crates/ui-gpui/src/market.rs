@@ -334,8 +334,9 @@ impl AppView {
                         .child(left)
                         .child(right),
                 );
-        let drag = cx
-            .listener(|_: &mut AppView, _: &MouseDownEvent, window, _| window.start_window_move());
+        let drag = cx.listener(|_: &mut AppView, _: &MouseDownEvent, window, _| {
+            crate::windows::start_window_drag(window)
+        });
         base()
             .child(window_header(
                 "市场全景",
@@ -365,8 +366,9 @@ impl AppView {
         let bridge = self.bridge.clone();
         let code = view.code.clone();
         let name = view.name.clone();
-        let drag = cx
-            .listener(|_: &mut AppView, _: &MouseDownEvent, window, _| window.start_window_move());
+        let drag = cx.listener(|_: &mut AppView, _: &MouseDownEvent, window, _| {
+            crate::windows::start_window_drag(window)
+        });
         base()
             .child(window_header(
                 view.name.clone(),

@@ -19,6 +19,21 @@ impl Services {
                 .map_err(mapping::infrastructure_error)?;
             let mut watchlist = data.watchlist;
             let mut config = configuration.config;
+            // The Qt app always showed the SDK's built-in node pool even when
+            // the saved pool was empty/@Invalid(). Materialize those nodes so
+            // the Rust settings page exposes the same migration result.
+            if config.tdx.main_server_pool.is_empty() {
+                config.tdx.main_server_pool = tdx::default_main_servers()
+                    .iter()
+                    .map(tdx::Server::address)
+                    .collect();
+            }
+            if config.tdx.ex_server_pool.is_empty() {
+                config.tdx.ex_server_pool = tdx::default_extended_servers()
+                    .iter()
+                    .map(tdx::Server::address)
+                    .collect();
+            }
             if !data.group_all_position_present {
                 watchlist.group_all_position =
                     (config.watch.group_all_position.max(0) as usize).min(watchlist.groups.len());

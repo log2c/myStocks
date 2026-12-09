@@ -165,7 +165,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
     for (kind, filename, width, height) in [
         (WindowKind::Floating, "floating.png", 480., 220.),
         (WindowKind::Market, "market.png", 1240., 820.),
-        (WindowKind::Settings, "settings.png", 1080., 780.),
+        (WindowKind::Settings, "settings.png", 960., 680.),
         (WindowKind::Chart, "chart.png", 1060., 720.),
     ] {
         let mut cx = HeadlessAppContext::with_platform(

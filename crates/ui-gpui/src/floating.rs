@@ -115,7 +115,7 @@ impl AppView {
                     this.command(UiCommand::CloseChart { hover: true });
                     this.command(UiCommand::CloseChart { hover: false });
                     if event.click_count == 1 && !cfg!(feature = "visual-tests") {
-                        window.start_window_move();
+                        crate::windows::start_window_drag(window);
                     }
                     cx.notify();
                 }),

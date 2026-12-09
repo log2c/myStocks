@@ -322,8 +322,9 @@ impl AppView {
             .map(|total| update.downloaded as f32 / total as f32)
             .unwrap_or(0.)
             .clamp(0., 1.);
-        let drag = cx
-            .listener(|_: &mut AppView, _: &MouseDownEvent, window, _| window.start_window_move());
+        let drag = cx.listener(|_: &mut AppView, _: &MouseDownEvent, window, _| {
+            crate::windows::start_window_drag(window)
+        });
         let mut body = components::base()
             .child(components::window_header(
                 "发现新版本",

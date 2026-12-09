@@ -75,7 +75,7 @@ impl AppView {
                         div()
                             .id("chart-drag-region")
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.start_window_move()
+                                crate::windows::start_window_drag(window)
                             })
                             .v_flex()
                             .gap_1()

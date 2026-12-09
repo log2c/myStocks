@@ -235,6 +235,20 @@ impl<'a> NativeWindow<'a> {
         Err(Error::unsupported("native window options"))
     }
 
+    /// Starts a native window move (Windows borderless windows cannot use GPUI's
+    /// fallback, which is a no-op on that platform).
+    pub fn begin_drag(&self) -> Result<()> {
+        self.thread.check("start native window drag")?;
+        #[cfg(windows)]
+        {
+            self.inner.begin_drag()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(Error::unsupported("native window drag"))
+        }
+    }
+
     /// Enables or disables user resizing for windows created without a system titlebar.
     pub fn set_resizable(&self, resizable: bool) -> Result<()> {
         self.thread.check("set native window resizable")?;

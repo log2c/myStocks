@@ -83,6 +83,28 @@ async fn offline_load_and_diagnostics_never_build_network_services() {
 }
 
 #[tokio::test]
+async fn empty_node_pool_materializes_the_builtin_servers() {
+    let directory = IsolatedDirectory::new();
+    let services = directory.services();
+    let loaded = services.load().await.unwrap();
+    assert_eq!(
+        loaded.config.tdx.main_server_pool,
+        tdx::default_main_servers()
+            .iter()
+            .map(tdx::Server::address)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        loaded.config.tdx.ex_server_pool,
+        tdx::default_extended_servers()
+            .iter()
+            .map(tdx::Server::address)
+            .collect::<Vec<_>>()
+    );
+    services.shutdown().await;
+}
+
+#[tokio::test]
 async fn malformed_local_documents_are_retained_byte_for_byte() {
     let directory = IsolatedDirectory::new();
     let services = directory.services();

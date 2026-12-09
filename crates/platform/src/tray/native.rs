@@ -1,7 +1,12 @@
 use super::*;
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
 };
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -32,6 +37,7 @@ impl Drop for Lease {
 pub(super) struct Tray {
     icon: TrayIcon,
     actions: HashMap<MenuId, TrayAction>,
+    events: mpsc::Receiver<MenuEvent>,
     toggle: MenuItem,
     labels: TrayLabels,
     warnings: Vec<String>,
@@ -75,6 +81,27 @@ impl Tray {
             TrayAction::OpenConfigDirectory,
         );
         let quit = item(&options.labels.quit, TrayAction::Quit);
+        let quit_id = quit.id().clone();
+        let (event_tx, event_rx) = mpsc::channel();
+        let event_tx = Arc::new(Mutex::new(event_tx));
+        MenuEvent::set_event_handler(Some(Arc::new({
+            let event_tx = event_tx.clone();
+            move |event| {
+                let is_quit = event.id == quit_id;
+                if let Ok(sender) = event_tx.lock() {
+                    let _ = sender.send(event);
+                }
+                if is_quit {
+                    // The tray can be the only live UI surface. If the GPUI
+                    // poll loop is parked or blocked, still honor the highest
+                    // priority quit request instead of leaving a stuck process.
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_secs(2));
+                        std::process::exit(0);
+                    });
+                }
+            }
+        })));
         let settings_menu = Submenu::new(&options.labels.settings_group, true);
         settings_menu
             .append_items(&[&settings, &reset, &reload])
@@ -120,6 +147,7 @@ impl Tray {
         Ok(Self {
             icon,
             actions,
+            events: event_rx,
             toggle,
             labels: options.labels,
             warnings,
@@ -128,7 +156,7 @@ impl Tray {
     }
 
     pub(super) fn try_recv(&mut self) -> Option<TrayEvent> {
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
+        while let Ok(event) = self.events.try_recv() {
             if let Some(action) = self.actions.get(&event.id) {
                 return Some(TrayEvent::Action(*action));
             }

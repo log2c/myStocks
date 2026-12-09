@@ -283,8 +283,9 @@ impl AppView {
                 body
             }
         };
-        let drag = cx
-            .listener(|_: &mut AppView, _: &MouseDownEvent, window, _| window.start_window_move());
+        let drag = cx.listener(|_: &mut AppView, _: &MouseDownEvent, window, _| {
+            crate::windows::start_window_drag(window)
+        });
         base()
             .child(window_header(
                 "设置",
