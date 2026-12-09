@@ -1,15 +1,22 @@
 //! Win32 不安全调用集中封装；验证 HWND 所属 UI 线程并保留无关扩展样式。
 use super::{SpaceBehavior, WindowLevel, WindowOptions};
 use crate::{Error, Result};
-use std::{ffi::c_void, io};
+use std::{
+    ffi::c_void,
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use windows_sys::Win32::{
-    Foundation::{ERROR_SUCCESS, GetLastError, HWND, SetLastError},
+    Foundation::{ERROR_SUCCESS, GetLastError, HWND, POINT, RECT, SetLastError},
     Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled},
     System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::Controls::MARGINS,
-    UI::Input::KeyboardAndMouse::ReleaseCapture,
+    UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
     UI::WindowsAndMessaging::*,
 };
+
+static WINDOW_DRAGGING: AtomicBool = AtomicBool::new(false);
 
 pub(super) struct Window {
     hwnd: HWND,
@@ -99,12 +106,65 @@ impl Window {
 
     pub(super) fn begin_drag(&self) -> Result<()> {
         self.validate()?;
-        // SAFETY: HWND belongs to this UI thread. WM_NCLBUTTONDOWN is the
-        // standard borderless-window drag path and blocks until the drag ends.
-        unsafe {
-            ReleaseCapture();
-            SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        if WINDOW_DRAGGING.swap(true, Ordering::AcqRel) {
+            return Ok(());
         }
+        let mut cursor = POINT { x: 0, y: 0 };
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: HWND was validated above; both calls only write the supplied
+        // structs and do not retain pointers.
+        let cursor_ok = unsafe { GetCursorPos(&mut cursor) } != 0;
+        let rect_ok = unsafe { GetWindowRect(self.hwnd, &mut rect) } != 0;
+        if !cursor_ok || !rect_ok {
+            WINDOW_DRAGGING.store(false, Ordering::Release);
+            return Err(last_error("read drag origin"));
+        }
+        let offset_x = cursor.x - rect.left;
+        let offset_y = cursor.y - rect.top;
+        let hwnd = self.hwnd as usize;
+        // Do not run the native modal move loop from inside GPUI's input
+        // callback. Move the window on a small polling thread instead; this
+        // avoids re-entrant window-procedure calls and keeps the UI responsive.
+        std::thread::spawn(move || {
+            loop {
+                // SAFETY: GetAsyncKeyState has no pointer arguments. The high
+                // bit (negative i16) means the left button is still down.
+                if unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } >= 0 {
+                    break;
+                }
+                let mut point = POINT { x: 0, y: 0 };
+                // SAFETY: point is a valid output struct; HWND validity is
+                // checked below before every window mutation.
+                if unsafe { GetCursorPos(&mut point) } == 0 {
+                    break;
+                }
+                let hwnd = hwnd as HWND;
+                // SAFETY: read-only window existence check on the opaque handle.
+                if unsafe { IsWindow(hwnd) } == 0 {
+                    break;
+                }
+                // SAFETY: HWND is still alive; SetWindowPos only moves the
+                // window and all other flags preserve size, z-order and focus.
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        point.x - offset_x,
+                        point.y - offset_y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            WINDOW_DRAGGING.store(false, Ordering::Release);
+        });
         Ok(())
     }
 
