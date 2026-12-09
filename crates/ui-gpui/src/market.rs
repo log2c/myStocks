@@ -381,26 +381,37 @@ impl AppView {
                                 ),
                                 TEXT,
                             ))
-                            .child(summary_card("两市成交额", amount(summary.turnover), ACCENT)),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .flex_wrap()
-                            .gap_4()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(format!("昨日成交 {}", amount(summary.previous_turnover)))
-                            .child(format!(
-                                "成交增量 {}",
-                                amount(
-                                    summary
-                                        .turnover
-                                        .zip(summary.previous_turnover)
-                                        .map(|(a, b)| a - b)
-                                )
-                            ))
-                            .child(format!("全天预测 {}", amount(summary.forecast))),
+                            .child(
+                                summary_card("两市成交额", amount(summary.turnover), ACCENT)
+                                    .id("market-turnover-card")
+                                    .min_w(px(260.))
+                                    .child(
+                                        div()
+                                            .id("market-turnover-details")
+                                            .h_flex()
+                                            .flex_wrap()
+                                            .gap_3()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child(format!(
+                                                "昨日成交 {}",
+                                                amount(summary.previous_turnover)
+                                            ))
+                                            .child(format!(
+                                                "成交增量 {}",
+                                                amount(
+                                                    summary
+                                                        .turnover
+                                                        .zip(summary.previous_turnover)
+                                                        .map(|(a, b)| a - b)
+                                                )
+                                            ))
+                                            .child(format!(
+                                                "全天预测 {}",
+                                                amount(summary.forecast)
+                                            )),
+                                    ),
+                            ),
                     )
                     .when(!market.indexes.is_empty(), |this| {
                         this.child(div().h_flex().flex_wrap().gap_2().children(
