@@ -50,6 +50,129 @@ fn timeline(
     }
 }
 
+fn timeline_snapshot(updated_at: Option<&str>, high: Option<f64>, low: Option<f64>) -> RawSnapshot {
+    RawSnapshot {
+        name: String::new(),
+        decimals: 2,
+        category: 0,
+        volume_unit: None,
+        updated_at: updated_at.map(datetime),
+        previous_close: None,
+        open: None,
+        high,
+        low,
+        close: None,
+        volume: 0,
+        amount: None,
+        turnover: None,
+        average: None,
+        industry: 0,
+    }
+}
+
+#[test]
+fn timeline_extrema_follow_latest_populated_server_date_for_stocks_and_hk() {
+    for symbol in [symbol("600519"), Symbol::extended(31, "00700").unwrap()] {
+        let mut raw = timeline("600519", 20260821, [(570, 101.0, 100.0, 7)]);
+        raw.symbol = symbol;
+        raw.days
+            .extend(timeline("600519", 20260820, [(570, 99.0, 98.0, 3)]).days);
+        // An empty Sunday session must not displace the latest populated Friday.
+        raw.days.extend(timeline("600519", 20260823, []).days);
+        let mut expected = projection::timeline(&raw).unwrap();
+        assert_eq!(expected.date, datetime("2026-08-21 00:00:00").date());
+        assert_eq!((expected.high, expected.low), (None, None));
+        for (stamp, matches) in [
+            (Some("2026-08-21 15:00:00"), true),
+            (Some("2026-08-20 15:00:00"), false),
+            (Some("2026-08-22 12:00:00"), false),
+            (Some("2026-08-24 09:30:00"), false),
+            (None, false),
+        ] {
+            raw.snapshot = Some(timeline_snapshot(stamp, Some(110.0), Some(90.0)));
+            expected.high = matches.then_some(110.0);
+            expected.low = matches.then_some(90.0);
+            assert_eq!(projection::timeline(&raw).unwrap(), expected, "{stamp:?}");
+        }
+    }
+}
+
+#[test]
+fn timeline_extrema_validate_each_side_and_reject_inverted_pairs() {
+    let mut raw = timeline("600519", 20260821, [(570, 101.0, 100.0, 7)]);
+    let mut expected = projection::timeline(&raw).unwrap();
+    for (high, low, extrema) in [
+        (Some(110.0), None, (Some(110.0), None)),
+        (None, Some(90.0), (None, Some(90.0))),
+        (Some(0.0), Some(90.0), (None, Some(90.0))),
+        (Some(110.0), Some(-1.0), (Some(110.0), None)),
+        (Some(f64::NAN), Some(90.0), (None, Some(90.0))),
+        (Some(110.0), Some(f64::INFINITY), (Some(110.0), None)),
+        (Some(80.0), Some(90.0), (None, None)),
+        (Some(100.0), Some(100.0), (Some(100.0), Some(100.0))),
+        (None, None, (None, None)),
+    ] {
+        raw.snapshot = Some(timeline_snapshot(Some("2026-08-21 15:00:00"), high, low));
+        (expected.high, expected.low) = extrema;
+        assert_eq!(
+            projection::timeline(&raw).unwrap(),
+            expected,
+            "{high:?}/{low:?}"
+        );
+    }
+}
+
+#[test]
+fn futures_timeline_extrema_require_proven_natural_dates_for_overnight_stamps() {
+    let mut raw = timeline(
+        "600519",
+        20260824,
+        [1260, 0, 540].map(|m| (m, 101.0, 100.0, 7)),
+    );
+    raw.symbol = Symbol::extended(30, "AGL8").unwrap();
+    let mut expected = projection::timeline(&raw).unwrap();
+    assert!(!expected.trade_periods.is_empty());
+    for (stamp, matches) in [
+        (Some("2026-08-21 21:00:00"), true),
+        (Some("2026-08-22 01:00:00"), true),
+        (Some("2026-08-24 09:00:00"), true),
+        // A trading-date label on a night clock does not prove its natural date.
+        (Some("2026-08-24 21:00:00"), false),
+        (Some("2026-08-24 01:00:00"), false),
+        (Some("2026-08-23 01:00:00"), false),
+        (Some("2026-08-21 09:00:00"), false),
+        (None, false),
+    ] {
+        raw.snapshot = Some(timeline_snapshot(stamp, Some(110.0), Some(90.0)));
+        expected.high = matches.then_some(110.0);
+        expected.low = matches.then_some(90.0);
+        assert_eq!(projection::timeline(&raw).unwrap(), expected, "{stamp:?}");
+    }
+    // Daytime points remain usable even when the snapshot's night mapping fails.
+    let mut unknown = timeline("600519", 20260824, [(540, 101.0, 100.0, 7)]);
+    unknown.symbol = Symbol::extended(30, "UNKNOWNL8").unwrap();
+    let expected = projection::timeline(&unknown).unwrap();
+    unknown.snapshot = Some(timeline_snapshot(
+        Some("2026-08-21 21:00:00"),
+        Some(110.0),
+        Some(90.0),
+    ));
+    assert_eq!(projection::timeline(&unknown).unwrap(), expected);
+}
+
+#[test]
+fn legacy_timeline_json_defaults_missing_extrema_to_unknown() {
+    let old_json = serde_json::json!({
+        "symbol": symbol("600519"),
+        "date": "2026-08-21",
+        "previous_close": 100.0,
+        "points": []
+    });
+    let result: Timeline = serde_json::from_value(old_json).unwrap();
+    assert_eq!((result.high, result.low), (None, None));
+    assert!(result.trade_periods.is_empty());
+}
+
 #[test]
 fn preopen_reset_and_auction_use_server_stamps_per_instrument() {
     let raw = raw_quote(

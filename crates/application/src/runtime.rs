@@ -769,6 +769,8 @@ impl Runtime {
                 };
                 chart.period = period;
                 chart.timeline.clear();
+                chart.timeline_high = None;
+                chart.timeline_low = None;
                 chart.candles.clear();
                 chart.error = None;
                 self.fetch_chart(hover);
@@ -2243,6 +2245,8 @@ impl Runtime {
                 match result {
                     Ok(data) => {
                         chart.timeline = data.timeline;
+                        chart.timeline_high = data.timeline_high;
+                        chart.timeline_low = data.timeline_low;
                         chart.trade_periods = data.trade_periods;
                         chart.candles = data.candles;
                         chart.pre_close = data.pre_close;

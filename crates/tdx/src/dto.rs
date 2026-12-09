@@ -339,6 +339,10 @@ pub struct Timeline {
     /// Server trading date; overnight point times may fall on earlier natural days.
     pub date: NaiveDate,
     pub previous_close: Option<f64>,
+    #[serde(default)]
+    pub high: Option<f64>,
+    #[serde(default)]
+    pub low: Option<f64>,
     pub points: Vec<TimelinePoint>,
     #[serde(default)]
     pub trade_periods: Vec<TradePeriod>,

@@ -53,6 +53,8 @@ pub struct QuoteBatch {
 pub struct ChartData {
     pub timeline: Vec<TimelinePoint>,
     pub trade_periods: Vec<crate::ui::ChartTradePeriod>,
+    pub timeline_high: Option<f64>,
+    pub timeline_low: Option<f64>,
     pub candles: Vec<Candle>,
     pub pre_close: Option<f64>,
     pub total_shares: Option<f64>,

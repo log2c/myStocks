@@ -144,6 +144,8 @@ pub(super) fn timeline(value: tdx::Timeline) -> ChartData {
         .any(|point| point.time.date() != value.date);
     ChartData {
         pre_close: value.previous_close,
+        timeline_high: value.high,
+        timeline_low: value.low,
         trade_periods,
         timeline: value
             .points
@@ -443,6 +445,8 @@ mod tests {
             symbol: tdx::Symbol::main(1, "600519").unwrap(),
             date,
             previous_close: Some(100.0),
+            high: Some(110.0),
+            low: Some(90.0),
             trade_periods: Vec::new(),
             points: vec![tdx::TimelinePoint {
                 time: datetime,
@@ -451,6 +455,8 @@ mod tests {
                 volume: u32::MAX,
             }],
         });
+        assert_eq!(result.timeline_high, Some(110.0));
+        assert_eq!(result.timeline_low, Some(90.0));
         assert_eq!(result.timeline[0].volume, f64::from(u32::MAX));
         assert_eq!(
             result.timeline[0].timestamp,
@@ -483,6 +489,8 @@ mod tests {
             symbol: tdx::Symbol::extended(30, "AGL8").unwrap(),
             date: trade_date,
             previous_close: Some(100.0),
+            high: None,
+            low: None,
             trade_periods: periods.clone(),
             points: [evening, midnight]
                 .into_iter()
@@ -518,6 +526,8 @@ mod tests {
                 symbol,
                 date,
                 previous_close: Some(100.0),
+                high: None,
+                low: None,
                 points: vec![],
                 trade_periods: vec![],
             });

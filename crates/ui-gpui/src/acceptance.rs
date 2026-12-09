@@ -257,6 +257,12 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Chart, "chart-day-cost-above.png", 1060., 720.),
         (WindowKind::Chart, "chart-week-cost-below.png", 1060., 720.),
         (WindowKind::Chart, "chart-month-cost-above.png", 1060., 720.),
+        (
+            WindowKind::Chart,
+            "chart-timeline-api-extrema.png",
+            1060.,
+            720.,
+        ),
         (WindowKind::HoverChart, "hover-chart.png", 620., 400.),
         (WindowKind::Constituents, "constituents.png", 920., 680.),
     ] {
@@ -279,6 +285,21 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             "chart-month-cost-above.png" => {
                 scenario.chart.period = ChartPeriod::Month;
                 scenario.chart.cost = Some(2000.);
+            }
+            "chart-timeline-api-extrema.png" => {
+                scenario.chart.period = ChartPeriod::Timeline;
+                scenario.chart.timeline_high = Some(1460.);
+                scenario.chart.timeline_low = Some(1410.);
+                scenario.chart.timeline = (0..60)
+                    .map(|index| TimelinePoint {
+                        timestamp: 1796693400000 + index * 60000,
+                        label: format!("{:02}:{:02}", 9 + (30 + index) / 60, (30 + index) % 60),
+                        price: 1430. + (index as f64 / 4.).sin() * 8.,
+                        average: Some(1430.),
+                        volume: 10000. + index as f64 * 100.,
+                    })
+                    .collect();
+                scenario.chart.candles.clear();
             }
             _ => {}
         }

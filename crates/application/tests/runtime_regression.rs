@@ -1861,6 +1861,99 @@ async fn watch_failure_retains_committed_rows_and_immediate_add_does_not_save_dr
 }
 
 #[tokio::test]
+async fn timeline_extrema_refresh_clear_and_cost_survives_all_kline_periods() {
+    for hover in [false, true] {
+        let mock = Mock::new();
+        mock.0.disk.lock().unwrap().watchlist.stocks[0].cost = Some(15.);
+        let (bridge, task) = ready(&mock, false).await;
+        let selected = |snapshot: &AppSnapshot| {
+            if hover {
+                snapshot.hover_chart.clone()
+            } else {
+                snapshot.chart.clone()
+            }
+        };
+        let data = |high, low| ChartData {
+            timeline_high: high,
+            timeline_low: low,
+            timeline: vec![TimelinePoint {
+                price: 10.,
+                ..Default::default()
+            }],
+            pre_close: Some(10.),
+            ..Default::default()
+        };
+        let initial = mock.hold_chart();
+        bridge
+            .send_async(UiCommand::OpenChart {
+                code: "600519".into(),
+                name: "Moutai".into(),
+                period: ChartPeriod::Timeline,
+                hover,
+            })
+            .await
+            .unwrap();
+        wait_for(&bridge, |snapshot| selected(snapshot).loading).await;
+        initial.send(Ok(data(Some(25.), Some(5.)))).unwrap();
+        wait_for(&bridge, |snapshot| {
+            let chart = selected(snapshot);
+            !chart.loading
+                && chart.timeline_high == Some(25.)
+                && chart.timeline_low == Some(5.)
+                && chart.cost == Some(15.)
+        })
+        .await;
+        let missing = mock.hold_chart();
+        bridge.send_async(UiCommand::Refresh).await.unwrap();
+        wait_for(&bridge, |snapshot| selected(snapshot).loading).await;
+        missing.send(Ok(data(None, None))).unwrap();
+        wait_for(&bridge, |snapshot| {
+            let chart = selected(snapshot);
+            !chart.loading && chart.timeline_high.is_none() && chart.timeline_low.is_none()
+        })
+        .await;
+        let again = mock.hold_chart();
+        bridge.send_async(UiCommand::Refresh).await.unwrap();
+        wait_for(&bridge, |snapshot| selected(snapshot).loading).await;
+        again.send(Ok(data(Some(25.), Some(5.)))).unwrap();
+        wait_for(&bridge, |snapshot| {
+            selected(snapshot).timeline_high == Some(25.)
+        })
+        .await;
+        for period in [ChartPeriod::Day, ChartPeriod::Week, ChartPeriod::Month] {
+            let response = mock.hold_chart();
+            bridge
+                .send_async(UiCommand::SetChartPeriod { period, hover })
+                .await
+                .unwrap();
+            wait_for(&bridge, |snapshot| {
+                let chart = selected(snapshot);
+                chart.loading
+                    && chart.period == period
+                    && chart.timeline_high.is_none()
+                    && chart.timeline_low.is_none()
+                    && chart.cost == Some(15.)
+            })
+            .await;
+            response.send(Ok(ChartData::default())).unwrap();
+            wait_for(&bridge, |snapshot| !selected(snapshot).loading).await;
+        }
+        for cost in [Some(30.), None] {
+            mutate(
+                &bridge,
+                WatchMutation::SetCost {
+                    code: "600519".into(),
+                    cost,
+                },
+            )
+            .await;
+            wait_for(&bridge, |snapshot| selected(snapshot).cost == cost).await;
+        }
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
 async fn switching_chart_period_cancels_loading_request_and_rejects_late_completion() {
     let mock = Mock::new();
     let (bridge, task) = ready(&mock, false).await;
@@ -1896,10 +1989,14 @@ async fn switching_chart_period_cancels_loading_request_and_rejects_late_complet
     assert!(snapshot.visibility.chart);
     let _ = old.send(Ok(ChartData {
         pre_close: Some(99.0),
+        timeline_high: Some(999.0),
+        timeline_low: Some(1.0),
         ..ChartData::default()
     }));
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(bridge.snapshot().chart.pre_close, Some(20.0));
+    assert_eq!(bridge.snapshot().chart.timeline_high, None);
+    assert_eq!(bridge.snapshot().chart.timeline_low, None);
     stop(bridge, task).await;
 }
 

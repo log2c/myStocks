@@ -471,6 +471,44 @@ fn chart_metrics(values: Vec<(&'static str, String)>) -> Div {
         }))
 }
 
+fn timeline_price_extrema(chart: &ChartView) -> (Option<f64>, Option<f64>) {
+    let positive = |value: f64| value.is_finite() && value > 0.;
+    let mut high = chart.timeline_high.filter(|value| positive(*value));
+    let mut low = chart.timeline_low.filter(|value| positive(*value));
+    if matches!((high, low), (Some(high), Some(low)) if high < low) {
+        high = None;
+        low = None;
+    }
+    let prices = || {
+        chart
+            .timeline
+            .iter()
+            .map(|point| point.price)
+            .filter(|value| positive(*value))
+    };
+    (
+        high.or_else(|| prices().reduce(f64::max)),
+        low.or_else(|| prices().reduce(f64::min)),
+    )
+}
+
+fn timeline_data_range(chart: &ChartView) -> (f64, f64) {
+    let extrema = timeline_price_extrema(chart);
+    let values = || {
+        chart
+            .timeline
+            .iter()
+            .flat_map(|point| [Some(point.price), point.average])
+            .flatten()
+            .chain([extrema.0, extrema.1].into_iter().flatten())
+            .filter(|value| value.is_finite() && *value > 0.)
+    };
+    (
+        values().reduce(f64::min).unwrap_or(0.),
+        values().reduce(f64::max).unwrap_or(1.),
+    )
+}
+
 fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
     let latest = chart.candles.last();
     let reference = chart
@@ -479,22 +517,11 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
         .checked_sub(1)
         .and_then(|index| candle_reference(chart, index));
     let mut metrics = if chart.period == ChartPeriod::Timeline {
-        let high = chart
-            .timeline
-            .iter()
-            .map(|point| point.price)
-            .filter(|price| price.is_finite())
-            .reduce(f64::max);
-        let low = chart
-            .timeline
-            .iter()
-            .map(|point| point.price)
-            .filter(|price| price.is_finite())
-            .reduce(f64::min);
+        let (high, low) = timeline_price_extrema(chart);
         vec![
             ("昨收", number(chart.pre_close, 3)),
-            ("分时高", number(high, 3)),
-            ("分时低", number(low, 3)),
+            ("当日高", number(high, 3)),
+            ("当日低", number(low, 3)),
             (
                 "最新均价",
                 number(chart.timeline.last().and_then(|p| p.average), 3),
@@ -799,20 +826,7 @@ fn paint_chart(
         .take(state.view.count)
         .collect();
     let (low, high) = if chart.period == ChartPeriod::Timeline {
-        let low = chart
-            .timeline
-            .iter()
-            .flat_map(|p| [Some(p.price), p.average])
-            .flatten()
-            .reduce(f64::min)
-            .unwrap_or(0.);
-        let high = chart
-            .timeline
-            .iter()
-            .flat_map(|p| [Some(p.price), p.average])
-            .flatten()
-            .reduce(f64::max)
-            .unwrap_or(1.);
+        let (low, high) = timeline_data_range(chart);
         if let Some(close) = chart.pre_close.filter(|close| *close > 0.) {
             let mut range = (high - close)
                 .abs()
@@ -1417,8 +1431,10 @@ fn text(window: &mut Window, cx: &mut App, position: Point<Pixels>, value: Strin
 mod tests {
     use super::{
         Candle, ChartPeriod, ChartView, breadth_count_label, breadth_count_step, candle_reference,
-        chart_change, chart_period_labels, price_axis_range,
+        chart_change, chart_period_labels, price_axis_range, timeline_data_range,
+        timeline_price_extrema,
     };
+    use mystocks_application::ui::TimelinePoint;
 
     #[test]
     fn period_change_uses_the_correct_close_and_label() {
@@ -1520,6 +1536,46 @@ mod tests {
         let range = price_axis_range(ChartPeriod::Month, 10., 20., Some(f64::MAX));
         assert!(range.0.is_finite() && range.1.is_finite());
         assert_eq!(range.1, f64::MAX);
+    }
+
+    #[test]
+    fn timeline_extrema_prefer_each_server_side_and_keep_curves_inside_axis() {
+        let mut chart = ChartView {
+            timeline: vec![
+                TimelinePoint {
+                    price: 10.,
+                    average: Some(50.),
+                    ..Default::default()
+                },
+                TimelinePoint {
+                    price: 20.,
+                    average: Some(5.),
+                    ..Default::default()
+                },
+                TimelinePoint {
+                    price: f64::NAN,
+                    ..Default::default()
+                },
+            ],
+            timeline_high: Some(15.),
+            timeline_low: Some(8.),
+            ..Default::default()
+        };
+        assert_eq!(timeline_price_extrema(&chart), (Some(15.), Some(8.)));
+        assert_eq!(timeline_data_range(&chart), (5., 50.));
+        chart.timeline_high = Some(60.);
+        chart.timeline_low = Some(1.);
+        assert_eq!(timeline_data_range(&chart), (1., 60.));
+        chart.timeline_high = None;
+        assert_eq!(timeline_price_extrema(&chart), (Some(20.), Some(1.)));
+        chart.timeline_low = None;
+        assert_eq!(timeline_price_extrema(&chart), (Some(20.), Some(10.)));
+        chart.timeline_high = Some(f64::INFINITY);
+        chart.timeline_low = Some(0.);
+        assert_eq!(timeline_price_extrema(&chart), (Some(20.), Some(10.)));
+        chart.timeline_high = Some(7.);
+        chart.timeline_low = Some(8.);
+        assert_eq!(timeline_price_extrema(&chart), (Some(20.), Some(10.)));
     }
 
     #[test]

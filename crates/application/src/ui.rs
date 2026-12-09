@@ -277,6 +277,10 @@ pub struct ChartView {
     pub period: ChartPeriod,
     pub timeline: Vec<TimelinePoint>,
     pub trade_periods: Vec<ChartTradePeriod>,
+    #[serde(default)]
+    pub timeline_high: Option<f64>,
+    #[serde(default)]
+    pub timeline_low: Option<f64>,
     pub candles: Vec<Candle>,
     pub pre_close: Option<f64>,
     pub cost: Option<f64>,
