@@ -658,6 +658,19 @@ fn apply_native(
     snapshot: &AppSnapshot,
     thread: Option<&MainThread>,
 ) {
+    apply_native_settings(window, kind, snapshot, thread);
+    // titlebar: None still creates a titled NSWindow; hide its native controls
+    // after style updates, including when native handle setup returned early.
+    #[cfg(target_os = "macos")]
+    window.set_native_titlebar_visibility(false);
+}
+
+fn apply_native_settings(
+    window: &mut Window,
+    kind: WindowKind,
+    snapshot: &AppSnapshot,
+    thread: Option<&MainThread>,
+) {
     let Some(thread) = thread else {
         return;
     };
