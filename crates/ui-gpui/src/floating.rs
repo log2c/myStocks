@@ -4,7 +4,52 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{component::*, *};
 use mystocks_application::ui::WindowKind;
 use mystocks_application::ui::*;
+use std::ops::Range;
 use std::time::Instant;
+
+#[derive(Debug)]
+struct FloatingBreadthSegment {
+    bounds: Range<f32>,
+    label: Option<Range<f32>>,
+}
+
+impl FloatingBreadthSegment {
+    fn line_spans(&self) -> [Range<f32>; 2] {
+        match &self.label {
+            Some(label) => [self.bounds.start..label.start, label.end..self.bounds.end],
+            None => [self.bounds.clone(), self.bounds.end..self.bounds.end],
+        }
+    }
+}
+
+fn floating_breadth_geometry(
+    values: [u32; 3],
+    content_width: f32,
+    label_widths: [f32; 3],
+) -> [FloatingBreadthSegment; 3] {
+    let content_width = content_width.max(0.);
+    let total = values.iter().map(|value| u64::from(*value)).sum::<u64>();
+    let mut cumulative = 0_u64;
+    let mut left = 0.;
+    std::array::from_fn(|index| {
+        let value = values[index];
+        cumulative += u64::from(value);
+        // Shared cumulative boundaries avoid drift and minimum-width overflow.
+        let right = (f64::from(content_width) * cumulative as f64 / total.max(1) as f64) as f32;
+        let right = right.clamp(left, content_width);
+        let bounds = left..right;
+        let label_width = label_widths[index].max(0.) + 6.;
+        let label = if value > 0 && right - left >= label_width {
+            let label_left =
+                (left + (right - left - label_width) / 2.).clamp(left, right - label_width);
+            Some(label_left..(label_left + label_width).min(right))
+        } else {
+            None
+        };
+        left = right;
+        FloatingBreadthSegment { bounds, label }
+    })
+}
 
 impl AppView {
     pub(crate) fn render_floating(
@@ -183,56 +228,69 @@ impl AppView {
                 summary.flat.unwrap_or_default(),
                 summary.down.unwrap_or_default(),
             ];
-            let total = values
-                .iter()
-                .map(|value| u64::from(*value))
-                .sum::<u64>()
-                .max(1) as f32;
             let colors = [style.up, style.flat, style.down];
-            let background_color = background;
-            let font_size = style.font_size;
-            let content_width = total_width - 4.;
-            let mut left_offset = 0.;
-            let segments = values
-                .into_iter()
+            let content_width = (total_width - 4.).max(0.);
+            let font = Font {
+                family: style.font_family.clone().into(),
+                weight: if style.bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+                ..Font::default()
+            };
+            let label_widths = std::array::from_fn(|index| {
+                let text = values[index].to_string();
+                let run = TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color: rgba(colors[index]).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(text.into(), px(style.font_size), &[run], None);
+                f32::from(shaped.width)
+            });
+            let geometry = floating_breadth_geometry(values, content_width, label_widths);
+            let segments = geometry
+                .iter()
                 .zip(colors)
-                .map(|(value, color)| {
-                    let segment_width =
-                        (content_width * value as f32 / total).max(if value > 0 { 1. } else { 0. });
-                    let left = left_offset;
-                    left_offset += segment_width;
-                    div()
-                        .absolute()
-                        .left(px(left))
-                        .top(px(style.row_height / 2. - 1.))
-                        .h(px(2.))
-                        .w(px(segment_width))
-                        .bg(rgba(color))
+                .flat_map(|(segment, color)| {
+                    segment
+                        .line_spans()
+                        .into_iter()
+                        .filter(|span| span.end > span.start)
+                        .map(move |span| {
+                            div()
+                                .absolute()
+                                .left(px(span.start))
+                                .top(px(style.row_height / 2. - 1.))
+                                .h(px(2.))
+                                .w(px(span.end - span.start))
+                                .bg(rgba(color))
+                        })
                 })
                 .collect::<Vec<_>>();
-            left_offset = 0.;
-            let labels = values
-                .into_iter()
+            let labels = geometry
+                .iter()
+                .zip(values)
                 .zip(colors)
-                .filter_map(|(value, color)| {
-                    let segment_width = content_width * value as f32 / total;
-                    let label_width = value.to_string().len() as f32 * font_size * 0.61 + 6.;
-                    let left = left_offset;
-                    left_offset += segment_width;
-                    if value == 0 || segment_width < label_width {
-                        return None;
-                    }
+                .filter_map(|((segment, value), color)| {
+                    let label = segment.label.as_ref()?;
                     Some(
                         div()
                             .absolute()
-                            .left(px(left + (segment_width - label_width) / 2.))
+                            .left(px(label.start))
                             .top_0()
                             .h(px(style.row_height))
-                            .w(px(label_width))
+                            .w(px(label.end - label.start))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgba(background_color))
                             .text_color(rgba(color))
                             .child(value.to_string()),
                     )
@@ -396,5 +454,113 @@ impl AppView {
             panel = panel.child(render_row(self, row, index, cx));
         }
         panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::floating_breadth_geometry;
+
+    #[test]
+    fn breadth_lines_leave_label_rectangles_empty() {
+        let geometry = floating_breadth_geometry([1200, 80, 900], 600., [30., 14., 25.]);
+        assert!(geometry.iter().all(|segment| segment.label.is_some()));
+        for segment in &geometry {
+            let label = segment.label.as_ref().unwrap();
+            let [before, after] = segment.line_spans();
+            assert_eq!(before.start, segment.bounds.start);
+            assert_eq!(before.end, label.start);
+            assert_eq!(after.start, label.end);
+            assert_eq!(after.end, segment.bounds.end);
+            assert!(
+                ((label.start + label.end) - (segment.bounds.start + segment.bounds.end)).abs()
+                    < 0.001
+            );
+            for span in [before, after] {
+                for other in &geometry {
+                    let other_label = other.label.as_ref().unwrap();
+                    assert!(span.end <= other_label.start || span.start >= other_label.end);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn breadth_hides_zero_and_too_narrow_labels() {
+        let empty = floating_breadth_geometry([0, 0, 0], 200., [8.; 3]);
+        assert!(
+            empty
+                .iter()
+                .all(|segment| { segment.bounds == (0. ..0.) && segment.label.is_none() })
+        );
+
+        let geometry = floating_breadth_geometry([0, 1, 9999], 200., [8.; 3]);
+        assert_eq!(geometry[0].bounds, 0. ..0.);
+        assert!(geometry[0].label.is_none());
+        assert!(geometry[1].bounds.end - geometry[1].bounds.start < 1.);
+        assert!(geometry[1].label.is_none());
+        assert_eq!(geometry[1].line_spans()[0], geometry[1].bounds);
+        assert!(geometry[2].label.is_some());
+
+        let label_width = 8. + 6.;
+        let exact = floating_breadth_geometry([1, 0, 0], label_width, [8.; 3]);
+        assert_eq!(exact[0].label, Some(0. ..label_width));
+        assert!(exact[0].line_spans().iter().all(|span| span.is_empty()));
+        let narrow = floating_breadth_geometry([1, 0, 0], label_width - 0.01, [8.; 3]);
+        assert!(narrow[0].label.is_none());
+    }
+
+    #[test]
+    fn measured_wide_labels_get_matching_transparent_gaps() {
+        let widths = [72., 44., 66.];
+        let geometry = floating_breadth_geometry([1, 1, 1], 240., widths);
+        for (segment, width) in geometry.iter().zip(widths) {
+            let label = segment.label.as_ref().unwrap();
+            assert_eq!(label.end - label.start, width + 6.);
+            for span in segment.line_spans() {
+                assert!(span.end <= label.start || span.start >= label.end);
+            }
+        }
+    }
+
+    #[test]
+    fn breadth_geometry_stays_within_content_width() {
+        for values in [
+            [1, 1, 1],
+            [1, 1, u32::MAX],
+            [u32::MAX, u32::MAX, u32::MAX],
+            [0, 1, 0],
+            [0, 0, 0],
+        ] {
+            for width in [-1_f32, 0., 0.5, 1., 196., 200.25] {
+                let content_width = width.max(0.);
+                let geometry = floating_breadth_geometry(values, width, [8.; 3]);
+                let mut previous_end = 0.;
+                for segment in &geometry {
+                    assert_eq!(segment.bounds.start, previous_end);
+                    assert!(segment.bounds.start <= segment.bounds.end);
+                    assert!(segment.bounds.end <= content_width);
+                    previous_end = segment.bounds.end;
+                    for span in segment.line_spans() {
+                        assert!(span.start >= segment.bounds.start);
+                        assert!(span.start <= span.end);
+                        assert!(span.end <= segment.bounds.end);
+                    }
+                    if let Some(label) = &segment.label {
+                        assert!(label.start >= segment.bounds.start);
+                        assert!(label.start <= label.end);
+                        assert!(label.end <= segment.bounds.end);
+                    }
+                }
+                assert_eq!(
+                    previous_end,
+                    if values == [0, 0, 0] {
+                        0.
+                    } else {
+                        content_width
+                    }
+                );
+            }
+        }
     }
 }
