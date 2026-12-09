@@ -1,0 +1,31 @@
+[package]
+name = "gotdx-client"
+description = "Async TDX quote client with connection pool, guard and main-market APIs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["futures-calendar"]
+blocking = ["tokio/rt-multi-thread"]
+icfqs = ["dep:reqwest", "dep:serde_json"]
+futures-calendar = ["dep:rusqlite"]
+
+[dependencies]
+gotdx-types = { workspace = true }
+gotdx-proto = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+flate2 = { workspace = true }
+futures-util = { workspace = true }
+rand = { workspace = true }
+socket2 = { workspace = true }
+serde_json = { workspace = true, optional = true }
+rusqlite = { version = "0.32", optional = true, features = ["bundled"] }
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls", "json"] }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }

@@ -52,3 +52,23 @@ macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍�
 最终包：`target/package/MyStocks-macos-release-v0.0.7.beta7-arm64.zip`，约 13 MB，release 可执行文件约 32 MB。SHA-256：`c919c555e8c03f0361528f64add6f98a3b4a3301aff123ccade4d4deb200fb56`。
 
 旧 Qt/Go 源码及其原测试暂保留为迁移对照，不参与 Cargo 运行时。待两平台交互验收后再清理，避免删除尚需对照的实现。未提交、推送或发布。
+
+## gotdx-rs 迁移复验（2026-12-09）
+
+行情客户端从手写 `crates/tdx` 协议/连接层切换为 vendored 的上游 Rust 客户端：`vendor/gotdx-rs`，来源 `log2c/gotdx` 的 `rust-port` 分支，提交 `0078f009e6e4c4a15589179d3c4827a363e65b43`。`crates/tdx` 保留应用 DTO、聚合、交易日历、代理/网卡拨号器和独立 0x0547 推送；本地补丁清单见 `vendor/gotdx-rs/VENDORED.md`。
+
+实际执行：
+
+- `cargo fmt --all -- --check`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：通过。
+- `cargo test --workspace`：**149 passed，0 failed，3 ignored**。
+  - TDX：15 单元 + 10 模拟服务器 + 5 协议/推送回归 + 1 文档测试；其中帧碎片/压缩、传输重试、期货分时跨午夜与 K 线夜盘回归保留。
+  - 其余模块数量与上一节一致，应用状态机与基础设施无回归。
+- `cargo test --manifest-path vendor/gotdx-rs/Cargo.toml --workspace --exclude xtask`：通过（含上游夹具测试）。
+- 在线 `--check --no-cloud-sync`，独立数据目录，返回 0：
+  - 主行情 121.37.207.165:7709，协议已验证；扩展行情 116.205.135.205:7727，146 ms，协议已验证。
+  - 5/5 个订阅证券有有效价格；上证分时 155 点；日 K 1049 根；市场宽度 955 / 70 / 4562（实时快照，仅证明链路）。
+- 额外显式联网 smoke（未提交）：港股 `tdx:ex:31:00700` 报价、20 根日 K、161 点分时均正常；`600519` 0x0547 推送在 1 帧内返回价格并通过独立 socket 校验。
+- 目录与期货联网 smoke：上证证券数 28046、证券列表、板块 560、扩展目录 112349、搜索命中均通过；AGL8/AUL8 夜盘分时按交易日正确归并，日/周/月 K 线各 5 根通过。
+
+本次网络复验覆盖主/扩展行情、分时、K 线、宽度和推送。macOS 原生窗口、代理真实上游、Windows 与发布打包未在本次迁移中重新执行；连接池替换后的桌面交互仍需按上文桌面验收项人工确认。

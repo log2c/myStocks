@@ -10,6 +10,7 @@ members = [
     "apps/mystocks",
 ]
 default-members = ["apps/mystocks"]
+exclude = ["vendor/gotdx-rs"]
 
 [workspace.package]
 version = "0.0.7-beta.7"
@@ -26,6 +27,7 @@ mystocks-tdx = { path = "crates/tdx" }
 mystocks-infrastructure = { path = "crates/infrastructure" }
 mystocks-platform = { path = "crates/platform" }
 mystocks-ui-gpui = { path = "crates/ui-gpui" }
+gotdx = { path = "vendor/gotdx-rs/crates/gotdx", default-features = false }
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }

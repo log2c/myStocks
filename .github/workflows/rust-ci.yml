@@ -30,6 +30,19 @@ jobs:
         run: cargo test -p mystocks-domain -p mystocks-application -p mystocks-tdx -p mystocks-infrastructure -p mystocks-platform --locked
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+  gotdx:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: vendored-gotdx
+      - name: Vendored gotdx patches
+        run: cargo test --manifest-path vendor/gotdx-rs/Cargo.toml -p gotdx -p gotdx-proto -p gotdx-client --locked
   native:
     strategy:
       fail-fast: false

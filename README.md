@@ -22,7 +22,7 @@ myStocks 使用 **Rust + [longbridge/gpui-kit](https://github.com/longbridge/gpu
 ## 功能
 
 - 自选、常用指数、成本和分组，保留稳定列编号及顺序，支持旧证券代码迁移。
-- 通达信快照与独立价格推送；主/扩展行情各有 hot、bulk、scan 连接，搜索目录不阻塞主行情。
+- 通达信快照与独立价格推送；主/扩展行情使用 gotdx-rs 连接池，目录扫描不阻塞行情。
 - 分时、日/周/月 K 线、MA、成交量、成本线、十字线和可视范围交互。
 - 大盘涨平跌、涨跌停、分布与全天时间线、成交额、行业/概念和人气榜、成分与涨跌停池。
 - 原生托盘、全局快捷键、透明浮窗、置顶/置底、鼠标穿透和阅读增强。
@@ -67,7 +67,7 @@ bash scripts/package-macos.sh x86_64
 pwsh -File scripts/package-windows.ps1
 ```
 
-详细依赖和桌面验收步骤见 [Rust 开发说明](docs/rust-development.md)，本次实际执行结果见 [验收记录](docs/rust-validation.md)。发布版仍在 [GitHub Releases](https://github.com/log2c/myStocks/releases)，历史发布包可能采用 Qt/Go 技术栈。
+详细依赖和桌面验收步骤见 [Rust 开发说明](docs/rust-development.md)，本次实际执行结果见 [验收记录](docs/rust-validation.md)。gotdx-rs 的 vendored 补丁与同步方式见 [`vendor/gotdx-rs/VENDORED.md`](vendor/gotdx-rs/VENDORED.md)。发布版仍在 [GitHub Releases](https://github.com/log2c/myStocks/releases)，历史发布包可能采用 Qt/Go 技术栈。
 
 ## 数据与配置
 
@@ -96,7 +96,8 @@ group_all_position: 0
 |---|---|
 | `crates/domain` | 证券、配置、交易时段、报价合并、金融与图表算法 |
 | `crates/application` | 端口、用例、状态机、命令与中立快照 |
-| `crates/tdx` | Rust TDX 编解码、连接、推送及聚合 |
+| `crates/tdx` | gotdx-rs 适配、连接池策略、推送及 TDX 聚合 |
+| `vendor/gotdx-rs` | 上游 gotdx `rust-port` 客户端（少量本地补丁，见 `VENDORED.md`） |
 | `crates/infrastructure` | INI/YAML、HTTP、THS、Gist、更新、日志与监听 |
 | `crates/platform` | 托盘、热键、窗口、网卡、单实例与系统服务 |
 | `crates/ui-gpui` | GPUI Kit 窗口、组件、绘图和输入 |
@@ -109,7 +110,7 @@ group_all_position: 0
 项目使用仓库 [LICENSE](LICENSE)，允许个人、学习和其他非商业用途，禁止商业用途。它属于源码公开项目，Rust 重写不改变原授权。
 
 - [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)：原生 Rust 界面组件及 GPUI 集成。
-- [bensema/gotdx](https://github.com/bensema/gotdx)：协议实现和测试参考，相关 MIT 声明保留在 `crates/tdx/LICENSE`。
+- [bensema/gotdx](https://github.com/bensema/gotdx)：协议实现和测试参考；Rust 客户端来自 [log2c/gotdx `rust-port`](https://github.com/log2c/gotdx/tree/rust-port)，以 MIT 许可 vendored 在 `vendor/gotdx-rs`。
 - 通达信：实时行情、分时、K 线和板块数据。
 - 同花顺：涨跌分布、成交额、涨跌停池及个股人气数据。
 - 爱盯盘、摸鱼看盘：产品形态与体验参考。

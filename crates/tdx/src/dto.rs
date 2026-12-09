@@ -600,15 +600,6 @@ pub enum LaneKind {
     Bulk,
     Scan,
 }
-impl LaneKind {
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Self::Hot => 0,
-            Self::Bulk => 1,
-            Self::Scan => 2,
-        }
-    }
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LaneStatus {
     pub family: MarketFamily,

@@ -10,7 +10,11 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{Error, Result, TdxClient, dto::*, network::Context, protocol};
+use gotdx::proto::{
+    MacBoardMembersQuotesDynamic, MacBoardMembersQuotesDynamicRequest, exchange_mac_board_code,
+};
+
+use crate::{Error, Result, TdxClient, client::map_gotdx_error, dto::*, map, network::Context};
 
 #[derive(Default)]
 struct CatalogState {
@@ -54,11 +58,18 @@ impl TdxClient {
         count: u16,
         context: &Context,
     ) -> Result<BoardPage> {
-        let request = protocol::board_list_request(kind, start, count)?;
-        let body = self
-            .exchange(MarketFamily::Main, LaneKind::Scan, &request, context)
+        if count == 0 || count > 150 {
+            return Err(Error::InvalidRequest(
+                "board page size must be 1..=150".into(),
+            ));
+        }
+        let client = self.client(MarketFamily::Main);
+        let reply = self
+            .run(context, "TDX board list", async {
+                client.get_mac_board_list(kind as u16, start, count).await
+            })
             .await?;
-        protocol::parse_board_list(MarketFamily::Main, &body)
+        map::board_page(&reply)
     }
     pub async fn board_list(&self, kind: BoardKind) -> Result<Vec<Board>> {
         self.board_list_with_context(kind, &self.context()).await
@@ -129,11 +140,21 @@ impl TdxClient {
                 count: (query.count - offset).min(80),
                 ..query
             };
-            let request = protocol::board_members_request(&board.code, &page_query, None)?;
-            let body = self
-                .exchange(board.family, LaneKind::Bulk, &request, &context)
+            let client = self.client(board.family);
+            let reply = self
+                .run(&context, "TDX board members", async {
+                    client
+                        .get_mac_board_members(
+                            &board.code,
+                            page_query.sort_field,
+                            page_query.start,
+                            page_query.count as u8,
+                            u16::from(page_query.order.wire()),
+                        )
+                        .await
+                })
                 .await?;
-            let (total, page) = protocol::parse_board_members(board.family, &body)?;
+            let (total, page) = map::board_members(board.family, &reply)?;
             let count = page.len() as u32;
             if count == 0 {
                 break;
@@ -188,11 +209,27 @@ impl TdxClient {
                 count: (query.count - offset).min(80),
                 ..query
             };
-            let request = protocol::board_members_request(&board.code, &page_query, Some(bitmap))?;
-            let body = self
-                .exchange(board.family, LaneKind::Bulk, &request, context)
+            let board_code = exchange_mac_board_code(&board.code)
+                .map_err(|error| map_gotdx_error(gotdx::Error::Protocol(error)))?;
+            let request = MacBoardMembersQuotesDynamicRequest {
+                board_code,
+                sort_type: page_query.sort_field,
+                start: page_query.start,
+                page_size: page_query.count as u8,
+                sort_order: page_query.order.wire(),
+                filter: page_query.filter,
+                field_bitmap: bitmap.0,
+                ..Default::default()
+            };
+            let client = self.client(board.family);
+            let reply = self
+                .run(context, "TDX board quotes", async {
+                    client
+                        .execute_protocol(&MacBoardMembersQuotesDynamic::new(request))
+                        .await
+                })
                 .await?;
-            let page = protocol::parse_quotes(board.family, protocol::BOARD_MEMBERS, &body)?;
+            let page = map::board_member_quotes(board.family, bitmap, &reply)?;
             if response_bitmap.is_some_and(|bits| bits != page.bitmap) {
                 return Err(Error::Data(
                     "member quote field bitmap changed across pages".into(),
@@ -222,15 +259,13 @@ impl TdxClient {
         Ok(result)
     }
     pub async fn security_count(&self, market: u16) -> Result<u16> {
-        let body = self
-            .exchange(
-                MarketFamily::Main,
-                LaneKind::Scan,
-                &protocol::security_count_request(market),
-                &self.context(),
-            )
-            .await?;
-        protocol::parse_security_count(&body)
+        let market = u8::try_from(market)
+            .map_err(|_| Error::InvalidRequest("security market exceeds one byte".into()))?;
+        let client = self.standard_client();
+        self.run(&self.context(), "TDX security count", async {
+            client.stock_count(market).await
+        })
+        .await
     }
     pub async fn security_list_page(
         &self,
@@ -248,11 +283,21 @@ impl TdxClient {
         count: u32,
         context: &Context,
     ) -> Result<Vec<Security>> {
-        let request = protocol::security_list_request(market, start, count)?;
-        let body = self
-            .exchange(MarketFamily::Main, LaneKind::Scan, &request, context)
+        let wire_market = u8::try_from(market)
+            .map_err(|_| Error::InvalidRequest("security market exceeds one byte".into()))?;
+        let client = self.standard_client();
+        let reply = self
+            .run(context, "TDX security list", async {
+                client
+                    .get_security_list_range(wire_market, start, count)
+                    .await
+            })
             .await?;
-        protocol::parse_security_list(market, &body)
+        reply
+            .list
+            .iter()
+            .map(|item| map::security_for_market(MarketFamily::Main, market, item))
+            .collect()
     }
     pub async fn security_list(&self, market: u16) -> Result<Vec<Security>> {
         self.securities_with_context(market, &self.context()).await
@@ -262,15 +307,15 @@ impl TdxClient {
         market: u16,
         context: &Context,
     ) -> Result<Vec<Security>> {
-        let body = self
-            .exchange(
-                MarketFamily::Main,
-                LaneKind::Scan,
-                &protocol::security_count_request(market),
-                context,
-            )
-            .await?;
-        let total = protocol::parse_security_count(&body)? as u32;
+        let wire_market = u8::try_from(market)
+            .map_err(|_| Error::InvalidRequest("security market exceeds one byte".into()))?;
+        let client = self.standard_client();
+        let total = u32::from(
+            self.run(context, "TDX security count", async {
+                client.stock_count(wire_market).await
+            })
+            .await?,
+        );
         let mut items = Vec::new();
         let mut start = 0;
         let mut seen = HashSet::new();
@@ -295,65 +340,75 @@ impl TdxClient {
         Ok(items)
     }
     pub async fn extended_count(&self) -> Result<u32> {
-        let body = self
-            .exchange(
-                MarketFamily::Extended,
-                LaneKind::Scan,
-                &protocol::Request::mac(protocol::EXTENDED_COUNT, Vec::new()),
-                &self.context(),
-            )
-            .await?;
-        protocol::parse_extended_count(&body)
+        let client = self.extended_client();
+        self.run(&self.context(), "TDX extended count", async {
+            client.ex_count().await
+        })
+        .await
     }
     pub async fn extended_categories(&self) -> Result<Vec<ExtendedCategory>> {
-        let body = self
-            .exchange(
-                MarketFamily::Extended,
-                LaneKind::Scan,
-                &protocol::Request::mac(protocol::EXTENDED_CATEGORIES, Vec::new()),
-                &self.context(),
-            )
+        let client = self.extended_client();
+        let items = self
+            .run(&self.context(), "TDX extended categories", async {
+                client.ex_category_list().await
+            })
             .await?;
-        protocol::parse_extended_categories(&body)
+        Ok(items.iter().map(map::extended_category).collect())
     }
     pub async fn extended_list_page(
         &self,
         start: u32,
         count: u16,
     ) -> Result<Vec<ExtendedSecurity>> {
-        self.extended_page(start, count, &self.context()).await
+        Ok(self.extended_page(start, count, &self.context()).await?.1)
     }
+    /// Returns `(wire row count, canonical rows)`. The wire count drives paging
+    /// because malformed extended rows are filtered out of the canonical list.
     async fn extended_page(
         &self,
         start: u32,
         count: u16,
         context: &Context,
-    ) -> Result<Vec<ExtendedSecurity>> {
-        let request = protocol::extended_list_request(start, count)?;
-        let body = self
-            .exchange(MarketFamily::Extended, LaneKind::Scan, &request, context)
+    ) -> Result<(usize, Vec<ExtendedSecurity>)> {
+        if count == 0 || count > 1000 {
+            return Err(Error::InvalidRequest(
+                "extended page must request 1..=1000 entries".into(),
+            ));
+        }
+        let client = self.extended_client();
+        let reply = self
+            .run(context, "TDX extended list", async {
+                client.ex_get_list(start, count).await
+            })
             .await?;
-        let (response_start, page) = protocol::parse_extended_list(&body)?;
-        if response_start != start {
+        if reply.start != start {
             return Err(Error::Data(
                 "extended list offset does not match request".into(),
             ));
         }
-        Ok(page)
+        // The extended directory contains separator/placeholder rows whose
+        // codes are not canonical symbols; skip those instead of discarding a
+        // whole 100k-row catalog page for one malformed entry.
+        let received = reply.list.len();
+        Ok((
+            received,
+            reply
+                .list
+                .iter()
+                .filter_map(|item| map::extended_symbol(item).ok())
+                .collect(),
+        ))
     }
     pub async fn extended_list(&self) -> Result<Vec<ExtendedSecurity>> {
         self.extended_with_context(&self.context()).await
     }
     async fn extended_with_context(&self, context: &Context) -> Result<Vec<ExtendedSecurity>> {
-        let body = self
-            .exchange(
-                MarketFamily::Extended,
-                LaneKind::Scan,
-                &protocol::Request::mac(protocol::EXTENDED_COUNT, Vec::new()),
-                context,
-            )
+        let client = self.extended_client();
+        let total = self
+            .run(context, "TDX extended count", async {
+                client.ex_count().await
+            })
             .await?;
-        let total = protocol::parse_extended_count(&body)?;
         if total > 200000 {
             return Err(Error::Data("extended catalog exceeds 200000 rows".into()));
         }
@@ -362,21 +417,17 @@ impl TdxClient {
         let mut seen = HashSet::new();
         // ExCount is an advertised upper bound. Servers may cap pages or end early.
         while start < total {
-            let page = self
+            let (received, page) = self
                 .extended_page(start, (total - start).min(1000) as u16, context)
                 .await?;
-            if page.is_empty() {
+            if received == 0 {
                 break;
             }
-            start += page.len() as u32;
-            let before = items.len();
+            start += received as u32;
             for item in page {
                 if seen.insert(item.symbol.clone()) {
                     items.push(item);
                 }
-            }
-            if items.len() == before {
-                return Err(Error::Data("extended server repeated a page".into()));
             }
         }
         Ok(items)
@@ -397,6 +448,13 @@ impl TdxClient {
     }
     async fn scan_catalog(&self, generation: u64) {
         let context = self.context();
+        // Three mainland markets are scanned together; fill the small standard
+        // pool first so they do not queue behind a single dial.
+        let _ = self
+            .run(&context, "prefill directory pool", async {
+                self.standard_client().prefill().await
+            })
+            .await;
         let epochs = [
             self.epoch(MarketFamily::Main),
             self.epoch(MarketFamily::Extended),
@@ -552,7 +610,8 @@ impl TdxClient {
 }
 fn validate_member_query(board: &Symbol, query: &BoardMembersRequest) -> Result<()> {
     board.validate()?;
-    protocol::board_code(&board.code)?;
+    exchange_mac_board_code(&board.code)
+        .map_err(|error| map_gotdx_error(gotdx::Error::Protocol(error)))?;
     if query.count == 0 || query.count > 10000 || query.start.checked_add(query.count).is_none() {
         return Err(Error::InvalidRequest(
             "member count must be 1..=10000 and offset must fit u32".into(),

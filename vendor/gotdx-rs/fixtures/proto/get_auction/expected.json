@@ -1,0 +1,75 @@
+{
+  "Count": 10,
+  "List": [
+    {
+      "Flag": -1,
+      "Matched": 201,
+      "Price": 12.1899995803833,
+      "Time": "09:15:00",
+      "Unmatched": 104
+    },
+    {
+      "Flag": -1,
+      "Matched": 555,
+      "Price": 12.180000305175781,
+      "Time": "09:15:09",
+      "Unmatched": 10
+    },
+    {
+      "Flag": -1,
+      "Matched": 542,
+      "Price": 12.180000305175781,
+      "Time": "09:15:36",
+      "Unmatched": 32
+    },
+    {
+      "Flag": -1,
+      "Matched": 538,
+      "Price": 12.180000305175781,
+      "Time": "09:15:45",
+      "Unmatched": 78
+    },
+    {
+      "Flag": -1,
+      "Matched": 568,
+      "Price": 12.180000305175781,
+      "Time": "09:15:54",
+      "Unmatched": 48
+    },
+    {
+      "Flag": -1,
+      "Matched": 538,
+      "Price": 12.180000305175781,
+      "Time": "09:16:03",
+      "Unmatched": 163
+    },
+    {
+      "Flag": -1,
+      "Matched": 539,
+      "Price": 12.180000305175781,
+      "Time": "09:16:12",
+      "Unmatched": 182
+    },
+    {
+      "Flag": -1,
+      "Matched": 538,
+      "Price": 12.180000305175781,
+      "Time": "09:16:21",
+      "Unmatched": 173
+    },
+    {
+      "Flag": -1,
+      "Matched": 539,
+      "Price": 12.180000305175781,
+      "Time": "09:16:30",
+      "Unmatched": 173
+    },
+    {
+      "Flag": 1,
+      "Matched": 574,
+      "Price": 12.170000076293945,
+      "Time": "09:16:39",
+      "Unmatched": 67
+    }
+  ]
+}

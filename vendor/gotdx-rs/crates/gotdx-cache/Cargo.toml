@@ -1,0 +1,21 @@
+[package]
+name = "gotdx-cache"
+description = "Redis cache layer for the gotdx Rust client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+gotdx-client = { workspace = true }
+gotdx-types = { workspace = true }
+base64 = "0.22"
+chrono = { workspace = true }
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager", "script"] }
+rmp-serde = "1"
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }

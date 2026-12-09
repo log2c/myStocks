@@ -12,7 +12,7 @@ apps/mystocks ──组装──> application <──实现端口── infrastr
 
 - `domain`：纯值和规则，不读取文件、网络、系统时钟或 UI。证券身份、交易时段、价格合并、配置规范化、盈亏、指标和图表视图均可离线测试。
 - `application`：定义 `ports::AppServices` 和 `ui::UiBridge`，拥有启动、离线、刷新、保存、同步和更新的状态机。依赖领域层，与 GPUI 和具体数据源无关。
-- `tdx`：Rust TCP 协议、连接管理、证券目录、推送及 TDX 聚合。只输出明确类型的 DTO，不知道界面窗口。
+- `tdx`：基于 vendored gotdx-rs 的行情适配、连接池策略、证券目录、独立 0x0547 推送及 TDX 聚合。只输出明确类型的 DTO，不知道界面窗口。
 - `infrastructure`：Qt INI/YAML 兼容、HTTP/THS、Gist、更新下载、日志和文件监听。对用户数据的修改只能通过显式写入方法触发。
 - `platform`：系统托盘、快捷键、物理修饰键、单实例、网卡绑定、窗口层级/穿透和系统打开。原生句柄不跨主线程。
 - `ui-gpui`：GPUI Kit 组件、窗口、图表坐标和输入，发送命令并展示快照。领域函数负责金融计算，UI 负责字形与绘制。
@@ -24,7 +24,7 @@ apps/mystocks ──组装──> application <──实现端口── infrastr
 
 Tokio 多线程运行时持有网络、文件和应用状态机。GPUI 在平台主线程运行，通过容量为 256 的命令通道发送动作，watch 通道合并不可变 `Arc<AppSnapshot>`。快照慢消费不会堆积历史行情。
 
-请求采用 generation 和 CancellationToken，证券、周期或配置变化时使旧结果失效。窗口关闭取消对应图表任务。一个 lane 内串行请求，hot/bulk/scan 之间并发，主行情与扩展行情分开。推送拥有独立 socket，避免主动帧混入普通应答。
+请求采用 generation 和 CancellationToken，证券、周期或配置变化时使旧结果失效。窗口关闭取消对应图表任务。主行情与扩展行情各由 gotdx-rs 连接池承载；请求取消时丢弃被中断的连接，避免半帧复用。推送拥有独立 socket，避免主动帧混入普通应答。
 
 日志事件经过脱敏后入有界队列，独立线程写盘；关闭时排空并刷新。窗口句柄、托盘和热键只在主线程创建及使用。系统打开提供后台安全的独立入口。
 
@@ -52,4 +52,4 @@ Tokio 多线程运行时持有网络、文件和应用状态机。GPUI 在平台
 
 测试分纯领域、应用状态机、协议固定报文/本地模拟服务、临时目录持久化和平台纯逻辑。真实原生窗口、桌面焦点和穿透需要 macOS/Windows 桌面验收，不能用无显示测试代替。
 
-第三方协议参考与许可见 `crates/tdx/LICENSE`；本项目授权仍为根 LICENSE。
+第三方协议参考与许可见 `vendor/gotdx-rs/LICENSE` 与 `crates/tdx/LICENSE`；本项目授权仍为根 LICENSE。

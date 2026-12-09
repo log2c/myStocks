@@ -2293,6 +2293,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "gotdx"
+version = "0.1.0"
+dependencies = [
+ "gotdx-client",
+ "gotdx-proto",
+ "gotdx-types",
+]
+
+[[package]]
+name = "gotdx-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "flate2",
+ "futures-util",
+ "gotdx-proto",
+ "gotdx-types",
+ "rand 0.8.8",
+ "socket2 0.5.10",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "gotdx-proto"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "gotdx-types",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "gotdx-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3571,7 +3615,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2",
+ "socket2 0.6.5",
  "tokio",
  "tower-service",
  "tracing",
@@ -4647,7 +4691,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
  "raw-window-handle",
- "socket2",
+ "socket2 0.6.5",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -4661,8 +4705,8 @@ version = "0.0.7-beta.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "encoding_rs",
  "flate2",
+ "gotdx",
  "mystocks-platform",
  "rusqlite",
  "serde",
@@ -5989,7 +6033,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.4",
  "rustls",
- "socket2",
+ "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -6027,7 +6071,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2",
+ "socket2 0.6.5",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -7118,6 +7162,16 @@ dependencies = [
 
 [[package]]
 name = "socket2"
+version = "0.5.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
+dependencies = [
+ "libc",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
@@ -7585,7 +7639,7 @@ dependencies = [
  "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
- "socket2",
+ "socket2 0.6.5",
  "tokio-macros",
  "windows-sys 0.61.2",
 ]
@@ -8564,7 +8618,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9374,7 +9428,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_repr",
- "socket2",
+ "socket2 0.6.5",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
@@ -9665,7 +9719,7 @@ dependencies = [
  "futures-core",
  "futures-io",
  "rustix",
- "socket2",
+ "socket2 0.6.5",
  "windows-sys 0.61.2",
 ]
 

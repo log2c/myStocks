@@ -1,11 +1,20 @@
-//! Outbound sockets, proxy negotiation and framing. No local tunnels or executables.
+//! Outbound sockets, proxy negotiation and the dedicated push channel.
+//!
+//! The ordinary quote/K-line path is dialled by `gotdx-client` through
+//! [`ProxyConnector`], so proxy and interface settings apply to every pooled
+//! connection. [`Connection`] remains only for the 0x0547 push socket, which
+//! receives server-initiated frames and therefore cannot share the request /
+//! response pool.
 use std::{
     future::Future,
+    io,
     net::{IpAddr, SocketAddr},
+    pin::Pin,
     time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use gotdx::client::options::Connector;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpSocket, TcpStream, lookup_host},
@@ -16,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Error, Result, Server,
     config::*,
-    protocol::{FrameDecoder, Request, RequestStyle, ResponseFrame},
+    wire::{FrameDecoder, Request, RequestStyle, ResponseFrame},
 };
 
 #[derive(Clone)]
@@ -25,6 +34,7 @@ pub(crate) struct Context {
     pub shutdown: CancellationToken,
     pub deadline: Instant,
 }
+
 impl Context {
     pub fn new(
         options: &RequestOptions,
@@ -37,6 +47,7 @@ impl Context {
             deadline: Instant::now() + options.timeout.unwrap_or(default_timeout),
         }
     }
+
     pub async fn run<T>(
         &self,
         operation: &'static str,
@@ -44,6 +55,7 @@ impl Context {
     ) -> Result<T> {
         self.run_until(operation, self.deadline, future).await
     }
+
     pub async fn limited<T>(
         &self,
         operation: &'static str,
@@ -57,6 +69,7 @@ impl Context {
         )
         .await
     }
+
     async fn run_until<T>(
         &self,
         operation: &'static str,
@@ -72,6 +85,7 @@ impl Context {
     }
 }
 
+/// Dials one TDX server through the configured proxy/interface.
 pub(crate) async fn connect(
     server: &Server,
     network: &NetworkConfig,
@@ -79,29 +93,44 @@ pub(crate) async fn connect(
     context: &Context,
 ) -> Result<TcpStream> {
     context
-        .limited("connect", budget, async {
-            let (host, port) = match &network.proxy {
-                Proxy::Direct => (server.host.as_str(), server.port),
-                Proxy::HttpConnect { host, port, .. } | Proxy::Socks5 { host, port, .. } => {
-                    (host.as_str(), *port)
-                }
-            };
-            let mut stream = dial(host, port, network).await?;
-            match &network.proxy {
-                Proxy::Direct => {}
-                Proxy::HttpConnect { credentials, .. } => {
-                    http_connect(&mut stream, server, credentials.as_ref()).await?
-                }
-                Proxy::Socks5 {
-                    credentials,
-                    remote_dns,
-                    ..
-                } => socks_connect(&mut stream, server, credentials.as_ref(), *remote_dns).await?,
-            }
-            Ok(stream)
-        })
+        .limited("connect", budget, dial_server(server, network, budget))
         .await
 }
+
+pub(crate) async fn dial_server(
+    server: &Server,
+    network: &NetworkConfig,
+    budget: Duration,
+) -> Result<TcpStream> {
+    tokio::time::timeout(budget, dial_server_inner(server, network))
+        .await
+        .map_err(|_| Error::Timeout {
+            operation: "TDX connect",
+        })?
+}
+
+async fn dial_server_inner(server: &Server, network: &NetworkConfig) -> Result<TcpStream> {
+    let (host, port) = match &network.proxy {
+        Proxy::Direct => (server.host.as_str(), server.port),
+        Proxy::HttpConnect { host, port, .. } | Proxy::Socks5 { host, port, .. } => {
+            (host.as_str(), *port)
+        }
+    };
+    let mut stream = dial(host, port, network).await?;
+    match &network.proxy {
+        Proxy::Direct => {}
+        Proxy::HttpConnect { credentials, .. } => {
+            http_connect(&mut stream, server, credentials.as_ref()).await?
+        }
+        Proxy::Socks5 {
+            credentials,
+            remote_dns,
+            ..
+        } => socks_connect(&mut stream, server, credentials.as_ref(), *remote_dns).await?,
+    }
+    Ok(stream)
+}
+
 async fn dial(host: &str, port: u16, network: &NetworkConfig) -> Result<TcpStream> {
     let addresses = lookup_host((host, port))
         .await
@@ -144,6 +173,7 @@ async fn dial(host: &str, port: u16, network: &NetworkConfig) -> Result<TcpStrea
         .map(|error| Error::io("TCP connect", error))
         .unwrap_or_else(|| Error::Config("no server address matches the local binding".into())))
 }
+
 async fn http_connect(
     stream: &mut TcpStream,
     server: &Server,
@@ -184,7 +214,10 @@ async fn http_connect(
                 .map_err(|error| Error::io("HTTP CONNECT read", error))?,
         );
     }
-    let first = response.split(|b| *b == b'\n').next().unwrap_or_default();
+    let first = response
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
     let first = std::str::from_utf8(first).map_err(|_| Error::Proxy {
         kind: "http invalid status",
         status: 0,
@@ -207,6 +240,7 @@ async fn http_connect(
     }
     Ok(())
 }
+
 async fn socks_connect(
     stream: &mut TcpStream,
     server: &Server,
@@ -328,23 +362,57 @@ async fn socks_connect(
     Ok(())
 }
 
+/// Connector installed on every `gotdx-client` pool.
+#[derive(Debug)]
+pub(crate) struct ProxyConnector {
+    network: NetworkConfig,
+    timeout: Duration,
+}
+
+impl ProxyConnector {
+    pub fn new(network: NetworkConfig, timeout: Duration) -> Self {
+        Self { network, timeout }
+    }
+}
+
+impl Connector for ProxyConnector {
+    fn connect<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = gotdx::Result<TcpStream>> + Send + 'a>> {
+        Box::pin(async move {
+            let server = Server::parse(addr).map_err(|error| {
+                gotdx::Error::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    error.to_string(),
+                ))
+            })?;
+            dial_server(&server, &self.network, self.timeout)
+                .await
+                .map_err(|error| match error {
+                    Error::Timeout { .. } => gotdx::Error::Timeout(format!("dial {addr}")),
+                    Error::Config(message) => gotdx::Error::InvalidInput(message),
+                    other => gotdx::Error::Io(io::Error::other(other.to_string())),
+                })
+        })
+    }
+}
+
 pub(crate) struct Connection {
     pub stream: TcpStream,
-    pub server: Server,
     pub decoder: FrameDecoder,
     sequence: u32,
-    pub directory_ready: bool,
 }
+
 impl Connection {
-    pub fn new(stream: TcpStream, server: Server, max_response: usize) -> Self {
+    pub fn new(stream: TcpStream, max_response: usize) -> Self {
         Self {
             stream,
-            server,
             decoder: FrameDecoder::new(max_response),
             sequence: 0,
-            directory_ready: false,
         }
     }
+
     pub async fn exchange(
         &mut self,
         request: &Request,
@@ -368,7 +436,6 @@ impl Connection {
                         "response method does not match request",
                     ));
                 }
-                // MAC requests carry customize=0. Standard messages echo the sequence.
                 if request.style == RequestStyle::Standard
                     && response.sequence != 0
                     && response.sequence != sequence
@@ -383,6 +450,7 @@ impl Connection {
             })
             .await
     }
+
     pub async fn read_frame(&mut self) -> Result<ResponseFrame> {
         loop {
             if let Some(frame) = self.decoder.next_frame()? {
@@ -397,12 +465,13 @@ impl Connection {
             if count == 0 {
                 return Err(Error::io(
                     "read TDX frame",
-                    std::io::ErrorKind::UnexpectedEof.into(),
+                    io::ErrorKind::UnexpectedEof.into(),
                 ));
             }
             self.decoder.feed(&bytes[..count])?;
         }
     }
+
     pub async fn write(
         &mut self,
         request: &Request,

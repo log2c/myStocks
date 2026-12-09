@@ -1,0 +1,125 @@
+{
+  "Count": 10,
+  "List": [
+    {
+      "Code": "395001",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "主板Ａ股",
+      "PreClose": 1494,
+      "Unknown1": 34391.90625,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395002",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "主板Ｂ股",
+      "PreClose": 36,
+      "Unknown1": 1874.2574462890625,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395004",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "创业板",
+      "PreClose": 1412,
+      "Unknown1": 2375.7333984375,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395005",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "主板DR",
+      "PreClose": 0,
+      "Unknown1": 0,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395006",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "创业板DR",
+      "PreClose": 0,
+      "Unknown1": 0,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395011",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "封闭基金",
+      "PreClose": 0,
+      "Unknown1": 3910.385009765625,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395012",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "ＬＯＦｓ",
+      "PreClose": 284,
+      "Unknown1": 661.1866455078125,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395013",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "ＥＴＦｓ",
+      "PreClose": 781,
+      "Unknown1": 4517.3310546875,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395015",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "REITS",
+      "PreClose": 32,
+      "Unknown1": 0,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    },
+    {
+      "Code": "395032",
+      "DecimalPoint": 2,
+      "LegacyUnknown1": 0,
+      "Name": "债券回购",
+      "PreClose": 9,
+      "Unknown1": 0.0416666679084301,
+      "Unknown2": 0,
+      "Unknown3": 0,
+      "Vol": 100,
+      "VolUnit": 100
+    }
+  ]
+}

@@ -1,0 +1,101 @@
+{
+  "Categories": [
+    {
+      "Filename": "000001.txt",
+      "Length": 28301,
+      "Name": "最新提示",
+      "Start": 0
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 9727,
+      "Name": "公司概况",
+      "Start": 28301
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 50245,
+      "Name": "财务分析",
+      "Start": 38028
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 5246,
+      "Name": "股本结构",
+      "Start": 88273
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 51726,
+      "Name": "股东研究",
+      "Start": 93519
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 37680,
+      "Name": "机构持股",
+      "Start": 145245
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 17022,
+      "Name": "分红融资",
+      "Start": 182925
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 33751,
+      "Name": "高管治理",
+      "Start": 199947
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 7349,
+      "Name": "资金动向",
+      "Start": 233698
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 79284,
+      "Name": "资本运作",
+      "Start": 241047
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 38863,
+      "Name": "热点题材",
+      "Start": 320331
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 122319,
+      "Name": "公司公告",
+      "Start": 359194
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 69891,
+      "Name": "公司报道",
+      "Start": 481513
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 9082,
+      "Name": "经营分析",
+      "Start": 551404
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 8999,
+      "Name": "行业分析",
+      "Start": 560486
+    },
+    {
+      "Filename": "000001.txt",
+      "Length": 145850,
+      "Name": "研报评级",
+      "Start": 569485
+    }
+  ],
+  "Count": 16
+}

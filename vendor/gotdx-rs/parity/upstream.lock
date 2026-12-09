@@ -1,0 +1,2 @@
+upstream_repo = "https://github.com/bensema/gotdx"
+go_commit = "c01a48c3d3da60c1242b8a6ef86c72e018ac5483"

@@ -1,0 +1,90 @@
+{
+  "Code": "000001",
+  "Count": 10,
+  "List": [
+    {
+      "BuyOrSell": 0,
+      "Datetime": "2026-12-09T11:19:54",
+      "Price": 12.130000114440918,
+      "Time": "11:19:54",
+      "TradeCount": 1,
+      "Vol": 1
+    },
+    {
+      "BuyOrSell": 1,
+      "Datetime": "2026-12-09T11:19:57",
+      "Price": 12.119999885559082,
+      "Time": "11:19:57",
+      "TradeCount": 1,
+      "Vol": 2
+    },
+    {
+      "BuyOrSell": 0,
+      "Datetime": "2026-12-09T11:20:03",
+      "Price": 12.130000114440918,
+      "Time": "11:20:03",
+      "TradeCount": 22,
+      "Vol": 44
+    },
+    {
+      "BuyOrSell": 1,
+      "Datetime": "2026-12-09T11:20:06",
+      "Price": 12.130000114440918,
+      "Time": "11:20:06",
+      "TradeCount": 19,
+      "Vol": 75
+    },
+    {
+      "BuyOrSell": 1,
+      "Datetime": "2026-12-09T11:20:09",
+      "Price": 12.130000114440918,
+      "Time": "11:20:09",
+      "TradeCount": 11,
+      "Vol": 28
+    },
+    {
+      "BuyOrSell": 1,
+      "Datetime": "2026-12-09T11:20:12",
+      "Price": 12.130000114440918,
+      "Time": "11:20:12",
+      "TradeCount": 23,
+      "Vol": 57
+    },
+    {
+      "BuyOrSell": 1,
+      "Datetime": "2026-12-09T11:20:15",
+      "Price": 12.119999885559082,
+      "Time": "11:20:15",
+      "TradeCount": 17,
+      "Vol": 77
+    },
+    {
+      "BuyOrSell": 0,
+      "Datetime": "2026-12-09T11:20:18",
+      "Price": 12.130000114440918,
+      "Time": "11:20:18",
+      "TradeCount": 20,
+      "Vol": 95
+    },
+    {
+      "BuyOrSell": 1,
+      "Datetime": "2026-12-09T11:20:21",
+      "Price": 12.130000114440918,
+      "Time": "11:20:21",
+      "TradeCount": 16,
+      "Vol": 151
+    },
+    {
+      "BuyOrSell": 1,
+      "Datetime": "2026-12-09T11:20:24",
+      "Price": 12.130000114440918,
+      "Time": "11:20:24",
+      "TradeCount": 21,
+      "Vol": 44
+    }
+  ],
+  "Market": 0,
+  "QueryDate": 20261209,
+  "Start": 0,
+  "Total": 2153
+}

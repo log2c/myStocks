@@ -1,43 +1,16 @@
-use std::{collections::BTreeMap, io::Write};
+use std::collections::BTreeMap;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
-use flate2::{Compression, write::ZlibEncoder};
-use mystocks_tdx::{
-    market::*,
-    projection,
-    protocol::{self, FrameDecoder},
-    push, *,
-};
+use mystocks_tdx::{market::*, projection, push, *};
 
-fn number(out: &mut Vec<u8>, value: f32) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-fn text(out: &mut Vec<u8>, value: &[u8], width: usize) {
-    out.extend_from_slice(value);
-    out.resize(out.len() + width - value.len(), 0);
-}
 fn symbol(code: &str) -> Symbol {
     Symbol::main(1, code).unwrap()
 }
+
 fn datetime(value: &str) -> NaiveDateTime {
     NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").unwrap()
 }
-fn frame(method: u16, body: &[u8], compress: bool) -> Vec<u8> {
-    let wire = if compress {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(body).unwrap();
-        encoder.finish().unwrap()
-    } else {
-        body.to_vec()
-    };
-    let mut bytes = vec![0; 16];
-    bytes[5..9].copy_from_slice(&7u32.to_le_bytes());
-    bytes[10..12].copy_from_slice(&method.to_le_bytes());
-    bytes[12..14].copy_from_slice(&(wire.len() as u16).to_le_bytes());
-    bytes[14..16].copy_from_slice(&(body.len() as u16).to_le_bytes());
-    bytes.extend_from_slice(&wire);
-    bytes
-}
+
 fn raw_quote(code: &str, values: &[(Field, RawValue)]) -> RawQuote {
     RawQuote {
         symbol: symbol(code),
@@ -49,234 +22,32 @@ fn raw_quote(code: &str, values: &[(Field, RawValue)]) -> RawQuote {
     }
 }
 
-#[test]
-fn request_layouts_match_source_sdk() {
-    let quote = protocol::quote_request(
-        &[symbol("600519")],
-        FieldBitmap::new(&[Field::PreClose, Field::Close]),
-    )
-    .unwrap()
-    .encode(99)
-    .unwrap();
-    assert_eq!(&quote[..12], &[1, 0, 0, 0, 0, 1, 48, 0, 48, 0, 0x2b, 0x12]);
-    assert_eq!(quote[12], 0x11);
-    assert_eq!(&quote[32..36], &[1, 0, 1, 0]);
-    assert_eq!(&quote[36..42], b"600519");
-    let timeline = protocol::timeline_request(&symbol("600519"), TimelineRequest::default())
-        .unwrap()
-        .encode(1)
-        .unwrap();
-    assert_eq!(timeline.len(), 50);
-    assert_eq!(&timeline[10..12], &[0x3e, 0x12]);
-    assert_eq!(&timeline[40..44], &[2, 0, 1, 0]);
-    let kline = protocol::kline_request(
-        &symbol("600519"),
-        KlineRequest {
-            count: 240,
-            ..Default::default()
-        },
-    )
-    .unwrap()
-    .encode(1)
-    .unwrap();
-    assert_eq!(kline.len(), 58);
-    assert_eq!(&kline[44..46], &241u16.to_le_bytes());
-    assert_eq!(&kline[48..52], &[1, 1, 0, 1]);
-    for (code, mapped) in [
-        ("880761", 20761),
-        ("HK0281", 20281),
-        ("US0401", 30401),
-        ("399372", 30372),
-        ("000686", 31686),
-        ("899050", 32050),
-    ] {
-        assert_eq!(protocol::board_code(code).unwrap(), mapped);
+fn timeline(
+    code: &str,
+    date: u32,
+    ticks: impl IntoIterator<Item = (u16, f32, f32, u32)>,
+) -> RawTimeline {
+    let ticks: Vec<_> = ticks
+        .into_iter()
+        .map(|(minute, price, average, volume)| RawTick {
+            minute,
+            time: NaiveTime::from_hms_opt((minute / 60) as u32 % 24, (minute % 60) as u32, 0),
+            price: Some(f64::from(price)),
+            average: Some(f64::from(average)),
+            volume,
+        })
+        .collect();
+    RawTimeline {
+        symbol: symbol(code),
+        page_size: 240,
+        total: ticks.len() as u16,
+        days: vec![RawTimelineDay {
+            date: NaiveDate::from_ymd_opt((date / 10000) as i32, date / 100 % 100, date % 100),
+            previous_close: Some(100.0),
+            ticks,
+        }],
+        snapshot: None,
     }
-    let members = protocol::board_members_request(
-        "880001",
-        &BoardMembersRequest {
-            count: 1,
-            sort_field: 0,
-            filter: 7,
-            ..Default::default()
-        },
-        Some(FieldBitmap::new(&[Field::Close])),
-    )
-    .unwrap()
-    .encode(1)
-    .unwrap();
-    assert_eq!(members.len(), 55);
-    assert_eq!(&members[25..27], &[0, 0]);
-    assert_eq!(members[52], 7);
-    assert_eq!(members[54], 1);
-    assert_eq!(
-        protocol::directory_hello(MarketFamily::Extended)
-            .payload
-            .len(),
-        80
-    );
-    assert!(protocol::quote_request(&vec![symbol("600519"); 81], FieldBitmap::quotes()).is_err());
-}
-
-#[test]
-fn quote_fields_preserve_signed_unknown_nonfinite_and_gbk() {
-    let bitmap = FieldBitmap::from_bits([0, 4, 5, 22, 136, 151]);
-    let mut bytes = bitmap.0.to_vec();
-    bytes.extend_from_slice(&1u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    text(&mut bytes, b"600519", 22);
-    let (name, _, _) = encoding_rs::GBK.encode("贵州茅台");
-    text(&mut bytes, &name, 44);
-    number(&mut bytes, 1354.0);
-    number(&mut bytes, f32::NAN);
-    bytes.extend_from_slice(&70000u32.to_le_bytes());
-    bytes.extend_from_slice(&(-15i32).to_le_bytes());
-    bytes.extend_from_slice(&893u32.to_le_bytes());
-    bytes.extend_from_slice(&[1, 2, 3, 4]);
-    let page = protocol::parse_quotes(MarketFamily::Main, protocol::QUOTES, &bytes).unwrap();
-    let row = &page.items[0];
-    assert_eq!(row.name, "贵州茅台");
-    assert_eq!(row.value(Field::Close), None);
-    assert_eq!(row.unsigned(Field::Volume), Some(70000));
-    assert_eq!(row.value(Field::BoardStrength), Some(-15.0));
-    assert_eq!(row.fields.get(&151), Some(&RawValue::Unknown([1, 2, 3, 4])));
-    assert!(serde_json::to_string(&page).unwrap().contains("null"));
-    for end in 0..bytes.len() {
-        assert!(
-            protocol::parse_quotes(MarketFamily::Main, protocol::QUOTES, &bytes[..end]).is_err()
-        );
-    }
-}
-
-fn timeline_wire(code: &str, dates: &[u32], ticks: &[(u16, f32, f32, u32)]) -> Vec<u8> {
-    let mut bytes = 1u16.to_le_bytes().to_vec();
-    text(&mut bytes, code.as_bytes(), 22);
-    for i in 0..5 {
-        bytes.extend_from_slice(&dates.get(i).copied().unwrap_or_default().to_le_bytes());
-    }
-    for _ in 0..5 {
-        number(&mut bytes, 10.0);
-    }
-    bytes.extend_from_slice(&(dates.len() as u16).to_le_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(&240u16.to_le_bytes());
-    bytes.extend_from_slice(&(ticks.len() as u16).to_le_bytes());
-    for (minute, price, avg, volume) in ticks {
-        bytes.extend_from_slice(&minute.to_le_bytes());
-        number(&mut bytes, *price);
-        number(&mut bytes, *avg);
-        bytes.extend_from_slice(&volume.to_le_bytes());
-    }
-    bytes
-}
-#[test]
-fn timeline_recombines_full_minute_volume_and_latest_session() {
-    let wire = timeline_wire(
-        "600519",
-        &[20261014, 20261015],
-        &[
-            (570, 10.0, 9.5, 65535),
-            (571, 10.1, 9.6, 9),
-            (570, 11.0, 10.0, 0x1234_5678),
-            (571, 11.1, 10.1, u32::MAX),
-        ],
-    );
-    let raw = protocol::parse_timeline(MarketFamily::Main, &wire).unwrap();
-    assert_eq!(raw.days.len(), 2);
-    assert_eq!(raw.days[1].ticks[0].volume, 0x1234_5678);
-    assert_eq!(raw.days[1].ticks[1].volume, u32::MAX);
-    let projected = projection::timeline(&raw).unwrap();
-    assert_eq!(
-        projected.date,
-        NaiveDate::from_ymd_opt(2026, 10, 15).unwrap()
-    );
-    assert_eq!(projected.points[0].volume, 0x1234_5678);
-    assert_eq!(projected.points[0].price, 11.0);
-    for end in 0..wire.len() {
-        assert!(protocol::parse_timeline(MarketFamily::Main, &wire[..end]).is_err());
-    }
-}
-
-#[test]
-fn klines_use_leading_close_without_fabricating_values() {
-    let mut wire = 1u16.to_le_bytes().to_vec();
-    text(&mut wire, b"600519", 22);
-    wire.push(4);
-    wire.extend_from_slice(&[0; 2]);
-    wire.extend_from_slice(&3u16.to_le_bytes());
-    wire.extend_from_slice(&0u32.to_le_bytes());
-    for (ymd, close) in [(20261013u32, 9.0f32), (20261014, 10.0), (20261015, 11.0)] {
-        wire.extend_from_slice(&ymd.to_le_bytes());
-        wire.extend_from_slice(&0u32.to_le_bytes());
-        for number_value in [
-            close - 0.5,
-            close + 0.5,
-            close - 1.0,
-            close,
-            100000.0,
-            20000.0,
-            1000.0,
-        ] {
-            number(&mut wire, number_value);
-        }
-    }
-    let raw = protocol::parse_klines(MarketFamily::Main, &wire).unwrap();
-    assert_eq!(raw.bars.len(), 2);
-    assert_eq!(raw.bars[0].previous_close, Some(9.0));
-    assert_eq!(raw.bars[1].previous_close, Some(10.0));
-    let projected = projection::klines(raw, KlinePeriod::Daily, ShareCounts::default()).unwrap();
-    assert_eq!(projected.bars[0].turnover, Some(0.2));
-    assert_eq!(
-        projection::turnover(Some(20000.0), KlinePeriod::Weekly, false, Some(1000.0)),
-        Some(20.0)
-    );
-    assert_eq!(
-        projection::turnover(Some(20000.0), KlinePeriod::Daily, true, Some(1000.0)),
-        Some(20.0)
-    );
-    assert_eq!(
-        projection::turnover(Some(20000.0), KlinePeriod::Monthly, true, None),
-        None
-    );
-    for end in 0..wire.len() {
-        assert!(protocol::parse_klines(MarketFamily::Main, &wire[..end]).is_err());
-    }
-}
-
-#[test]
-fn frames_survive_every_split_and_multiple_coalesced_responses() {
-    let body = vec![0x51; 2500];
-    for compressed in [false, true] {
-        let wire = frame(protocol::QUOTES, &body, compressed);
-        for split in 0..wire.len() {
-            let mut decoder = FrameDecoder::new(1024 * 1024);
-            decoder.feed(&wire[..split]).unwrap();
-            assert!(decoder.next_frame().unwrap().is_none());
-            decoder.feed(&wire[split..]).unwrap();
-            let row = decoder.next_frame().unwrap().unwrap();
-            assert_eq!(row.body, body);
-            assert_eq!(row.sequence, 7);
-            assert!(decoder.next_frame().unwrap().is_none());
-        }
-        let mut decoder = FrameDecoder::new(1024 * 1024);
-        let mut both = wire.clone();
-        both.extend_from_slice(&wire);
-        decoder.feed(&both).unwrap();
-        assert!(decoder.next_frame().unwrap().is_some());
-        assert!(decoder.next_frame().unwrap().is_some());
-        assert!(decoder.next_frame().unwrap().is_none());
-    }
-    let mut wire = frame(protocol::QUOTES, &body, true);
-    wire[14..16].copy_from_slice(&100u16.to_le_bytes());
-    let mut decoder = FrameDecoder::new(1024 * 1024);
-    decoder.feed(&wire).unwrap();
-    assert!(decoder.next_frame().is_err());
-    let mut decoder = FrameDecoder::new(100);
-    decoder
-        .feed(&frame(protocol::QUOTES, &body, false))
-        .unwrap();
-    assert!(decoder.next_frame().is_err());
 }
 
 #[test]
@@ -321,22 +92,21 @@ fn preopen_reset_and_auction_use_server_stamps_per_instrument() {
 #[test]
 fn breadth_full_session_alignment_close_and_unknown_limits() {
     let ticks: Vec<_> = (0..240)
-        .map(|i| (570 + i + if i >= 120 { 90 } else { 0 }, 430.0, 5108.0, 0))
+        .map(|index| {
+            (
+                570 + index + if index >= 120 { 90 } else { 0 },
+                430.0,
+                5108.0,
+                0,
+            )
+        })
         .collect();
-    let rise = protocol::parse_timeline(
-        MarketFamily::Main,
-        &timeline_wire("880005", &[20261015], &ticks),
-    )
-    .unwrap();
-    let limit_ticks: Vec<_> = ticks
-        .iter()
-        .map(|(time, _, _, _)| (*time, 36.0, 0.0, 0))
-        .collect();
-    let limits = protocol::parse_timeline(
-        MarketFamily::Main,
-        &timeline_wire("880006", &[20261015], &limit_ticks),
-    )
-    .unwrap();
+    let rise = timeline("880005", 20261015, ticks.clone());
+    let limits = timeline(
+        "880006",
+        20261015,
+        ticks.iter().map(|(time, _, _, _)| (*time, 36.0, 0.0, 0)),
+    );
     let mut points =
         project_market_timeline(&rise, Some(&limits), datetime("2026-10-15 18:00:00"), 5600)
             .unwrap();
@@ -402,6 +172,7 @@ const PUSH_TWO: &str = concat!(
     "91d09727ac057891d79616e723019245923a879193939393935f815f8193935f815f8193935f815f8193935f815f8193",
     "935f815f8193935f815f819393"
 );
+
 fn unhex(value: &str) -> Vec<u8> {
     value
         .as_bytes()
@@ -411,6 +182,7 @@ fn unhex(value: &str) -> Vec<u8> {
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect()
 }
+
 #[test]
 fn captured_push_quotes_match_verified_mac_snapshot() {
     let targets = [
@@ -464,8 +236,8 @@ fn captured_push_quotes_match_verified_mac_snapshot() {
     }
     assert!(push::decode_varint(&[0x80; 11], &mut 0).is_err());
     let mut many: Vec<_> = (0..38)
-        .map(|i| PushTarget {
-            symbol: symbol(&format!("{:06}", 600000 + i)),
+        .map(|index| PushTarget {
+            symbol: symbol(&format!("{:06}", 600000 + index)),
             decimals: Some(2),
         })
         .collect();

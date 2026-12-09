@@ -4,7 +4,7 @@ use chrono::{Datelike, FixedOffset, NaiveDateTime, TimeZone, Timelike, Weekday};
 use crate::{
     Error, Result,
     dto::*,
-    protocol::{date_time, finite},
+    map::{date_time, finite},
 };
 
 pub fn china_now() -> NaiveDateTime {
@@ -237,27 +237,25 @@ mod calendar_regression {
     fn date(value: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt((value / 10000) as i32, value / 100 % 100, value % 100).unwrap()
     }
-    fn timeline_wire(symbol: &Symbol, dates: &[u32], minutes: &[u16]) -> Vec<u8> {
-        let mut wire = symbol.market.to_le_bytes().to_vec();
-        wire.extend_from_slice(symbol.code.as_bytes());
-        wire.resize(24, 0);
-        for index in 0..5 {
-            wire.extend_from_slice(&dates.get(index).copied().unwrap_or_default().to_le_bytes());
-        }
-        for _ in 0..5 {
-            wire.extend_from_slice(&100f32.to_le_bytes());
-        }
-        wire.extend_from_slice(&(dates.len() as u16).to_le_bytes());
-        wire.push(0);
-        wire.extend_from_slice(&240u16.to_le_bytes());
-        wire.extend_from_slice(&(minutes.len() as u16).to_le_bytes());
-        for (index, minute) in minutes.iter().enumerate() {
-            wire.extend_from_slice(&minute.to_le_bytes());
-            wire.extend_from_slice(&(101f32 + index as f32).to_le_bytes());
-            wire.extend_from_slice(&100f32.to_le_bytes());
-            wire.extend_from_slice(&u32::MAX.to_le_bytes());
-        }
-        wire
+    fn raw_timeline(symbol: &Symbol, dates: &[u32], minutes: &[u16]) -> RawTimeline {
+        let mut date_array = [0u32; 5];
+        date_array[..dates.len()].copy_from_slice(dates);
+        let reply = gotdx::proto::MACTickChartsReply {
+            market: symbol.market,
+            code: symbol.code.clone(),
+            server_count: dates.len() as u16,
+            dates: date_array,
+            pre_closes: [100.0; 5],
+            raw_ticks: minutes
+                .iter()
+                .enumerate()
+                .map(|(index, minute)| (*minute, 101.0 + index as f64, 100.0, u32::MAX))
+                .collect(),
+            page_size: 240,
+            total: minutes.len() as u16,
+            ..Default::default()
+        };
+        crate::map::timeline(symbol, &reply).unwrap()
     }
     #[test]
     fn futures_midnight_stays_in_one_trade_day_and_next_evening_starts_next() {
@@ -266,11 +264,7 @@ mod calendar_regression {
             1260, 1261, 1439, 0, 1, 150, 540, 615, 630, 690, 810, 900, 1260, 1261, 1439, 0, 1, 150,
             540, 615, 630, 690, 810, 900,
         ];
-        let raw = crate::protocol::parse_timeline(
-            MarketFamily::Extended,
-            &timeline_wire(&symbol, &[20260821, 20260824], &minutes),
-        )
-        .unwrap();
+        let raw = raw_timeline(&symbol, &[20260821, 20260824], &minutes);
         assert_eq!(raw.days.len(), 2);
         assert_eq!(raw.days[0].ticks.len(), 12);
         assert_eq!(raw.days[1].ticks.len(), 12);
@@ -315,16 +309,8 @@ mod calendar_regression {
         let symbol = Symbol::extended(30, "AGL8").unwrap();
         let wrapped = [1260, 1439, 0, 150, 540, 900];
         let extended = [1260, 1439, 1440, 1590, 1980, 2340];
-        let a = crate::protocol::parse_timeline(
-            MarketFamily::Extended,
-            &timeline_wire(&symbol, &[20260824], &wrapped),
-        )
-        .unwrap();
-        let b = crate::protocol::parse_timeline(
-            MarketFamily::Extended,
-            &timeline_wire(&symbol, &[20260824], &extended),
-        )
-        .unwrap();
+        let a = raw_timeline(&symbol, &[20260824], &wrapped);
+        let b = raw_timeline(&symbol, &[20260824], &extended);
         let a = timeline(&a).unwrap();
         let b = timeline(&b).unwrap();
         assert_eq!(a.points, b.points);
@@ -334,20 +320,12 @@ mod calendar_regression {
     #[test]
     fn holidays_and_missing_calendar_dates_are_explicit_in_timeline_projection() {
         let symbol = Symbol::extended(30, "AG2610").unwrap();
-        let raw = crate::protocol::parse_timeline(
-            MarketFamily::Extended,
-            &timeline_wire(&symbol, &[20260224], &[1260, 1439, 0, 120, 540]),
-        )
-        .unwrap();
+        let raw = raw_timeline(&symbol, &[20260224], &[1260, 1439, 0, 120, 540]);
         let result = timeline(&raw).unwrap();
         assert_eq!(result.points[0].time.date(), date(20260213));
         assert_eq!(result.points[2].time.date(), date(20260214));
         assert_eq!(result.points[4].time.date(), date(20260224));
-        let missing = crate::protocol::parse_timeline(
-            MarketFamily::Extended,
-            &timeline_wire(&symbol, &[20280103], &[1260, 0, 540]),
-        )
-        .unwrap();
+        let missing = raw_timeline(&symbol, &[20280103], &[1260, 0, 540]);
         assert!(
             timeline(&missing)
                 .unwrap_err()
@@ -362,15 +340,11 @@ mod calendar_regression {
             (MarketFamily::Extended, 31, "00700"),
         ] {
             let symbol = Symbol::new(family, market, code).unwrap();
-            let raw = crate::protocol::parse_timeline(
-                family,
-                &timeline_wire(
-                    &symbol,
-                    &[20260821, 20260824],
-                    &[570, 571, 900, 570, 571, 900],
-                ),
-            )
-            .unwrap();
+            let raw = raw_timeline(
+                &symbol,
+                &[20260821, 20260824],
+                &[570, 571, 900, 570, 571, 900],
+            );
             assert_eq!(raw.days[0].ticks.len(), 3);
             assert_eq!(raw.days[1].ticks.len(), 3);
             let result = timeline(&raw).unwrap();

@@ -1,8 +1,9 @@
-//! Pure Rust, Tokio-based TongDaXin market data SDK for myStocks.
+//! Tokio-based TongDaXin market data adapter for myStocks.
 //!
-//! `TdxClient` is UI independent. Its clones share six serialized TCP lanes,
-//! while `PushSubscription` owns an additional independent 0x0547 connection.
-//! Configuration and DTOs are serde-compatible; proxy secrets are redacted.
+//! `TdxClient` is UI independent. Its clones share the vendored gotdx-rs
+//! connection pools, while `PushSubscription` owns an additional independent
+//! 0x0547 connection. Configuration and DTOs are serde-compatible; proxy
+//! secrets are redacted.
 //!
 //! ```no_run
 //! use mystocks_tdx::{Config, Symbol, TdxClient, KlineRequest};
@@ -16,8 +17,11 @@
 //! # Ok(()) }
 //! ```
 //!
-//! Binary layouts and source attribution: gotdx, Copyright (c) 2026 bense,
-//! MIT; see this crate's LICENSE. No Go, Qt, dynamic library or helper process.
+//! The protocol client and codecs come from
+//! <https://github.com/log2c/gotdx/tree/rust-port> (MIT, vendored under
+//! `vendor/gotdx-rs`); this crate keeps the myStocks DTOs, aggregation policy,
+//! proxy/interface connector, calendar handling and the 0x0547 push socket.
+//! No Go, Qt, dynamic library or helper process.
 
 pub mod calendar;
 mod catalog;
@@ -25,11 +29,12 @@ mod client;
 mod config;
 mod dto;
 mod error;
+mod map;
 pub mod market;
 mod network;
 pub mod projection;
-pub mod protocol;
 pub mod push;
+mod wire;
 
 pub use client::TdxClient;
 pub use config::*;

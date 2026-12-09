@@ -258,7 +258,7 @@ pub fn project_breadth(raw: &RawQuote, total: u32) -> Result<Breadth> {
     let updated_at_ms = raw
         .unsigned(Field::ServerDate)
         .zip(raw.unsigned(Field::ServerTime))
-        .and_then(|(date, time)| crate::protocol::date_time(date, time))
+        .and_then(|(date, time)| crate::map::date_time(date, time))
         .map(china_timestamp);
     Ok(Breadth {
         total,

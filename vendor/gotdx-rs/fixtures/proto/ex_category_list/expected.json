@@ -1,0 +1,413 @@
+{
+  "Count": 51,
+  "List": [
+    {
+      "Abbr": "TP",
+      "Code": 1,
+      "GoodsType": 1,
+      "GoodsTypeName": "STOCK",
+      "Market": 1,
+      "Name": "临时股"
+    },
+    {
+      "Abbr": "OZ",
+      "Code": 4,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "郑州商品期权"
+    },
+    {
+      "Abbr": "OD",
+      "Code": 5,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "大连商品期权"
+    },
+    {
+      "Abbr": "OS",
+      "Code": 6,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "上海商品期权"
+    },
+    {
+      "Abbr": "OJ",
+      "Code": 7,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "中金所期权"
+    },
+    {
+      "Abbr": "QQ",
+      "Code": 8,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "上海股票期权"
+    },
+    {
+      "Abbr": "SQ",
+      "Code": 9,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "深圳股票期权"
+    },
+    {
+      "Abbr": "FE",
+      "Code": 10,
+      "GoodsType": 4,
+      "GoodsTypeName": "FX",
+      "Market": 4,
+      "Name": "基本汇率"
+    },
+    {
+      "Abbr": "FX",
+      "Code": 11,
+      "GoodsType": 4,
+      "GoodsTypeName": "FX",
+      "Market": 4,
+      "Name": "交叉汇率"
+    },
+    {
+      "Abbr": "WI",
+      "Code": 12,
+      "GoodsType": 5,
+      "GoodsTypeName": "INDEX",
+      "Market": 5,
+      "Name": "国际指数"
+    },
+    {
+      "Abbr": "CO",
+      "Code": 16,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "纽约COMEX"
+    },
+    {
+      "Abbr": "NY",
+      "Code": 17,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "纽约NYMEX"
+    },
+    {
+      "Abbr": "CB",
+      "Code": 18,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "芝加哥CBOT"
+    },
+    {
+      "Abbr": "PR",
+      "Code": 23,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "香港金融期货"
+    },
+    {
+      "Abbr": "PJ",
+      "Code": 24,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "香港金融期权"
+    },
+    {
+      "Abbr": "PH",
+      "Code": 25,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "香港股票期货"
+    },
+    {
+      "Abbr": "PQ",
+      "Code": 26,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "香港股票期权"
+    },
+    {
+      "Abbr": "FH",
+      "Code": 27,
+      "GoodsType": 5,
+      "GoodsTypeName": "INDEX",
+      "Market": 5,
+      "Name": "香港指数"
+    },
+    {
+      "Abbr": "QZ",
+      "Code": 28,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "郑州商品"
+    },
+    {
+      "Abbr": "QD",
+      "Code": 29,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "大连商品"
+    },
+    {
+      "Abbr": "QS",
+      "Code": 30,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "上海期货"
+    },
+    {
+      "Abbr": "KH",
+      "Code": 31,
+      "GoodsType": 2,
+      "GoodsTypeName": "HK",
+      "Market": 2,
+      "Name": "香港主板"
+    },
+    {
+      "Abbr": "FU",
+      "Code": 33,
+      "GoodsType": 8,
+      "GoodsTypeName": "FUND",
+      "Market": 8,
+      "Name": "开放式基金"
+    },
+    {
+      "Abbr": "FB",
+      "Code": 34,
+      "GoodsType": 9,
+      "GoodsTypeName": "MONETARY_FUND",
+      "Market": 9,
+      "Name": "货币型基金"
+    },
+    {
+      "Abbr": "HG",
+      "Code": 38,
+      "GoodsType": 10,
+      "GoodsTypeName": "INDICATOR",
+      "Market": 10,
+      "Name": "宏观指标"
+    },
+    {
+      "Abbr": "TI",
+      "Code": 42,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "商品指数"
+    },
+    {
+      "Abbr": "HB",
+      "Code": 43,
+      "GoodsType": 1,
+      "GoodsTypeName": "STOCK",
+      "Market": 1,
+      "Name": "B股转H股"
+    },
+    {
+      "Abbr": "SB",
+      "Code": 44,
+      "GoodsType": 1,
+      "GoodsTypeName": "STOCK",
+      "Market": 1,
+      "Name": "股转系统"
+    },
+    {
+      "Abbr": "SG",
+      "Code": 46,
+      "GoodsType": 11,
+      "GoodsTypeName": "MIRROR",
+      "Market": 11,
+      "Name": "上海黄金"
+    },
+    {
+      "Abbr": "CZ",
+      "Code": 47,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "中金所期货"
+    },
+    {
+      "Abbr": "KG",
+      "Code": 48,
+      "GoodsType": 2,
+      "GoodsTypeName": "HK",
+      "Market": 2,
+      "Name": "香港创业板"
+    },
+    {
+      "Abbr": "KT",
+      "Code": 49,
+      "GoodsType": 2,
+      "GoodsTypeName": "HK",
+      "Market": 2,
+      "Name": "香港基金"
+    },
+    {
+      "Abbr": "GY",
+      "Code": 54,
+      "GoodsType": 6,
+      "GoodsTypeName": "VALUATION",
+      "Market": 6,
+      "Name": "国债预发行"
+    },
+    {
+      "Abbr": "TA",
+      "Code": 56,
+      "GoodsType": 8,
+      "GoodsTypeName": "FUND",
+      "Market": 8,
+      "Name": "阳光私募基金"
+    },
+    {
+      "Abbr": "TB",
+      "Code": 57,
+      "GoodsType": 8,
+      "GoodsTypeName": "FUND",
+      "Market": 8,
+      "Name": "券商集合理财"
+    },
+    {
+      "Abbr": "TC",
+      "Code": 58,
+      "GoodsType": 9,
+      "GoodsTypeName": "MONETARY_FUND",
+      "Market": 9,
+      "Name": "券商货币理财"
+    },
+    {
+      "Abbr": "MA",
+      "Code": 60,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "主力期货合约"
+    },
+    {
+      "Abbr": "ZZ",
+      "Code": 62,
+      "GoodsType": 5,
+      "GoodsTypeName": "INDEX",
+      "Market": 5,
+      "Name": "中证指数"
+    },
+    {
+      "Abbr": "EG",
+      "Code": 65,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "广州套利期货"
+    },
+    {
+      "Abbr": "QG",
+      "Code": 66,
+      "GoodsType": 3,
+      "GoodsTypeName": "FUTURES",
+      "Market": 3,
+      "Name": "广州期货"
+    },
+    {
+      "Abbr": "OG",
+      "Code": 67,
+      "GoodsType": 12,
+      "GoodsTypeName": "OPTION",
+      "Market": 12,
+      "Name": "广州期权"
+    },
+    {
+      "Abbr": "TZ",
+      "Code": 68,
+      "GoodsType": 5,
+      "GoodsTypeName": "INDEX",
+      "Market": 5,
+      "Name": "风控指数"
+    },
+    {
+      "Abbr": "BZ",
+      "Code": 69,
+      "GoodsType": 5,
+      "GoodsTypeName": "INDEX",
+      "Market": 5,
+      "Name": "华证指数"
+    },
+    {
+      "Abbr": "UZ",
+      "Code": 70,
+      "GoodsType": 5,
+      "GoodsTypeName": "INDEX",
+      "Market": 5,
+      "Name": "扩展板块指数"
+    },
+    {
+      "Abbr": "DE",
+      "Code": 73,
+      "GoodsType": 14,
+      "GoodsTypeName": "DE",
+      "Market": 14,
+      "Name": "德国股票"
+    },
+    {
+      "Abbr": "US",
+      "Code": 74,
+      "GoodsType": 13,
+      "GoodsTypeName": "US",
+      "Market": 13,
+      "Name": "美国股票"
+    },
+    {
+      "Abbr": "SE",
+      "Code": 78,
+      "GoodsType": 15,
+      "GoodsTypeName": "SG",
+      "Market": 15,
+      "Name": "新加坡股票"
+    },
+    {
+      "Abbr": "FD",
+      "Code": 91,
+      "GoodsType": 7,
+      "GoodsTypeName": "MONEY",
+      "Market": 7,
+      "Name": "资金市场"
+    },
+    {
+      "Abbr": "AP",
+      "Code": 98,
+      "GoodsType": 2,
+      "GoodsTypeName": "HK",
+      "Market": 2,
+      "Name": "港股暗盘"
+    },
+    {
+      "Abbr": "CM",
+      "Code": 100,
+      "GoodsType": 11,
+      "GoodsTypeName": "MIRROR",
+      "Market": 11,
+      "Name": "代码镜像"
+    },
+    {
+      "Abbr": "GZ",
+      "Code": 102,
+      "GoodsType": 5,
+      "GoodsTypeName": "INDEX",
+      "Market": 5,
+      "Name": "国证指数"
+    }
+  ]
+}

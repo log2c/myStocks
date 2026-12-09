@@ -1,0 +1,95 @@
+{
+  "Count": 10,
+  "List": [
+    {
+      "Code": "000017",
+      "Desc": "封涨停板",
+      "Index": 0,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "6.26/2358.00"
+    },
+    {
+      "Code": "000020",
+      "Desc": "封跌停板",
+      "Index": 1,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "8.70/31.00"
+    },
+    {
+      "Code": "000056",
+      "Desc": "封涨停板",
+      "Index": 2,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "2.37/51702.00"
+    },
+    {
+      "Code": "000409",
+      "Desc": "封跌停板",
+      "Index": 3,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "8.73/1847.00"
+    },
+    {
+      "Code": "000518",
+      "Desc": "逼近跌停",
+      "Index": 4,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "2.50/206.00"
+    },
+    {
+      "Code": "000521",
+      "Desc": "封涨停板",
+      "Index": 5,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "6.68/651222.00"
+    },
+    {
+      "Code": "000525",
+      "Desc": "封涨停板",
+      "Index": 6,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "6.24/35460.00"
+    },
+    {
+      "Code": "000547",
+      "Desc": "逼近涨停",
+      "Index": 7,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "12.46/4715.00"
+    },
+    {
+      "Code": "000571",
+      "Desc": "封跌停板",
+      "Index": 8,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "3.44/16.00"
+    },
+    {
+      "Code": "000663",
+      "Desc": "逼近跌停",
+      "Index": 9,
+      "Market": 0,
+      "Time": "09:15:00",
+      "UnusualType": 20,
+      "Value": "4.02/71.00"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "mac_transactions",
+  "method": "0x122f",
+  "host": "121.36.248.138:7709",
+  "source": "live",
+  "git_commit": "0b01174de03d673f20c627655fa16b9efe10f403",
+  "generated_at": "2026-12-09T03:20:24Z"
+}

@@ -13,7 +13,7 @@ use crate::{
     config::RequestOptions,
     dto::*,
     network::{self, Connection, Context},
-    protocol::{self, Request},
+    wire::{self, Request},
 };
 
 pub const PUSH_MAX_SYMBOLS: usize = 30;
@@ -91,27 +91,27 @@ pub fn push_request(targets: &[PushTarget]) -> Result<Request> {
         payload.extend_from_slice(target.symbol.code.as_bytes());
         payload.extend_from_slice(&[0; 4]);
     }
-    Ok(Request::standard(protocol::PUSH, payload))
+    Ok(Request::standard(wire::PUSH, payload))
 }
 /// First byte: six magnitude bits and sign; subsequent bytes: seven magnitude bits.
 pub fn decode_varint(data: &[u8], offset: &mut usize) -> Result<i64> {
     let first = *data
         .get(*offset)
-        .ok_or_else(|| Error::protocol(protocol::PUSH, *offset, "truncated signed varint"))?;
+        .ok_or_else(|| Error::protocol(wire::PUSH, *offset, "truncated signed varint"))?;
     *offset += 1;
     let negative = first & 0x40 != 0;
     let mut magnitude = (first & 0x3f) as u64;
     let mut continuation = first & 0x80 != 0;
     let mut shift = 6;
     while continuation {
-        let byte = *data.get(*offset).ok_or_else(|| {
-            Error::protocol(protocol::PUSH, *offset, "unterminated signed varint")
-        })?;
+        let byte = *data
+            .get(*offset)
+            .ok_or_else(|| Error::protocol(wire::PUSH, *offset, "unterminated signed varint"))?;
         *offset += 1;
         let part = (byte & 0x7f) as u64;
         if shift >= 64 || part > (u64::MAX >> shift) {
             return Err(Error::protocol(
-                protocol::PUSH,
+                wire::PUSH,
                 *offset - 1,
                 "signed varint overflow",
             ));
@@ -122,7 +122,7 @@ pub fn decode_varint(data: &[u8], offset: &mut usize) -> Result<i64> {
     }
     if magnitude > i64::MAX as u64 {
         return Err(Error::protocol(
-            protocol::PUSH,
+            wire::PUSH,
             *offset,
             "signed varint exceeds i64",
         ));
@@ -138,11 +138,7 @@ pub fn decode_push(
 ) -> Result<Vec<PushQuote>> {
     let bytes: Vec<_> = body.iter().map(|byte| byte ^ 0x93).collect();
     if bytes.len() < 2 {
-        return Err(Error::protocol(
-            protocol::PUSH,
-            0,
-            "push payload is too short",
-        ));
+        return Err(Error::protocol(wire::PUSH, 0, "push payload is too short"));
     }
     let count = u16::from_le_bytes(bytes[..2].try_into().unwrap()) as usize;
     if count == 0 {
@@ -150,7 +146,7 @@ pub fn decode_push(
     }
     if count > 100 {
         return Err(Error::protocol(
-            protocol::PUSH,
+            wire::PUSH,
             0,
             "push record count exceeds protocol limit",
         ));
@@ -163,14 +159,10 @@ pub fn decode_push(
     let mut quotes = Vec::new();
     for record in records {
         if record.len() < 9 {
-            return Err(Error::protocol(
-                protocol::PUSH,
-                2,
-                "push record is truncated",
-            ));
+            return Err(Error::protocol(wire::PUSH, 2, "push record is truncated"));
         }
         let code = std::str::from_utf8(&record[1..7])
-            .map_err(|_| Error::protocol(protocol::PUSH, 3, "invalid push symbol"))?;
+            .map_err(|_| Error::protocol(wire::PUSH, 3, "invalid push symbol"))?;
         let Some(target) = index.get(&(record[0] as u16, code)) else {
             continue;
         };
@@ -233,7 +225,7 @@ fn split_records<'a>(
     while starts.len() < count {
         if from > bytes.len() {
             return Err(Error::protocol(
-                protocol::PUSH,
+                wire::PUSH,
                 from,
                 "missing push record marker",
             ));
@@ -242,7 +234,7 @@ fn split_records<'a>(
             .windows(7)
             .position(|window| markers.iter().any(|marker| marker == window))
             .map(|offset| offset + from)
-            .ok_or_else(|| Error::protocol(protocol::PUSH, from, "missing push record marker"))?;
+            .ok_or_else(|| Error::protocol(wire::PUSH, from, "missing push record marker"))?;
         // A candidate must contain a header and five varints, reducing accidental
         // matches against binary fields which happen to resemble a symbol tag.
         let mut offset = next + 9;
@@ -386,10 +378,11 @@ impl TdxClient {
         epoch: u64,
     ) -> Result<()> {
         let config = self.config();
-        let servers = self
-            .server_order(MarketFamily::Main, &config, context)
-            .await?;
-        let hello = Request::standard(protocol::HELLO, vec![1]);
+        let servers = match config.main.selection {
+            crate::ServerSelection::Fixed(index) => vec![config.main.servers[index].clone()],
+            crate::ServerSelection::Auto => config.main.servers.clone(),
+        };
+        let hello = Request::standard(wire::HELLO, vec![1]);
         let mut connection = None;
         let mut last_error = None;
         for server in servers {
@@ -397,8 +390,7 @@ impl TdxClient {
                 let stream =
                     network::connect(&server, &config.network, config.timeouts.connect, context)
                         .await?;
-                let mut connection =
-                    Connection::new(stream, server.clone(), config.max_response_bytes);
+                let mut connection = Connection::new(stream, config.max_response_bytes);
                 connection
                     .exchange(&hello, config.timeouts.exchange, context)
                     .await?;
@@ -413,10 +405,6 @@ impl TdxClient {
                 Err(error) => {
                     if matches!(error, Error::Cancelled | Error::Shutdown) {
                         return Err(error);
-                    }
-                    if error.is_transport() {
-                        self.mark_failure(MarketFamily::Main, &server, &config)
-                            .await;
                     }
                     last_error = Some(error);
                 }
@@ -454,7 +442,7 @@ impl TdxClient {
                 _ = tokio::time::sleep_until(wake) => continue,
                 result = connection.read_frame() => result,
             }?;
-            if frame.method != protocol::PUSH {
+            if frame.method != wire::PUSH {
                 continue;
             }
             next_send = Instant::now() + interval;

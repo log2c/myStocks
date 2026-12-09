@@ -1,0 +1,129 @@
+{
+  "Count": 2,
+  "List": [
+    {
+      "Active": 1683,
+      "Amount": 1055561600,
+      "AskLevels": [
+        {
+          "Price": 12.12,
+          "Vol": 885
+        },
+        {
+          "Price": 12.13,
+          "Vol": 1215
+        },
+        {
+          "Price": 12.14,
+          "Vol": 3763
+        },
+        {
+          "Price": 12.15,
+          "Vol": 6729
+        },
+        {
+          "Price": 12.16,
+          "Vol": 8470
+        }
+      ],
+      "BidLevels": [
+        {
+          "Price": 12.11,
+          "Vol": 648
+        },
+        {
+          "Price": 12.1,
+          "Vol": 1342
+        },
+        {
+          "Price": 12.09,
+          "Vol": 1248
+        },
+        {
+          "Price": 12.08,
+          "Vol": 1993
+        },
+        {
+          "Price": 12.07,
+          "Vol": 2132
+        }
+      ],
+      "Close": 12.12,
+      "Code": "000001",
+      "CurVol": 191,
+      "High": 12.2,
+      "InVol": 468809,
+      "Low": 11.93,
+      "Market": 0,
+      "Open": 12.16,
+      "OpenAmount": 498074,
+      "OutVol": 407802,
+      "PreClose": 12.19,
+      "SAmount": 1,
+      "Time": "10:54:57",
+      "Vol": 876611
+    },
+    {
+      "Active": 1541,
+      "Amount": 2057810688,
+      "AskLevels": [
+        {
+          "Price": 1517.74,
+          "Vol": 2
+        },
+        {
+          "Price": 1518.35,
+          "Vol": 7
+        },
+        {
+          "Price": 1518.68,
+          "Vol": 2
+        },
+        {
+          "Price": 1518.72,
+          "Vol": 2
+        },
+        {
+          "Price": 1518.74,
+          "Vol": 1
+        }
+      ],
+      "BidLevels": [
+        {
+          "Price": 1517.14,
+          "Vol": 1
+        },
+        {
+          "Price": 1517.13,
+          "Vol": 1
+        },
+        {
+          "Price": 1517.1,
+          "Vol": 2
+        },
+        {
+          "Price": 1517.04,
+          "Vol": 1
+        },
+        {
+          "Price": 1517.01,
+          "Vol": 1
+        }
+      ],
+      "Close": 1518.35,
+      "Code": "600519",
+      "CurVol": 1,
+      "High": 1523,
+      "InVol": 5762,
+      "Low": 1503.1,
+      "Market": 1,
+      "Open": 1510,
+      "OpenAmount": 7232900,
+      "OutVol": 7827,
+      "PreClose": 1502,
+      "SAmount": 0,
+      "Time": "10:54:55",
+      "Vol": 13589
+    }
+  ]
+}

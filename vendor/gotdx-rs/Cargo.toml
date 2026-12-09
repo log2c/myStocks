@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gotdx",
+    "crates/gotdx-types",
+    "crates/gotdx-proto",
+    "crates/gotdx-cache",
+    "crates/gotdx-client",
+    "crates/xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+repository = "https://github.com/bensema/gotdx"
+
+[workspace.dependencies]
+gotdx-types = { path = "crates/gotdx-types" }
+gotdx-proto = { path = "crates/gotdx-proto" }
+gotdx-client = { path = "crates/gotdx-client", default-features = false }
+
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+encoding_rs = "0.8"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = { version = "0.5", features = ["all"] }
+thiserror = "2"
+tokio = { version = "1", features = [
+    "rt",
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+    "sync",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

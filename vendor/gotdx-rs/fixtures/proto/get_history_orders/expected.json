@@ -1,0 +1,1206 @@
+{
+  "Count": 240,
+  "List": [
+    {
+      "Price": 12.27,
+      "Unknown": -435,
+      "Vol": 81137
+    },
+    {
+      "Price": 12.27,
+      "Unknown": 103,
+      "Vol": 25258
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -13,
+      "Vol": 24032
+    },
+    {
+      "Price": 12.25,
+      "Unknown": 14,
+      "Vol": 14452
+    },
+    {
+      "Price": 12.25,
+      "Unknown": 16,
+      "Vol": 20040
+    },
+    {
+      "Price": 12.26,
+      "Unknown": 18,
+      "Vol": 15412
+    },
+    {
+      "Price": 12.28,
+      "Unknown": 19,
+      "Vol": 9208
+    },
+    {
+      "Price": 12.31,
+      "Unknown": 109,
+      "Vol": 36369
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 37,
+      "Vol": 19267
+    },
+    {
+      "Price": 12.31,
+      "Unknown": 38,
+      "Vol": 18710
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 14,
+      "Vol": 12845
+    },
+    {
+      "Price": 12.28,
+      "Unknown": 7,
+      "Vol": 11028
+    },
+    {
+      "Price": 12.31,
+      "Unknown": 17,
+      "Vol": 10542
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 7,
+      "Vol": 8856
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 10,
+      "Vol": 8914
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 7,
+      "Vol": 6314
+    },
+    {
+      "Price": 12.31,
+      "Unknown": 14,
+      "Vol": 10709
+    },
+    {
+      "Price": 12.33,
+      "Unknown": 42,
+      "Vol": 24371
+    },
+    {
+      "Price": 12.34,
+      "Unknown": 29,
+      "Vol": 15759
+    },
+    {
+      "Price": 12.31,
+      "Unknown": 7,
+      "Vol": 7598
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 2,
+      "Vol": 5969
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 5,
+      "Vol": 7457
+    },
+    {
+      "Price": 12.27,
+      "Unknown": -1,
+      "Vol": 9112
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 4,
+      "Vol": 6849
+    },
+    {
+      "Price": 12.32,
+      "Unknown": 16,
+      "Vol": 16302
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 5,
+      "Vol": 10026
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 3,
+      "Vol": 7356
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 1,
+      "Vol": 6098
+    },
+    {
+      "Price": 12.26,
+      "Unknown": -7,
+      "Vol": 15779
+    },
+    {
+      "Price": 12.25,
+      "Unknown": -9,
+      "Vol": 15256
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 6,
+      "Vol": 23499
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 2,
+      "Vol": 4938
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 1,
+      "Vol": 4488
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 1,
+      "Vol": 4828
+    },
+    {
+      "Price": 12.28,
+      "Unknown": 0,
+      "Vol": 3520
+    },
+    {
+      "Price": 12.27,
+      "Unknown": -1,
+      "Vol": 3256
+    },
+    {
+      "Price": 12.25,
+      "Unknown": -2,
+      "Vol": 3522
+    },
+    {
+      "Price": 12.25,
+      "Unknown": -2,
+      "Vol": 4407
+    },
+    {
+      "Price": 12.26,
+      "Unknown": -3,
+      "Vol": 7519
+    },
+    {
+      "Price": 12.27,
+      "Unknown": -1,
+      "Vol": 7092
+    },
+    {
+      "Price": 12.25,
+      "Unknown": -3,
+      "Vol": 5248
+    },
+    {
+      "Price": 12.26,
+      "Unknown": -1,
+      "Vol": 1998
+    },
+    {
+      "Price": 12.26,
+      "Unknown": -3,
+      "Vol": 10636
+    },
+    {
+      "Price": 12.28,
+      "Unknown": 0,
+      "Vol": 9055
+    },
+    {
+      "Price": 12.28,
+      "Unknown": 0,
+      "Vol": 2479
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 1,
+      "Vol": 5128
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 1,
+      "Vol": 3720
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 1,
+      "Vol": 2842
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 1,
+      "Vol": 4410
+    },
+    {
+      "Price": 12.27,
+      "Unknown": -1,
+      "Vol": 3822
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 3,
+      "Vol": 8532
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 1,
+      "Vol": 2910
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 2,
+      "Vol": 6040
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 1,
+      "Vol": 6229
+    },
+    {
+      "Price": 12.31,
+      "Unknown": 5,
+      "Vol": 9845
+    },
+    {
+      "Price": 12.33,
+      "Unknown": 7,
+      "Vol": 9071
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 5,
+      "Vol": 17001
+    },
+    {
+      "Price": 12.3,
+      "Unknown": 2,
+      "Vol": 5939
+    },
+    {
+      "Price": 12.31,
+      "Unknown": 1,
+      "Vol": 1530
+    },
+    {
+      "Price": 12.31,
+      "Unknown": 1,
+      "Vol": 1600
+    },
+    {
+      "Price": 12.29,
+      "Unknown": 1,
+      "Vol": 7783
+    },
+    {
+      "Price": 12.28,
+      "Unknown": 0,
+      "Vol": 5241
+    },
+    {
+      "Price": 12.27,
+      "Unknown": -1,
+      "Vol": 4452
+    },
+    {
+      "Price": 12.26,
+      "Unknown": -1,
+      "Vol": 4632
+    },
+    {
+      "Price": 12.25,
+      "Unknown": -2,
+      "Vol": 5084
+    },
+    {
+      "Price": 12.24,
+      "Unknown": -6,
+      "Vol": 10244
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -5,
+      "Vol": 6467
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -10,
+      "Vol": 15449
+    },
+    {
+      "Price": 12.24,
+      "Unknown": -2,
+      "Vol": 4203
+    },
+    {
+      "Price": 12.24,
+      "Unknown": -3,
+      "Vol": 5440
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -8,
+      "Vol": 11866
+    },
+    {
+      "Price": 12.22,
+      "Unknown": -3,
+      "Vol": 4476
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -1,
+      "Vol": 1493
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -4,
+      "Vol": 5808
+    },
+    {
+      "Price": 12.22,
+      "Unknown": -1,
+      "Vol": 1319
+    },
+    {
+      "Price": 12.22,
+      "Unknown": -5,
+      "Vol": 6765
+    },
+    {
+      "Price": 12.22,
+      "Unknown": -4,
+      "Vol": 5037
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -6,
+      "Vol": 9953
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -1,
+      "Vol": 1492
+    },
+    {
+      "Price": 12.23,
+      "Unknown": -1,
+      "Vol": 1061
+    },
+    {
+      "Price": 12.21,
+      "Unknown": -14,
+      "Vol": 17278
+    },
+    {
+      "Price": 12.2,
+      "Unknown": -4,
+      "Vol": 4172
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -11,
+      "Vol": 10578
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -2,
+      "Vol": 2400
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -3,
+      "Vol": 3492
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -20,
+      "Vol": 16804
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -2,
+      "Vol": 1712
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -3,
+      "Vol": 2223
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -3,
+      "Vol": 2179
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -11,
+      "Vol": 9926
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -5,
+      "Vol": 5008
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -4,
+      "Vol": 3464
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -10,
+      "Vol": 8652
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -17,
+      "Vol": 14558
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -4,
+      "Vol": 3305
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -2,
+      "Vol": 2202
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -16,
+      "Vol": 14506
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -12,
+      "Vol": 11834
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -2,
+      "Vol": 1745
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -2,
+      "Vol": 1861
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 1508
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -3,
+      "Vol": 3231
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 706
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1016
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -5,
+      "Vol": 4598
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 1102
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -4,
+      "Vol": 4576
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 1399
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -17,
+      "Vol": 14954
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -3,
+      "Vol": 2763
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -22,
+      "Vol": 16995
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -2,
+      "Vol": 1944
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -5,
+      "Vol": 5288
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 965
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -2,
+      "Vol": 2008
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -2,
+      "Vol": 1774
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -2,
+      "Vol": 1883
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -3,
+      "Vol": 2847
+    },
+    {
+      "Price": 12.12,
+      "Unknown": -19,
+      "Vol": 14512
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -7,
+      "Vol": 5869
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -67,
+      "Vol": 60331
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -4,
+      "Vol": 4288
+    },
+    {
+      "Price": 12.1,
+      "Unknown": -7,
+      "Vol": 5075
+    },
+    {
+      "Price": 12.09,
+      "Unknown": -7,
+      "Vol": 5203
+    },
+    {
+      "Price": 12.11,
+      "Unknown": -9,
+      "Vol": 7879
+    },
+    {
+      "Price": 12.12,
+      "Unknown": -6,
+      "Vol": 5106
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -4,
+      "Vol": 4072
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -3,
+      "Vol": 3237
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -2,
+      "Vol": 2191
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -6,
+      "Vol": 6407
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -3,
+      "Vol": 2940
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -1,
+      "Vol": 1302
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -5,
+      "Vol": 5991
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -7,
+      "Vol": 9612
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -1,
+      "Vol": 948
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -2,
+      "Vol": 2375
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -5,
+      "Vol": 6225
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -6,
+      "Vol": 6636
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -3,
+      "Vol": 2821
+    },
+    {
+      "Price": 12.12,
+      "Unknown": -6,
+      "Vol": 6096
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -5,
+      "Vol": 5078
+    },
+    {
+      "Price": 12.12,
+      "Unknown": -1,
+      "Vol": 604
+    },
+    {
+      "Price": 12.11,
+      "Unknown": -11,
+      "Vol": 9994
+    },
+    {
+      "Price": 12.11,
+      "Unknown": -2,
+      "Vol": 2111
+    },
+    {
+      "Price": 12.12,
+      "Unknown": -7,
+      "Vol": 7242
+    },
+    {
+      "Price": 12.12,
+      "Unknown": -1,
+      "Vol": 1243
+    },
+    {
+      "Price": 12.13,
+      "Unknown": -4,
+      "Vol": 4975
+    },
+    {
+      "Price": 12.14,
+      "Unknown": 0,
+      "Vol": 650
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -2,
+      "Vol": 2779
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 1565
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 951
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 2023
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -6,
+      "Vol": 8461
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -1,
+      "Vol": 775
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -1,
+      "Vol": 1999
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 1057
+    },
+    {
+      "Price": 12.14,
+      "Unknown": 0,
+      "Vol": 667
+    },
+    {
+      "Price": 12.14,
+      "Unknown": 0,
+      "Vol": 642
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 1860
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 1003
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -2,
+      "Vol": 3049
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 1091
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -2,
+      "Vol": 2583
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 1345
+    },
+    {
+      "Price": 12.16,
+      "Unknown": 0,
+      "Vol": 288
+    },
+    {
+      "Price": 12.16,
+      "Unknown": 0,
+      "Vol": 625
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -2,
+      "Vol": 4244
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 890
+    },
+    {
+      "Price": 12.15,
+      "Unknown": 0,
+      "Vol": 372
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -4,
+      "Vol": 6288
+    },
+    {
+      "Price": 12.14,
+      "Unknown": -1,
+      "Vol": 1749
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 1473
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 1877
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 2175
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -2,
+      "Vol": 2703
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 1397
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -1,
+      "Vol": 1694
+    },
+    {
+      "Price": 12.16,
+      "Unknown": 0,
+      "Vol": 906
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 1002
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 1581
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -2,
+      "Vol": 4030
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1663
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 2540
+    },
+    {
+      "Price": 12.16,
+      "Unknown": 0,
+      "Vol": 464
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 2587
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1828
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1311
+    },
+    {
+      "Price": 12.17,
+      "Unknown": 0,
+      "Vol": 776
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -2,
+      "Vol": 3424
+    },
+    {
+      "Price": 12.18,
+      "Unknown": 0,
+      "Vol": 1314
+    },
+    {
+      "Price": 12.18,
+      "Unknown": 0,
+      "Vol": 908
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1450
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 2258
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 3802
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -2,
+      "Vol": 6146
+    },
+    {
+      "Price": 12.17,
+      "Unknown": 0,
+      "Vol": 971
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 2801
+    },
+    {
+      "Price": 12.17,
+      "Unknown": 0,
+      "Vol": 925
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 2639
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1589
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1252
+    },
+    {
+      "Price": 12.17,
+      "Unknown": 0,
+      "Vol": 961
+    },
+    {
+      "Price": 12.15,
+      "Unknown": -3,
+      "Vol": 4602
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 2781
+    },
+    {
+      "Price": 12.16,
+      "Unknown": -1,
+      "Vol": 2024
+    },
+    {
+      "Price": 12.17,
+      "Unknown": 0,
+      "Vol": 676
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1692
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 2170
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 2416
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 1697
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 2408
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 3308
+    },
+    {
+      "Price": 12.17,
+      "Unknown": 0,
+      "Vol": 1018
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 3157
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 1673
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 1935
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 2498
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 3886
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -2,
+      "Vol": 5436
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 2954
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 2400
+    },
+    {
+      "Price": 12.18,
+      "Unknown": 0,
+      "Vol": 1360
+    },
+    {
+      "Price": 12.17,
+      "Unknown": -1,
+      "Vol": 2595
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 2237
+    },
+    {
+      "Price": 12.19,
+      "Unknown": 0,
+      "Vol": 1625
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 2055
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 1713
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 2673
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -2,
+      "Vol": 5186
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 4004
+    },
+    {
+      "Price": 12.19,
+      "Unknown": 0,
+      "Vol": 1699
+    },
+    {
+      "Price": 12.18,
+      "Unknown": -1,
+      "Vol": 2943
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 4936
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 2474
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 3953
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -1,
+      "Vol": 6036
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -2,
+      "Vol": 7389
+    },
+    {
+      "Price": 12.19,
+      "Unknown": 0,
+      "Vol": 54
+    },
+    {
+      "Price": 12.19,
+      "Unknown": 0,
+      "Vol": 0
+    },
+    {
+      "Price": 12.19,
+      "Unknown": -2,
+      "Vol": 6806
+    }
+  ],
+  "PreClose": 12.180000305175781
+}

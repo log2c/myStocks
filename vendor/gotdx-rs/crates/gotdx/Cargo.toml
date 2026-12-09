@@ -1,0 +1,29 @@
+[package]
+name = "gotdx"
+description = "Rust client for the TDX (通达信) market-data protocol, ported from github.com/bensema/gotdx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["blocking"]
+blocking = ["gotdx-client/blocking", "dep:tokio"]
+serde = ["gotdx-types/serde", "gotdx-proto/serde"]
+icfqs = ["gotdx-client/icfqs"]
+cache = ["dep:gotdx-cache"]
+
+[dependencies]
+gotdx-types = { workspace = true }
+gotdx-proto = { workspace = true }
+gotdx-client = { workspace = true }
+tokio = { workspace = true, optional = true }
+gotdx-cache = { path = "../gotdx-cache", optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }
+
+[[example]]
+name = "icfqs"
+required-features = ["icfqs"]

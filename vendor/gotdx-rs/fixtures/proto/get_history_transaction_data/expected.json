@@ -1,0 +1,185 @@
+{
+  "Count": 20,
+  "List": [
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:05:00",
+      "Unknown": 0,
+      "Vol": 125
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:05:00",
+      "Unknown": 0,
+      "Vol": 9
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:07:00",
+      "Unknown": 0,
+      "Vol": 17
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:08:00",
+      "Unknown": 0,
+      "Vol": 35
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:10:00",
+      "Unknown": 0,
+      "Vol": 28
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:11:00",
+      "Unknown": 0,
+      "Vol": 13
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:11:00",
+      "Unknown": 0,
+      "Vol": 42
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:12:00",
+      "Unknown": 0,
+      "Vol": 42
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:12:00",
+      "Unknown": 0,
+      "Vol": 131
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:18:00",
+      "Unknown": 0,
+      "Vol": 20
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:19:00",
+      "Unknown": 0,
+      "Vol": 25
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:21:00",
+      "Unknown": 0,
+      "Vol": 15
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:21:00",
+      "Unknown": 0,
+      "Vol": 1
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:24:00",
+      "Unknown": 0,
+      "Vol": 6
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:26:00",
+      "Unknown": 0,
+      "Vol": 57
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:26:00",
+      "Unknown": 0,
+      "Vol": 1
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:27:00",
+      "Unknown": 0,
+      "Vol": 10
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:27:00",
+      "Unknown": 0,
+      "Vol": 9
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:28:00",
+      "Unknown": 0,
+      "Vol": 10
+    },
+    {
+      "Action": "5",
+      "BuyOrSell": 5,
+      "Num": 0,
+      "Price": 12.19,
+      "Time": "2026-12-08T15:29:00",
+      "Unknown": 0,
+      "Vol": 1
+    }
+  ]
+}
