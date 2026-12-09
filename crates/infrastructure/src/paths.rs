@@ -266,10 +266,25 @@ fn expand_download_dir(value: &str, home: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn root() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(r"C:\isolated")
+        } else {
+            PathBuf::from("/isolated")
+        }
+    }
+
+    fn joined(base: &Path, parts: &[&str]) -> PathBuf {
+        parts
+            .iter()
+            .fold(base.to_path_buf(), |path, part| path.join(part))
+    }
+
     fn context(platform: DesktopPlatform) -> PathContext {
         PathContext {
             platform,
-            home: PathBuf::from("/isolated/home"),
+            home: root().join("home"),
             organization: "myStocks".into(),
             application: "myStocks".into(),
             environment: BTreeMap::new(),
@@ -279,58 +294,87 @@ mod tests {
             downloads_location: None,
         }
     }
+
     #[test]
     fn exact_qt_paths_and_legacy_data_location() {
+        let root = root();
         let mac = AppPaths::resolve(&context(DesktopPlatform::MacOs)).unwrap();
         assert_eq!(
             mac.settings_file,
-            Path::new("/isolated/home/Library/Caches/myStocks/myStocks/settings.ini")
+            joined(
+                &root,
+                &[
+                    "home",
+                    "Library",
+                    "Caches",
+                    "myStocks",
+                    "myStocks",
+                    "settings.ini"
+                ]
+            )
         );
         assert_eq!(
             mac.data_file,
-            Path::new("/isolated/home/.myStocks/data.yaml")
+            joined(&root, &["home", ".myStocks", "data.yaml"])
         );
         let linux = AppPaths::resolve(&context(DesktopPlatform::Linux)).unwrap();
         assert_eq!(
             linux.settings_file,
-            Path::new("/isolated/home/.config/myStocks/myStocks.conf")
+            joined(&root, &["home", ".config", "myStocks", "myStocks.conf"])
         );
         let mut windows = context(DesktopPlatform::Windows);
-        windows
-            .environment
-            .insert("LOCALAPPDATA".into(), "/isolated/local".into());
+        windows.environment.insert(
+            "LOCALAPPDATA".into(),
+            root.join("local").to_string_lossy().into_owned(),
+        );
         assert_eq!(
             AppPaths::resolve(&windows).unwrap().settings_file,
-            Path::new("/isolated/local/myStocks/myStocks/cache/settings.ini")
+            joined(
+                &root,
+                &["local", "myStocks", "myStocks", "cache", "settings.ini"]
+            )
         );
     }
+
     #[test]
     fn xdg_test_mode_and_platform_overrides() {
+        let root = root();
         let mut linux = context(DesktopPlatform::Linux);
-        linux
-            .environment
-            .insert("XDG_CONFIG_HOME".into(), "/custom/config".into());
-        linux
-            .environment
-            .insert("XDG_CACHE_HOME".into(), "/custom/cache".into());
+        linux.environment.insert(
+            "XDG_CONFIG_HOME".into(),
+            root.join("custom/config").to_string_lossy().into_owned(),
+        );
+        linux.environment.insert(
+            "XDG_CACHE_HOME".into(),
+            root.join("custom/cache").to_string_lossy().into_owned(),
+        );
         assert_eq!(
             AppPaths::resolve(&linux).unwrap().settings_file,
-            Path::new("/custom/config/myStocks/myStocks.conf")
+            joined(&root, &["custom", "config", "myStocks", "myStocks.conf"])
         );
         linux.qt_test_mode = true;
         let paths = AppPaths::resolve(&linux).unwrap();
         assert_eq!(
             paths.data_file,
-            Path::new(
-                "/isolated/home/.qttest/share/myStocks/myStocks/myStocks-test-data/data.yaml"
+            joined(
+                &root,
+                &[
+                    "home",
+                    ".qttest",
+                    "share",
+                    "myStocks",
+                    "myStocks",
+                    "myStocks-test-data",
+                    "data.yaml",
+                ]
             )
         );
-        assert!(!paths.log_dir.starts_with("/isolated/home/.local"));
+        assert!(!paths.log_dir.starts_with(root.join("home/.local")));
         let mut mac = context(DesktopPlatform::MacOs);
-        mac.cache_location = Some("/sandbox/Cache".into());
+        mac.cache_location = Some(root.join("sandbox/Cache"));
         assert_eq!(
             AppPaths::resolve(&mac).unwrap().settings_file,
-            Path::new("/sandbox/Cache/settings.ini")
+            joined(&root, &["sandbox", "Cache", "settings.ini"])
         );
     }
 }
