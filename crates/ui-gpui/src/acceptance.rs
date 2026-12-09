@@ -196,6 +196,23 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             ..RankedRow::default()
         },
     ];
+    snapshot.market.indexes = vec![
+        snapshot.rows[0].clone(),
+        fixture_quote("tdx:main:0:399001", "深证成指", 10420.16, 0.38, true),
+        fixture_quote("tdx:main:0:399006", "创业板指", 2165.48, -0.26, true),
+        fixture_quote("tdx:main:1:000688", "科创50", 986.25, 1.14, true),
+    ];
+    snapshot.market.hot_hour = vec![RankedRow {
+        code: "tdx:main:1:600519".into(),
+        name: "贵州茅台".into(),
+        price: Some(1432.50),
+        pct: Some(-0.83),
+        heat: Some(6578.0),
+        market_cap: Some(1.8e12),
+        watched: true,
+        ..RankedRow::default()
+    }];
+    snapshot.market.hot_day = snapshot.market.hot_hour.clone();
     snapshot.chart = ChartView {
         code: "tdx:main:1:600519".into(),
         name: "贵州茅台".into(),
@@ -226,14 +243,19 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
     snapshot.constituents = ConstituentView {
         code: "tdx:main:1:881156".into(),
         name: "半导体".into(),
-        rows: snapshot.market.sectors.clone(),
+        rows: snapshot.market.hot_day.clone(),
         ..ConstituentView::default()
     };
+    snapshot.hover_chart = snapshot.chart.clone();
     for (kind, filename, width, height) in [
         (WindowKind::Floating, "floating.png", 480., 220.),
         (WindowKind::Market, "market.png", 1240., 820.),
+        (WindowKind::Market, "market-narrow.png", 960., 760.),
         (WindowKind::Settings, "settings.png", 960., 680.),
         (WindowKind::Chart, "chart.png", 1060., 720.),
+        (WindowKind::Chart, "chart-narrow.png", 800., 620.),
+        (WindowKind::HoverChart, "hover-chart.png", 620., 400.),
+        (WindowKind::Constituents, "constituents.png", 920., 680.),
     ] {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
@@ -605,7 +627,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     })?;
                 }
             }
-            WindowKind::Market => {
+            WindowKind::Market if filename == "market.png" => {
                 cx.update_window(handle, |_, window, cx| {
                     window.click(("rank-open", 0usize), cx)
                 })?;
@@ -614,6 +636,32 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     window.click(("market-tab", 1usize), cx)
                 })?;
                 cx.run_until_parked();
+                cx.update_window(handle, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.market_tab = 2;
+                        view.sort_column = 2;
+                        view.sort_desc = false;
+                        cx.notify();
+                    });
+                    window.render_frame(cx);
+                    window.click("limit-down-tab", cx);
+                    assert!(view.read(cx).market_limit_down);
+                    assert_eq!(view.read(cx).sort_column, 2);
+                    assert!(!view.read(cx).sort_desc);
+                    window.render_frame(cx);
+                    window.click("limit-up-tab", cx);
+                    assert!(!view.read(cx).market_limit_down);
+                    assert_eq!(view.read(cx).sort_column, 2);
+                })?;
+            }
+            WindowKind::Constituents => {
+                cx.update_window(handle, |_, window, cx| window.click("window-refresh", cx))?;
+                assert!(
+                    std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                        command,
+                        UiCommand::OpenConstituents { code, .. } if code == "tdx:main:1:881156"
+                    ))
+                );
             }
             WindowKind::Chart => {
                 cx.update_window(handle, |_, window, cx| {

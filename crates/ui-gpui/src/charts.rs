@@ -54,203 +54,204 @@ impl AppView {
         let chart = self.current_chart().clone();
         self.chart_state.update(&chart);
         let hover = self.kind == WindowKind::HoverChart;
-        let mut root = div()
+        let latest_index = chart.candles.len().checked_sub(1);
+        let latest_price = if chart.period == ChartPeriod::Timeline {
+            chart.timeline.last().map(|point| point.price)
+        } else {
+            chart.candles.last().map(|bar| bar.close)
+        };
+        let reference = if chart.period == ChartPeriod::Timeline {
+            chart.pre_close
+        } else {
+            latest_index.and_then(|index| candle_reference(&chart, index))
+        };
+        let change = chart_change(latest_price, reference);
+        let (period_label, change_label) = chart_period_labels(chart.period);
+        let selected = (chart.period != ChartPeriod::Timeline)
+            .then(|| {
+                self.chart_state
+                    .hover
+                    .and_then(|position| nearest_candle(&chart, &self.chart_state, position))
+            })
+            .flatten();
+        let root = div()
             .v_flex()
             .size_full()
+            .min_h_0()
             .rounded_lg()
             .overflow_hidden()
             .bg(rgba(chart.style.background))
-            .text_color(rgba(chart.style.foreground));
-        if !hover {
-            root = root.child(
+            .text_color(rgba(chart.style.foreground))
+            .child(
                 div()
+                    .id("chart-header")
                     .h_flex()
+                    .flex_shrink_0()
                     .items_center()
-                    .justify_between()
+                    .gap_3()
                     .px_4()
                     .py_3()
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .when(hover, |this| this.px_3().py_1())
                     .child(
                         div()
                             .id("chart-drag-region")
+                            .flex_1()
+                            .min_w_0()
+                            .h_flex()
+                            .items_center()
+                            .gap_4()
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 crate::windows::start_window_drag(window)
                             })
-                            .v_flex()
-                            .gap_1()
                             .child(
                                 div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(chart.name.clone()),
+                                    .v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .id("chart-name")
+                                            .text_lg()
+                                            .when(hover, |this| this.text_sm())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(chart_text(&chart.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("chart-code")
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .truncate()
+                                            .child(chart_text(&chart.code)),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(chart.code.clone()),
+                                    .v_flex()
+                                    .flex_shrink_0()
+                                    .child(div().text_xs().text_color(rgb(MUTED)).child(
+                                        if chart.period == ChartPeriod::Timeline {
+                                            "最新价 · 分时".to_string()
+                                        } else {
+                                            format!("最新价 · 最新{period_label}收盘")
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .text_color(chart_change_color(&chart, change))
+                                            .child(
+                                                div()
+                                                    .id("chart-latest-price")
+                                                    .text_2xl()
+                                                    .when(hover, |this| this.text_lg())
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(number(latest_price, 3)),
+                                            )
+                                            .child(
+                                                div().id("chart-period-change").text_xs().child(
+                                                    format!("{change_label} {}", percent(change)),
+                                                ),
+                                            ),
+                                    ),
                             ),
                     )
                     .child(
-                        div()
-                            .h_flex()
-                            .gap_1()
-                            .children(
-                                [
-                                    (ChartPeriod::Timeline, "分时"),
-                                    (ChartPeriod::Day, "日 K"),
-                                    (ChartPeriod::Week, "周 K"),
-                                    (ChartPeriod::Month, "月 K"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, (period, label))| {
-                                    action_button(
-                                        ("chart-period", index),
-                                        label,
-                                        &self.bridge,
-                                        UiCommand::SetChartPeriod {
-                                            period,
-                                            hover: false,
-                                        },
-                                    )
-                                    .when(chart.period == period, |button| button.primary())
-                                }),
-                            )
-                            .child(
-                                action_button(
-                                    "chart-close",
-                                    "关闭",
-                                    &self.bridge,
-                                    UiCommand::CloseChart { hover: false },
-                                )
-                                .ghost(),
-                            ),
-                    ),
-            );
-        }
-        let selected = self
-            .chart_state
-            .hover
-            .and_then(|position| nearest_candle(&chart, &self.chart_state, position));
-        let last = selected
-            .or_else(|| self.chart_state.view.end().checked_sub(1))
-            .and_then(|index| chart.candles.get(index));
-        if chart.period != ChartPeriod::Timeline {
-            root = root.child(
-                div()
-                    .h_flex()
-                    .px_4()
-                    .py_2()
-                    .gap_4()
-                    .text_xs()
-                    .child(format!(
-                        "成交额 {}",
-                        amount(last.and_then(|bar| bar.amount))
-                    ))
-                    .child(format!(
-                        "换手 {}",
-                        percent(last.and_then(|bar| bar.turnover))
-                    ))
-                    .child(format!(
-                        "振幅 {}",
-                        percent(last.and_then(|bar| mystocks_domain::amplitude_pct(
-                            Some(bar.high),
-                            Some(bar.low),
-                            bar.pre_close
-                        )))
-                    ))
-                    .child(format!(
-                        "市值 {}",
-                        amount(last.and_then(|bar| mystocks_domain::market_value(
-                            Some(bar.close),
-                            chart.total_shares
-                        )))
-                    )),
-            );
-            if let Some(bar) = last {
-                root = root.child(
-                    div()
-                        .h_flex()
-                        .px_4()
-                        .pb_2()
-                        .gap_4()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(format!(
-                            "{}  开 {:.3}  高 {:.3}  低 {:.3}  收 {:.3}",
-                            bar.label, bar.open, bar.high, bar.low, bar.close
-                        ))
-                        .child(format!(
-                            "涨幅 {}",
-                            percent(
-                                bar.pre_close
-                                    .filter(|close| *close > 0.)
-                                    .map(|close| (bar.close - close) / close * 100.)
-                            )
-                        )),
-                );
-            }
-        } else {
-            let latest = chart.timeline.last();
-            let high = chart
-                .timeline
-                .iter()
-                .map(|point| point.price)
-                .reduce(f64::max);
-            let low = chart
-                .timeline
-                .iter()
-                .map(|point| point.price)
-                .reduce(f64::min);
-            root = root.child(
-                div()
-                    .h_flex()
-                    .px_4()
-                    .py_2()
-                    .gap_4()
-                    .text_xs()
-                    .child(format!(
-                        "最新 {}",
-                        number(latest.map(|point| point.price), 3)
-                    ))
-                    .child(format!(
-                        "涨幅 {}",
-                        percent(
-                            latest
-                                .map(|point| point.price)
-                                .zip(chart.pre_close.filter(|close| *close > 0.))
-                                .map(|(price, close)| (price - close) / close * 100.)
+                        action_button(
+                            "chart-close",
+                            "关闭",
+                            &self.bridge,
+                            UiCommand::CloseChart { hover },
                         )
-                    ))
-                    .child(format!("高 {}  低 {}", number(high, 3), number(low, 3)))
-                    .when(chart.cost.is_some(), |this| {
-                        this.child(format!(
-                            "成本 {}  收益 {}",
-                            number(chart.cost, 3),
-                            percent(mystocks_domain::cost_return_pct(
-                                latest.map(|point| point.price),
-                                chart.cost
-                            ))
-                        ))
-                    }),
-            );
+                        .ghost(),
+                    ),
+            )
+            .child(
+                div()
+                    .id("chart-period-toolbar")
+                    .h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .px_4()
+                    .py_1()
+                    .when(hover, |this| this.px_3())
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .children(
+                        [
+                            (ChartPeriod::Timeline, "分时"),
+                            (ChartPeriod::Day, "日 K"),
+                            (ChartPeriod::Week, "周 K"),
+                            (ChartPeriod::Month, "月 K"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (period, label))| {
+                            action_button(
+                                ("chart-period", index),
+                                label,
+                                &self.bridge,
+                                UiCommand::SetChartPeriod { period, hover },
+                            )
+                            .when(chart.period == period, |button| button.primary())
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id("chart-latest-label")
+                            .flex_1()
+                            .min_w_0()
+                            .text_right()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .truncate()
+                            .child(chart_latest_label(&chart)),
+                    ),
+            )
+            .child(chart_summary(&chart, hover))
+            .when(chart.period != ChartPeriod::Timeline, |this| {
+                this.child(chart_selection(&chart, selected, hover))
+            });
+        let has_data = if chart.period == ChartPeriod::Timeline {
+            !chart.timeline.is_empty()
+        } else {
+            !chart.candles.is_empty()
+        };
+        if !has_data {
+            return root
+                .child(
+                    div()
+                        .id("chart-empty-state")
+                        .v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .text_sm()
+                        .child(if chart.loading {
+                            "正在加载行情"
+                        } else if chart.error.is_some() {
+                            "行情暂不可用"
+                        } else {
+                            "暂无当前周期数据"
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("可切换周期查看已有行情"),
+                        ),
+                )
+                .child(chart_footer(&chart, &self.chart_state, hover));
         }
-        if chart.timeline.is_empty() && chart.candles.is_empty() {
-            return root.child(empty_state(
-                if chart.loading {
-                    "正在加载行情"
-                } else {
-                    "暂无图表数据"
-                },
-                chart
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "等待服务端返回交易日数据".into()),
-                cx,
-            ));
-        }
+        let mut root = root;
         let state = self.chart_state.clone();
         let chart_for_canvas = chart.clone();
         let view_entity = cx.entity().downgrade();
@@ -376,30 +377,324 @@ impl AppView {
                     cx.stop_propagation();
                 })),
         );
-        root.child(
-            div()
-                .h_flex()
-                .px_4()
-                .py_2()
-                .justify_between()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .child(if chart.period == ChartPeriod::Timeline {
-                    "价格线 · 均价线 · 分钟量".to_string()
-                } else {
-                    format!(
-                        "显示 {} 根 / {} 根历史 · 拖动平移，滚轮缩放",
-                        self.chart_state.view.count,
-                        chart.candles.len()
-                    )
-                })
-                .child(if chart.loading {
-                    "正在刷新…".to_string()
-                } else {
-                    chart.error.unwrap_or_default()
-                }),
+        root.child(chart_footer(&chart, &self.chart_state, hover))
+    }
+}
+
+fn chart_text(value: &str) -> String {
+    if value.trim().is_empty() {
+        "—".into()
+    } else {
+        value.to_string()
+    }
+}
+
+fn chart_period_labels(period: ChartPeriod) -> (&'static str, &'static str) {
+    match period {
+        ChartPeriod::Timeline => ("分时", "日涨幅"),
+        ChartPeriod::Day => ("日 K", "日涨幅"),
+        ChartPeriod::Week => ("周 K", "周涨幅"),
+        ChartPeriod::Month => ("月 K", "月涨幅"),
+    }
+}
+
+fn chart_change(price: Option<f64>, reference: Option<f64>) -> Option<f64> {
+    price
+        .filter(|value| value.is_finite())
+        .zip(reference.filter(|value| value.is_finite() && *value > 0.))
+        .map(|(price, reference)| (price - reference) / reference * 100.)
+        .filter(|value| value.is_finite())
+}
+
+fn candle_reference(chart: &ChartView, index: usize) -> Option<f64> {
+    let bar = chart.candles.get(index)?;
+    let previous = index
+        .checked_sub(1)
+        .and_then(|index| chart.candles.get(index))
+        .map(|bar| bar.close);
+    // 周/月只使用上一根同周期收盘，避免将日昨收误用为周期基准。
+    match chart.period {
+        ChartPeriod::Day => bar
+            .pre_close
+            .filter(|value| value.is_finite() && *value > 0.)
+            .or(previous),
+        ChartPeriod::Week | ChartPeriod::Month => previous,
+        ChartPeriod::Timeline => chart.pre_close,
+    }
+    .filter(|value| value.is_finite() && *value > 0.)
+}
+
+fn chart_change_color(chart: &ChartView, change: Option<f64>) -> Hsla {
+    rgba(match change {
+        Some(value) if value > 0. => chart.style.up,
+        Some(value) if value < 0. => chart.style.down,
+        _ => chart.style.foreground,
+    })
+    .into()
+}
+
+fn chart_latest_label(chart: &ChartView) -> String {
+    if chart.period == ChartPeriod::Timeline {
+        format!(
+            "最新分时 · {}",
+            chart
+                .timeline
+                .last()
+                .map(|point| chart_text(&point.label))
+                .unwrap_or_else(|| "—".into())
+        )
+    } else {
+        format!(
+            "最新{} · {}",
+            chart_period_labels(chart.period).0,
+            chart
+                .candles
+                .last()
+                .map(|bar| chart_text(&bar.label))
+                .unwrap_or_else(|| "—".into())
         )
     }
+}
+
+fn chart_metrics(values: Vec<(&'static str, String)>) -> Div {
+    div()
+        .h_flex()
+        .gap_3()
+        .text_xs()
+        .children(values.into_iter().map(|(label, value)| {
+            div()
+                .v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_color(rgb(MUTED)).truncate().child(label))
+                .child(div().truncate().child(value))
+        }))
+}
+
+fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
+    let latest = chart.candles.last();
+    let reference = chart
+        .candles
+        .len()
+        .checked_sub(1)
+        .and_then(|index| candle_reference(chart, index));
+    let mut metrics = if chart.period == ChartPeriod::Timeline {
+        let high = chart
+            .timeline
+            .iter()
+            .map(|point| point.price)
+            .filter(|price| price.is_finite())
+            .reduce(f64::max);
+        let low = chart
+            .timeline
+            .iter()
+            .map(|point| point.price)
+            .filter(|price| price.is_finite())
+            .reduce(f64::min);
+        vec![
+            ("昨收", number(chart.pre_close, 3)),
+            ("分时高", number(high, 3)),
+            ("分时低", number(low, 3)),
+            (
+                "最新均价",
+                number(chart.timeline.last().and_then(|p| p.average), 3),
+            ),
+        ]
+    } else {
+        vec![
+            ("周期高", number(latest.map(|bar| bar.high), 3)),
+            ("周期低", number(latest.map(|bar| bar.low), 3)),
+            ("周期成交额", amount(latest.and_then(|bar| bar.amount))),
+            ("周期换手", percent(latest.and_then(|bar| bar.turnover))),
+        ]
+    };
+    if !compact {
+        if chart.period == ChartPeriod::Timeline {
+            metrics.push((
+                "最新分钟量",
+                amount(chart.timeline.last().map(|p| p.volume)),
+            ));
+        } else {
+            metrics.extend([
+                ("周期开盘", number(latest.map(|bar| bar.open), 3)),
+                ("周期成交量", amount(latest.map(|bar| bar.volume))),
+                (
+                    "周期振幅",
+                    percent(latest.and_then(|bar| {
+                        mystocks_domain::amplitude_pct(Some(bar.high), Some(bar.low), reference)
+                    })),
+                ),
+                (
+                    "按最新价总市值",
+                    amount(mystocks_domain::market_value(
+                        latest.map(|bar| bar.close),
+                        chart.total_shares,
+                    )),
+                ),
+            ]);
+        }
+    }
+    let latest_price = if chart.period == ChartPeriod::Timeline {
+        chart.timeline.last().map(|point| point.price)
+    } else {
+        latest.map(|bar| bar.close)
+    };
+    div()
+        .id("chart-summary")
+        .v_flex()
+        .flex_shrink_0()
+        .px_4()
+        .py_2()
+        .gap_1()
+        .when(compact, |this| this.px_3().py_1())
+        .child(chart_metrics(metrics))
+        .when(chart.cost.is_some(), |this| {
+            this.child(
+                div()
+                    .h_flex()
+                    .gap_4()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(format!("持仓成本 {}", number(chart.cost, 3)))
+                    .child(format!(
+                        "按最新价收益 {}",
+                        percent(mystocks_domain::cost_return_pct(latest_price, chart.cost))
+                    )),
+            )
+        })
+}
+
+fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) -> Stateful<Div> {
+    let bar = selected.and_then(|index| chart.candles.get(index));
+    let reference = selected.and_then(|index| candle_reference(chart, index));
+    let change = chart_change(bar.map(|bar| bar.close), reference);
+    let (period_label, change_label) = chart_period_labels(chart.period);
+    let mut metrics = vec![
+        ("开", number(bar.map(|bar| bar.open), 3)),
+        ("高", number(bar.map(|bar| bar.high), 3)),
+        ("低", number(bar.map(|bar| bar.low), 3)),
+        ("收", number(bar.map(|bar| bar.close), 3)),
+    ];
+    if !compact {
+        metrics.extend([
+            ("成交量", amount(bar.map(|bar| bar.volume))),
+            ("成交额", amount(bar.and_then(|bar| bar.amount))),
+            ("换手", percent(bar.and_then(|bar| bar.turnover))),
+            (
+                "振幅",
+                percent(bar.and_then(|bar| {
+                    mystocks_domain::amplitude_pct(Some(bar.high), Some(bar.low), reference)
+                })),
+            ),
+        ]);
+    }
+    div()
+        .id("chart-selected-candle")
+        .v_flex()
+        .flex_shrink_0()
+        .px_4()
+        .py_2()
+        .when(compact, |this| this.px_3().py_1())
+        .border_t_1()
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_3()
+                .text_xs()
+                .child(
+                    div()
+                        .id("chart-selected-label")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(MUTED))
+                        .child(format!(
+                            "选中{period_label} · {}",
+                            bar.map(|bar| chart_text(&bar.label))
+                                .unwrap_or_else(|| "— · 移入图表查看".into())
+                        )),
+                )
+                .child(
+                    div()
+                        .id("chart-selected-change")
+                        .flex_shrink_0()
+                        .text_color(chart_change_color(chart, change))
+                        .child(format!("{change_label} {}", percent(change))),
+                ),
+        )
+        .child(if compact {
+            div()
+                .h_flex()
+                .gap_3()
+                .text_xs()
+                .children(metrics.into_iter().map(|(label, value)| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("{label} {value}"))
+                }))
+        } else {
+            chart_metrics(metrics)
+        })
+}
+
+fn chart_footer(chart: &ChartView, state: &ChartState, compact: bool) -> Stateful<Div> {
+    let hint = if chart.period == ChartPeriod::Timeline {
+        "价格线 · 均价线 · 分钟量".to_string()
+    } else if compact {
+        format!(
+            "{} / {} 根 · 拖动/滚轮",
+            state.view.count,
+            chart.candles.len()
+        )
+    } else {
+        format!(
+            "显示 {} 根 / {} 根历史 · 拖动平移，滚轮缩放",
+            state.view.count,
+            chart.candles.len()
+        )
+    };
+    let status = match (chart.loading, chart.error.as_deref()) {
+        (true, Some(error)) => format!("正在刷新 · 上次错误：{error}"),
+        (true, None) => "正在刷新…".to_string(),
+        (false, Some(error)) => format!("行情错误：{error}"),
+        (false, None) => String::new(),
+    };
+    div()
+        .id("chart-footer")
+        .h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_1()
+        .when(compact, |this| this.px_3())
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .text_xs()
+        .text_color(rgb(MUTED))
+        .child(
+            div()
+                .id("chart-view-hint")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(hint),
+        )
+        .child(
+            div()
+                .id("chart-status")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_right()
+                .when(chart.error.is_some(), |this| this.text_color(rgb(UP)))
+                .child(status),
+        )
 }
 
 fn chrono_time(timestamp: i64) -> Option<chrono::DateTime<chrono::FixedOffset>> {
@@ -881,36 +1176,197 @@ fn paint_chart(
 pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let width: f32 = bounds.size.width.into();
             let height: f32 = bounds.size.height.into();
+            let foreground: Hsla = rgb(MUTED).into();
+            if width < 160. || height < 100. {
+                text(
+                    window,
+                    cx,
+                    bounds.origin + point(px(4.), px(4.)),
+                    "图表空间不足".into(),
+                    foreground,
+                );
+                return;
+            }
+            // 左侧留数量刻度，底部留时间刻度；折线只使用内部绘图区。
+            let x0 = bounds.origin.x + px(58.);
+            let x1 = bounds.origin.x + px(width - 20.);
+            let y0 = bounds.origin.y + px(24.);
+            let y1 = bounds.origin.y + px(height - 32.);
+            let plot_width: f32 = (x1 - x0).into();
+            let plot_height: f32 = (y1 - y0).into();
             let max = points
                 .iter()
-                .flat_map(|p| [p.up, p.down])
+                .flat_map(|point| [point.up, point.down])
                 .flatten()
                 .max()
-                .unwrap_or(1)
-                .max(1) as f32;
-            let n = points.len().max(2);
+                .unwrap_or(0);
+            let step = breadth_count_step(max);
+            let ceiling = step * 4;
+            let y = |value: u64| y1 - px(plot_height * (value as f64 / ceiling as f64) as f32);
+            text(
+                window,
+                cx,
+                bounds.origin + point(px(4.), px(3.)),
+                "数量（家）".into(),
+                foreground,
+            );
+            for tick in 0..=4 {
+                let value = step * tick;
+                let at = y(value);
+                line(window, point(x0, at), point(x1, at), rgb(BORDER).into(), 1.);
+                text(
+                    window,
+                    cx,
+                    point(bounds.origin.x + px(4.), at - px(7.)),
+                    breadth_count_label(value),
+                    foreground,
+                );
+            }
+            line(window, point(x0, y0), point(x0, y1), foreground, 1.);
+            line(window, point(x0, y1), point(x1, y1), foreground, 1.);
+            let valid_time = |timestamp: i64| timestamp > 0 && chrono_time(timestamp).is_some();
+            let first = points
+                .iter()
+                .map(|point| point.timestamp)
+                .filter(|time| valid_time(*time))
+                .min();
+            let last = points
+                .iter()
+                .map(|point| point.timestamp)
+                .filter(|time| valid_time(*time))
+                .max();
+            let (Some(first), Some(last)) = (first, last) else {
+                text(
+                    window,
+                    cx,
+                    point(x0, y1 + px(9.)),
+                    "时间 —".into(),
+                    foreground,
+                );
+                text(
+                    window,
+                    cx,
+                    point(x0 + px(8.), y0 + px(8.)),
+                    "暂无有效时间数据".into(),
+                    foreground,
+                );
+                return;
+            };
+            let span = last - first;
+            let x = |timestamp: i64| {
+                x0 + px(if span == 0 {
+                    plot_width / 2.
+                } else {
+                    plot_width * ((timestamp - first) as f64 / span as f64) as f32
+                })
+            };
+            let same_day = chrono_time(first).map(|time| time.date_naive())
+                == chrono_time(last).map(|time| time.date_naive());
+            let intervals = (plot_width / if same_day { 85. } else { 130. })
+                .floor()
+                .clamp(1., 4.) as usize;
+            let ticks = if span == 0 { 0 } else { intervals };
+            for tick in 0..=ticks {
+                let timestamp = first + (span as f64 * tick as f64 / intervals as f64) as i64;
+                let at = x(timestamp);
+                line(
+                    window,
+                    point(at, y1),
+                    point(at, y1 + px(4.)),
+                    foreground,
+                    1.,
+                );
+                if let Some(time) = chrono_time(timestamp) {
+                    let label = time
+                        .format(if same_day { "%H:%M" } else { "%m-%d %H:%M" })
+                        .to_string();
+                    // 使用与 text 相同的字号量取宽度，首尾刻度不会越出画布。
+                    let label_width = window
+                        .text_system()
+                        .shape_line(
+                            label.clone().into(),
+                            px(11.),
+                            &[TextRun {
+                                len: label.len(),
+                                font: Font::default(),
+                                color: foreground,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            }],
+                            None,
+                        )
+                        .width;
+                    let left = (at - label_width / 2.).max(x0).min(x1 - label_width);
+                    text(window, cx, point(left, y1 + px(9.)), label, foreground);
+                }
+            }
             for (up, color) in [(true, UP), (false, DOWN)] {
                 let mut previous = None;
-                for (index, p) in points.iter().enumerate() {
-                    if let Some(value) = if up { p.up } else { p.down } {
-                        let at = bounds.origin
-                            + point(
-                                px(25. + (width - 50.) * index as f32 / (n - 1) as f32),
-                                px(height - 30. - (height - 60.) * value as f32 / max),
-                            );
-                        if let Some(last) = previous {
-                            line(window, last, at, rgb(color).into(), 2.);
-                        }
-                        previous = Some(at);
+                let mut previous_time = None;
+                for point_data in &points {
+                    let value = if up { point_data.up } else { point_data.down };
+                    if !valid_time(point_data.timestamp) || value.is_none() {
+                        previous = None;
+                        previous_time = None;
+                        continue;
                     }
+                    let value = value.unwrap_or_default();
+                    let at = point(x(point_data.timestamp), y(u64::from(value)));
+                    if previous_time.is_some_and(|time| time > point_data.timestamp) {
+                        previous = None;
+                    }
+                    if let Some(last) = previous {
+                        line(window, last, at, rgb(color).into(), 2.);
+                    }
+                    // 单点也可见；缺失值断线，避免跨缺失区间伪造连续趋势。
+                    quad(
+                        window,
+                        Bounds::new(at - point(px(1.5), px(1.5)), size(px(3.), px(3.))),
+                        rgb(color).into(),
+                    );
+                    previous = Some(at);
+                    previous_time = Some(point_data.timestamp);
                 }
+            }
+            if points
+                .iter()
+                .all(|point| point.up.is_none() && point.down.is_none())
+            {
+                text(
+                    window,
+                    cx,
+                    point(x0 + px(8.), y0 + px(8.)),
+                    "暂无涨跌家数".into(),
+                    foreground,
+                );
             }
         },
     )
     .size_full()
+}
+
+fn breadth_count_step(max: u32) -> u64 {
+    let target = (f64::from(max) / 4.).max(1.);
+    let power = 10_f64.powf(target.log10().floor());
+    let factor = [1., 2., 5., 10.]
+        .into_iter()
+        .find(|factor| factor * power >= target)
+        .unwrap_or(10.);
+    (factor * power) as u64
+}
+
+fn breadth_count_label(value: u64) -> String {
+    if value >= 100_000_000 {
+        format!("{:.1}亿", value as f64 / 100_000_000.)
+    } else if value >= 10_000 {
+        format!("{:.1}万", value as f64 / 10_000.)
+    } else {
+        value.to_string()
+    }
 }
 fn line(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, color: Hsla, width: f32) {
     let mut path = PathBuilder::stroke(px(width));
@@ -936,4 +1392,95 @@ fn text(window: &mut Window, cx: &mut App, position: Point<Pixels>, value: Strin
         .text_system()
         .shape_line(value.into(), px(11.), &[run], None);
     let _ = shaped.paint(position, px(14.), TextAlign::Left, None, window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Candle, ChartPeriod, ChartView, breadth_count_label, breadth_count_step, candle_reference,
+        chart_change, chart_period_labels,
+    };
+
+    #[test]
+    fn period_change_uses_the_correct_close_and_label() {
+        let mut chart = ChartView {
+            period: ChartPeriod::Day,
+            candles: vec![
+                Candle {
+                    close: 100.,
+                    ..Candle::default()
+                },
+                Candle {
+                    close: 110.,
+                    pre_close: Some(108.),
+                    ..Candle::default()
+                },
+            ],
+            ..ChartView::default()
+        };
+        assert_eq!(candle_reference(&chart, 1), Some(108.));
+        assert_eq!(chart_period_labels(chart.period).1, "日涨幅");
+        chart.candles[1].pre_close = None;
+        assert_eq!(candle_reference(&chart, 1), Some(100.));
+        chart.candles[1].pre_close = Some(108.);
+        for (period, label) in [
+            (ChartPeriod::Week, "周涨幅"),
+            (ChartPeriod::Month, "月涨幅"),
+        ] {
+            chart.period = period;
+            assert_eq!(chart_period_labels(period).1, label);
+            assert_eq!(candle_reference(&chart, 1), Some(100.));
+            assert_eq!(
+                chart_change(Some(110.), candle_reference(&chart, 1)),
+                Some(10.)
+            );
+            assert_eq!(candle_reference(&chart, 0), None);
+        }
+        chart.candles[0].close = f64::NAN;
+        assert_eq!(candle_reference(&chart, 1), None);
+        assert_eq!(candle_reference(&chart, chart.candles.len()), None);
+        assert_eq!(chart_period_labels(ChartPeriod::Timeline).1, "日涨幅");
+    }
+
+    #[test]
+    fn unknown_or_invalid_change_remains_unknown() {
+        for reference in [
+            None,
+            Some(0.),
+            Some(-1.),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            assert_eq!(chart_change(Some(110.), reference), None);
+        }
+        for price in [None, Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(chart_change(price, Some(100.)), None);
+        }
+        assert_eq!(chart_change(Some(f64::MAX), Some(f64::MIN_POSITIVE)), None);
+        assert_eq!(chart_change(Some(100.), Some(100.)), Some(0.));
+        assert_eq!(chart_change(Some(90.), Some(100.)), Some(-10.));
+    }
+
+    #[test]
+    fn breadth_ticks_cover_empty_small_and_large_counts() {
+        for (max, expected_step) in [
+            (0, 1),
+            (1, 1),
+            (4, 1),
+            (5, 2),
+            (20, 5),
+            (21, 10),
+            (4_000, 1_000),
+            (4_001, 2_000),
+            (u32::MAX, 2_000_000_000),
+        ] {
+            let step = breadth_count_step(max);
+            assert_eq!(step, expected_step);
+            assert!(step > 0 && step * 4 >= u64::from(max));
+        }
+        assert_eq!(breadth_count_label(0), "0");
+        assert_eq!(breadth_count_label(9_999), "9999");
+        assert_eq!(breadth_count_label(10_000), "1.0万");
+        assert_eq!(breadth_count_label(100_000_000), "1.0亿");
+    }
 }
