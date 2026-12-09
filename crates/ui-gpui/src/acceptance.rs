@@ -254,6 +254,9 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Settings, "settings.png", 960., 680.),
         (WindowKind::Chart, "chart.png", 1060., 720.),
         (WindowKind::Chart, "chart-narrow.png", 800., 620.),
+        (WindowKind::Chart, "chart-day-cost-above.png", 1060., 720.),
+        (WindowKind::Chart, "chart-week-cost-below.png", 1060., 720.),
+        (WindowKind::Chart, "chart-month-cost-above.png", 1060., 720.),
         (WindowKind::HoverChart, "hover-chart.png", 620., 400.),
         (WindowKind::Constituents, "constituents.png", 920., 680.),
     ] {
@@ -266,8 +269,21 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
         });
-        let state = Arc::new(snapshot.clone());
-        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 64);
+        let mut scenario = snapshot.clone();
+        match filename {
+            "chart-day-cost-above.png" => scenario.chart.cost = Some(2000.),
+            "chart-week-cost-below.png" => {
+                scenario.chart.period = ChartPeriod::Week;
+                scenario.chart.cost = Some(1000.);
+            }
+            "chart-month-cost-above.png" => {
+                scenario.chart.period = ChartPeriod::Month;
+                scenario.chart.cost = Some(2000.);
+            }
+            _ => {}
+        }
+        let state = Arc::new(scenario.clone());
+        let (bridge, mut commands, _publisher) = UiBridge::channel(scenario, 64);
         let pending = cx.update(|cx| {
             gpui_kit::open_window(
                 WindowOptions {

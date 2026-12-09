@@ -749,6 +749,31 @@ fn nearest_candle(chart: &ChartView, state: &ChartState, position: Point<Pixels>
     )
 }
 
+fn price_axis_range(
+    period: ChartPeriod,
+    mut low: f64,
+    mut high: f64,
+    cost: Option<f64>,
+) -> (f64, f64) {
+    if period != ChartPeriod::Timeline
+        && let Some(cost) = cost.filter(|value| value.is_finite() && *value > 0.)
+    {
+        low = low.min(cost);
+        high = high.max(cost);
+    }
+    if high <= low {
+        high += 1.;
+        low -= 1.;
+    }
+    let margin = (high - low) * 0.04;
+    let padded = (low - margin, high + margin);
+    if padded.0.is_finite() && padded.1.is_finite() && (padded.1 - padded.0).is_finite() {
+        padded
+    } else {
+        (low, high)
+    }
+}
+
 fn paint_chart(
     bounds: Bounds<Pixels>,
     chart: &ChartView,
@@ -773,7 +798,7 @@ fn paint_chart(
         .skip(state.view.start)
         .take(state.view.count)
         .collect();
-    let (mut low, mut high) = if chart.period == ChartPeriod::Timeline {
+    let (low, high) = if chart.period == ChartPeriod::Timeline {
         let low = chart
             .timeline
             .iter()
@@ -816,13 +841,7 @@ fn paint_chart(
                 .unwrap_or(1.),
         )
     };
-    if high <= low {
-        high += 1.;
-        low -= 1.;
-    }
-    let margin = (high - low) * 0.04;
-    high += margin;
-    low -= margin;
+    let (low, high) = price_axis_range(chart.period, low, high, chart.cost);
     let y = |price: f64| y1 - px(((price - low) / (high - low)) as f32 * plot_height);
     if chart.period == ChartPeriod::Timeline {
         for step in 0..=4 {
@@ -1398,7 +1417,7 @@ fn text(window: &mut Window, cx: &mut App, position: Point<Pixels>, value: Strin
 mod tests {
     use super::{
         Candle, ChartPeriod, ChartView, breadth_count_label, breadth_count_step, candle_reference,
-        chart_change, chart_period_labels,
+        chart_change, chart_period_labels, price_axis_range,
     };
 
     #[test]
@@ -1459,6 +1478,48 @@ mod tests {
         assert_eq!(chart_change(Some(f64::MAX), Some(f64::MIN_POSITIVE)), None);
         assert_eq!(chart_change(Some(100.), Some(100.)), Some(0.));
         assert_eq!(chart_change(Some(90.), Some(100.)), Some(-10.));
+    }
+
+    #[test]
+    fn every_kline_period_keeps_cost_inside_visible_and_panned_ranges() {
+        for period in [ChartPeriod::Day, ChartPeriod::Week, ChartPeriod::Month] {
+            for (low, high) in [(10., 20.), (70., 90.), (15., 15.)] {
+                for cost in [2., 15., 50., 100.] {
+                    let (bottom, top) = price_axis_range(period, low, high, Some(cost));
+                    assert!(bottom.is_finite() && top.is_finite() && top > bottom);
+                    assert!(bottom <= low && high <= top);
+                    assert!(
+                        bottom <= cost && cost <= top,
+                        "{period:?} {cost}: {bottom}..{top}"
+                    );
+                }
+            }
+            let changed = price_axis_range(period, 10., 20., Some(50.));
+            let cleared = price_axis_range(period, 10., 20., None);
+            assert!(changed.1 > cleared.1);
+            assert_eq!(cleared, (9.6, 20.4));
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_cost_and_timeline_range_keep_the_original_axis() {
+        let baseline = price_axis_range(ChartPeriod::Day, 10., 20., None);
+        for cost in [
+            None,
+            Some(0.),
+            Some(-1.),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            assert_eq!(price_axis_range(ChartPeriod::Day, 10., 20., cost), baseline);
+        }
+        assert_eq!(
+            price_axis_range(ChartPeriod::Timeline, 10., 20., Some(100.)),
+            baseline
+        );
+        let range = price_axis_range(ChartPeriod::Month, 10., 20., Some(f64::MAX));
+        assert!(range.0.is_finite() && range.1.is_finite());
+        assert_eq!(range.1, f64::MAX);
     }
 
     #[test]
