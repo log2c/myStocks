@@ -712,7 +712,7 @@ fn proxy_credentials() -> Credentials {
 
 async fn assert_proxy_failure_without_direct_fallback(
     proxy: Proxy,
-    expected: &str,
+    expected: &[&str],
     dial_budget: Duration,
 ) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -744,7 +744,7 @@ async fn assert_proxy_failure_without_direct_fallback(
         .as_deref()
         .expect("proxy failure must remain visible");
     assert!(
-        error.contains(expected),
+        expected.iter().any(|reason| error.contains(*reason)),
         "unexpected safe proxy error: {error}"
     );
     assert!(!error.contains("no usable server"));
@@ -758,7 +758,11 @@ async fn assert_proxy_failure_without_direct_fallback(
     .unwrap();
     assert!(batch.items.is_empty());
     assert_eq!(batch.failures.len(), 1);
-    assert!(batch.failures[0].message.contains(expected));
+    assert!(
+        expected
+            .iter()
+            .any(|reason| batch.failures[0].message.contains(*reason))
+    );
     let diagnostics = format!("{:?}\n{probes:?}\n{batch:?}", client.config());
     let encoded = STANDARD.encode("proxy-regression-user:proxy-regression-password");
     for secret in [
@@ -805,11 +809,11 @@ async fn http_proxy_rejections_preserve_safe_details_without_direct_fallback() {
                 port: proxy.server.port,
                 credentials: Some(proxy_credentials()),
             },
-            if status == 407 {
+            &[if status == 407 {
                 "proxy authentication failed"
             } else {
                 "http, status 403"
-            },
+            }],
             Duration::from_secs(2),
         )
         .await;
@@ -870,7 +874,7 @@ async fn socks5_authentication_rejection_preserves_safe_error_without_direct_fal
                 credentials: Some(proxy_credentials()),
                 remote_dns: true,
             },
-            "proxy authentication failed",
+            &["proxy authentication failed"],
             Duration::from_secs(2),
         )
         .await;
@@ -930,9 +934,9 @@ async fn server_probes_never_try_implicit_vendor_candidates() {
 }
 
 #[tokio::test]
-async fn refused_proxy_tcp_never_falls_back_to_reachable_target() {
-    // Reserve a local port without listening so refusal is local and cannot
-    // race with another process acquiring a dropped listener's port.
+async fn unavailable_proxy_tcp_never_falls_back_to_reachable_target() {
+    // Keep the address reserved without listening. Kernels may reject the SYN
+    // or leave it unanswered; neither outcome may cause a direct connection.
     let reserved = tokio::net::TcpSocket::new_v4().unwrap();
     reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let port = reserved.local_addr().unwrap().port();
@@ -949,10 +953,13 @@ async fn refused_proxy_tcp_never_falls_back_to_reachable_target() {
             remote_dns: true,
         },
     ] {
-        // Winsock can take just over two seconds to report WSAECONNREFUSED
-        // even on loopback. Let the native refusal finish; the helper still
-        // requires a TCP-connect error, so a dial timeout cannot pass the test.
-        assert_proxy_failure_without_direct_fallback(proxy, "TCP connect", Duration::from_secs(5))
-            .await;
+        // Accept only the TCP-connect failure or the connector's own dial
+        // timeout, never a whole-probe/request timeout from the outer guard.
+        assert_proxy_failure_without_direct_fallback(
+            proxy,
+            &["TCP connect", "TDX timeout: dial "],
+            Duration::from_millis(500),
+        )
+        .await;
     }
 }
