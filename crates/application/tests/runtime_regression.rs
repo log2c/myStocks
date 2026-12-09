@@ -1348,6 +1348,123 @@ async fn failed_watch_write_rebases_existing_successor_without_dropping_earlier_
 }
 
 #[tokio::test]
+async fn bulk_group_members_are_atomic_ordered_and_remain_manual() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let stocks: Vec<_> = (0..300)
+        .map(|index| entry(&format!("{:06}", 600000 + index)))
+        .collect();
+    let codes: Vec<_> = stocks.iter().map(|stock| stock.code.clone()).collect();
+    mutate(&bridge, WatchMutation::Replace(stocks)).await;
+    mutate(
+        &bridge,
+        WatchMutation::SaveGroups {
+            groups: vec![
+                GroupView {
+                    name: "A".into(),
+                    codes: codes[..1].to_vec(),
+                    is_all: false,
+                },
+                GroupView {
+                    name: "B".into(),
+                    codes: codes[..1].to_vec(),
+                    is_all: false,
+                },
+            ],
+            all_position: 0,
+            ungrouped_only: true,
+        },
+    )
+    .await;
+    let mut added = codes[1..].to_vec();
+    added.extend_from_slice(&codes[..2]);
+    mutate(
+        &bridge,
+        WatchMutation::SetGroupMembers {
+            group: "A".into(),
+            codes: added,
+            checked: true,
+        },
+    )
+    .await;
+    let snapshot = wait_for(&bridge, |snapshot| members(snapshot, "A") == codes).await;
+    assert_eq!(members(&snapshot, "B"), codes[..1]);
+    assert_eq!(
+        snapshot
+            .settings
+            .watchlist
+            .iter()
+            .map(|stock| stock.code.clone())
+            .collect::<Vec<_>>(),
+        codes
+    );
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+
+    let removed: Vec<_> = codes.iter().step_by(2).cloned().collect();
+    let expected: Vec<_> = codes.iter().skip(1).step_by(2).cloned().collect();
+    mutate(
+        &bridge,
+        WatchMutation::SetGroupMembers {
+            group: "A".into(),
+            codes: removed,
+            checked: false,
+        },
+    )
+    .await;
+    wait_for(&bridge, |snapshot| members(snapshot, "A") == expected).await;
+    mutate(
+        &bridge,
+        WatchMutation::SetGroupMembers {
+            group: "A".into(),
+            codes: vec![codes[0].clone(), "not-a-security".into()],
+            checked: true,
+        },
+    )
+    .await;
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.is_error)
+    })
+    .await;
+    assert_eq!(members(&snapshot, "A"), expected);
+    assert_eq!(members(&snapshot, "B"), codes[..1]);
+    mutate(
+        &bridge,
+        WatchMutation::SetGroupMembers {
+            group: "所有".into(),
+            codes: codes[..1].to_vec(),
+            checked: false,
+        },
+    )
+    .await;
+    let snapshot =
+        wait_for(&bridge, |snapshot| {
+            snapshot.settings.notice.as_ref().is_some_and(|notice| {
+                notice.is_error && notice.message.contains("不能编辑所有分组")
+            })
+        })
+        .await;
+    assert_eq!(members(&snapshot, "A"), expected);
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |snapshot| !snapshot.settings.dirty).await;
+    let saved = mock.0.disk.lock().unwrap().watchlist.clone();
+    assert_eq!(
+        saved.groups[0]
+            .stock_codes
+            .iter()
+            .map(SecurityId::canonical)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(saved.stocks.len(), 300);
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 1);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
 async fn incremental_members_apply_to_latest_draft_keep_candidate_order_and_allow_shared_members() {
     let mock = Mock::new();
     let (bridge, task) = ready(&mock, true).await;

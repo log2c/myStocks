@@ -354,7 +354,13 @@ impl AppView {
                             .h_full()
                             .flex_1()
                             .min_w_0()
-                            .overflow_y_scroll()
+                            .min_h_0()
+                            .when(self.selected_section == "groups", |body| {
+                                body.v_flex().overflow_hidden()
+                            })
+                            .when(self.selected_section != "groups", |body| {
+                                body.overflow_y_scroll()
+                            })
                             .p_5()
                             .child(body),
                     ),
@@ -592,7 +598,9 @@ impl AppView {
             let key = key.to_owned();
             self._subscriptions
                 .push(cx.subscribe(&input, move |this, _, event, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    if matches!(event, InputEvent::PressEnter { .. })
+                        || (matches!(event, InputEvent::Blur) && !key.starts_with("group-name:"))
+                    {
                         if let Err(error) = this.submit_settings_input(&key, cx) {
                             this.settings_input_error(&key, &error);
                         }
@@ -1228,92 +1236,110 @@ impl AppView {
 
     fn settings_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let groups = self.snapshot.settings.groups.clone();
-        let watch = self.snapshot.settings.watchlist.clone();
         if !groups
             .iter()
             .any(|group| Some(&group.name) == self.selected_settings_group.as_ref())
+            && self.pending_settings_group != self.selected_settings_group
         {
+            self.selected_settings_group = groups.first().map(|group| group.name.clone());
+            self.selected_group_members.clear();
+        }
+        if self.selected_settings_group.is_none() {
             self.selected_settings_group = groups.first().map(|group| group.name.clone());
         }
         let mut list = div()
             .id("settings-group-list")
             .v_flex()
-            .gap_2()
-            .w(px(200.))
-            .flex_shrink_0();
-        for (index, group) in groups.iter().enumerate() {
+            .gap_1()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        for group in &groups {
             let name = group.name.clone();
             let selected = self.selected_settings_group.as_deref() == Some(&name);
-            let mut row = div()
-                .v_flex()
-                .gap_1()
-                .p_2()
-                .border_1()
-                .border_color(rgb(BORDER))
-                .rounded_md()
-                .child(
-                    Button::new(group_control_id("group-select", &name, ""))
-                        .label(name.clone())
-                        .small()
-                        .w_full()
-                        .when(selected, |button| button.primary())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected_settings_group = Some(name.clone());
-                            cx.notify();
-                        })),
-                );
-            let mut up = groups.clone();
-            if index > 0 {
-                up.swap(index, index - 1);
-            }
-            let mut down = groups.clone();
-            if index + 1 < groups.len() {
-                down.swap(index, index + 1);
-            }
-            let mut controls = div()
-                .h_flex()
-                .gap_1()
-                .child(
-                    Button::new(group_control_id("group-up", &group.name, ""))
-                        .label("↑")
-                        .small()
-                        .disabled(index == 0)
-                        .on_click(cx.listener(move |this, _, _, _| this.save_groups(up.clone()))),
-                )
-                .child(
-                    Button::new(group_control_id("group-down", &group.name, ""))
-                        .label("↓")
-                        .small()
-                        .disabled(index + 1 == groups.len())
-                        .on_click(cx.listener(move |this, _, _, _| this.save_groups(down.clone()))),
-                );
-            if !group.is_all {
-                let mut removed = groups.clone();
-                removed.remove(index);
-                controls = controls.child(
-                    Button::new(group_control_id("group-remove", &group.name, ""))
-                        .label("删除")
-                        .small()
-                        .ghost()
-                        .on_click(
-                            cx.listener(move |this, _, _, _| this.save_groups(removed.clone())),
-                        ),
-                );
-            }
-            row = row.child(controls);
-            list = list.child(row);
+            list = list.child(
+                Button::new(group_control_id("group-select", &name, ""))
+                    .label(format!("{}  ·  {}", name, group.codes.len()))
+                    .small()
+                    .ghost()
+                    .w_full()
+                    .when(selected, |button| button.primary())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected_settings_group = Some(name.clone());
+                        this.selected_group_members.clear();
+                        this.confirm_group_delete = None;
+                        this.group_member_search
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        cx.notify();
+                    })),
+            );
         }
-        let mut editor = div().v_flex().gap_3().flex_1().min_w_0();
-        if let Some(group) = groups
+        let sidebar = div()
+            .v_flex()
+            .gap_2()
+            .w(px(170.))
+            .flex_shrink_0()
+            .min_h_0()
+            .pr_3()
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(
+                Input::new(&self.new_group)
+                    .accessibility_id("new-group-name")
+                    .small(),
+            )
+            .child(
+                Button::new("new-group")
+                    .label("新建分组")
+                    .small()
+                    .w_full()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let name = this.new_group.read(cx).value().trim().to_owned();
+                        if name.is_empty()
+                            || this
+                                .snapshot
+                                .settings
+                                .groups
+                                .iter()
+                                .any(|group| group.name == name)
+                        {
+                            return;
+                        }
+                        let mut groups = this.snapshot.settings.groups.clone();
+                        groups.push(GroupView {
+                            name: name.clone(),
+                            codes: Vec::new(),
+                            is_all: false,
+                        });
+                        this.save_groups(groups);
+                        this.selected_settings_group = Some(name.clone());
+                        this.pending_settings_group = Some(name);
+                        this.selected_group_members.clear();
+                        this.confirm_group_delete = None;
+                        this.group_member_search
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        this.new_group
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        cx.notify();
+                    })),
+            )
+            .child(list);
+        let mut editor = div().v_flex().gap_2().flex_1().min_w_0().min_h_0();
+        if let Some((position, group)) = groups
             .iter()
-            .find(|group| Some(&group.name) == self.selected_settings_group.as_ref())
+            .enumerate()
+            .find(|(_, group)| Some(&group.name) == self.selected_settings_group.as_ref())
         {
+            self.selected_group_members
+                .retain(|code| !group.is_all && group.codes.contains(code));
+            let mut toolbar = div()
+                .id("settings-group-toolbar")
+                .h_flex()
+                .items_center()
+                .flex_wrap()
+                .gap_1();
             if group.is_all {
-                editor = editor.child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(format!("{}（自动分组，成员不可编辑）", group.name)),
-                );
+                toolbar = toolbar.child(div().flex_1().child(group.name.clone()));
             } else {
                 let input = self.settings_bound_input(
                     &group_rename_key(&group.name),
@@ -1322,42 +1348,261 @@ impl AppView {
                     window,
                     cx,
                 );
-                editor = editor.child(
-                    Input::new(&input)
-                        .accessibility_id(group_control_id("group-name", &group.name, ""))
-                        .small(),
+                let key = group_rename_key(&group.name);
+                toolbar = toolbar
+                    .child(
+                        div().flex_1().min_w(px(100.)).child(
+                            Input::new(&input)
+                                .accessibility_id(group_control_id("group-name", &group.name, ""))
+                                .small(),
+                        ),
+                    )
+                    .child(
+                        Button::new("group-rename")
+                            .label("重命名")
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Err(error) = this.submit_settings_input(&key, cx) {
+                                    this.settings_input_error(&key, &error);
+                                }
+                                cx.notify();
+                            })),
+                    );
+            }
+            for (action, label, delta, disabled) in [
+                ("group-up", "↑", -1, position == 0),
+                ("group-down", "↓", 1, position + 1 == groups.len()),
+            ] {
+                let name = group.name.clone();
+                toolbar = toolbar.child(
+                    Button::new(group_control_id(action, &name, ""))
+                        .label(label)
+                        .small()
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            let mut groups = this.snapshot.settings.groups.clone();
+                            if let Some(index) = groups.iter().position(|group| group.name == name)
+                            {
+                                let target = index as isize + delta;
+                                if target >= 0 && (target as usize) < groups.len() {
+                                    groups.swap(index, target as usize);
+                                    this.save_groups(groups);
+                                }
+                            }
+                        })),
                 );
             }
+            if !group.is_all {
+                let name = group.name.clone();
+                toolbar = toolbar.child(
+                    Button::new(group_control_id("group-remove", &name, ""))
+                        .label("删除")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_group_delete = Some(name.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+            editor = editor.child(toolbar);
+            if self.confirm_group_delete.as_deref() == Some(group.name.as_str()) && !group.is_all {
+                let name = group.name.clone();
+                editor = editor.child(
+                    div()
+                        .v_flex()
+                        .gap_2()
+                        .p_2()
+                        .bg(rgb(PANEL))
+                        .child(format!("删除“{name}”？仅删除分组，股票保留在自选中。"))
+                        .child(
+                            div()
+                                .h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("group-delete-confirm")
+                                        .label("确认删除")
+                                        .small()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut groups = this.snapshot.settings.groups.clone();
+                                            groups
+                                                .retain(|group| group.name != name || group.is_all);
+                                            this.save_groups(groups);
+                                            let key = group_rename_key(&name);
+                                            this.inputs.remove(&key);
+                                            this.settings_input_baselines.remove(&key);
+                                            this.confirm_group_delete = None;
+                                            this.selected_group_members.clear();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("group-delete-cancel")
+                                        .label("取消")
+                                        .small()
+                                        .ghost()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_group_delete = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                );
+            }
+            if group.is_all {
+                editor = editor.child(
+                    div()
+                        .id("settings-group-automatic")
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("自动汇总自选股票；成员不可添加、移出或排序。"),
+                );
+            }
+            let visible = self.visible_settings_group_codes(cx);
+            let visible_selected = visible
+                .iter()
+                .filter(|code| self.selected_group_members.contains(*code))
+                .count();
+            let all_selected = !visible.is_empty() && visible_selected == visible.len();
+            let name = group.name.clone();
+            editor = editor
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.group_member_search)
+                                    .accessibility_id("group-member-search")
+                                    .cleanable(true)
+                                    .small(),
+                            ),
+                        )
+                        .child(
+                            Button::new("group-add-open")
+                                .label("添加股票")
+                                .small()
+                                .disabled(group.is_all)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_group_add_dialog(&name, window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Checkbox::new("group-members-select-visible")
+                                .label("全选搜索结果")
+                                .checked(all_selected)
+                                .disabled(group.is_all || visible.is_empty())
+                                .on_click(cx.listener(|this, checked, _, cx| {
+                                    if this
+                                        .current_settings_group()
+                                        .is_some_and(|group| !group.is_all)
+                                    {
+                                        for code in this.visible_settings_group_codes(cx) {
+                                            if *checked {
+                                                this.selected_group_members.insert(code);
+                                            } else {
+                                                this.selected_group_members.remove(&code);
+                                            }
+                                        }
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!(
+                                    "{} / {} 项 · 已选 {}",
+                                    visible.len(),
+                                    group.codes.len(),
+                                    self.selected_group_members.len()
+                                )),
+                        )
+                        .child(
+                            Button::new("group-members-remove-selected")
+                                .label("移出选中")
+                                .small()
+                                .disabled(group.is_all || self.selected_group_members.is_empty())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(group) =
+                                        this.current_settings_group().filter(|group| !group.is_all)
+                                    {
+                                        let codes: Vec<_> = group
+                                            .codes
+                                            .iter()
+                                            .filter(|code| {
+                                                this.selected_group_members.contains(*code)
+                                            })
+                                            .cloned()
+                                            .collect();
+                                        if !codes.is_empty() {
+                                            this.command(UiCommand::MutateWatchlist(
+                                                WatchMutation::SetGroupMembers {
+                                                    group: group.name.clone(),
+                                                    codes,
+                                                    checked: false,
+                                                },
+                                            ));
+                                        }
+                                        this.selected_group_members.clear();
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
             let mut members = div()
                 .id("settings-group-members")
                 .v_flex()
                 .gap_1()
-                .max_h(px(180.))
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("当前组成员（箭头调整组内顺序）"),
-                );
-            for (index, code) in group.codes.iter().enumerate() {
-                let label = watch
-                    .iter()
-                    .find(|entry| &entry.code == code)
-                    .map(|entry| {
-                        format!(
-                            "{}  {}",
-                            entry.name,
-                            entry.code.rsplit(':').next().unwrap_or(&entry.code)
-                        )
-                    })
-                    .unwrap_or_else(|| code.clone());
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll();
+            for (index, code) in group
+                .codes
+                .iter()
+                .enumerate()
+                .filter(|(_, code)| visible.contains(code))
+            {
+                let label = group_stock_label(&self.snapshot.settings.watchlist, code);
+                let name = group.name.clone();
+                let member = code.clone();
                 let mut row = div()
                     .id(group_control_id("group-ordered-member", &group.name, code))
                     .h_flex()
                     .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(label));
+                    .gap_1()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        Checkbox::new(group_control_id("group-member-select", &group.name, code))
+                            .checked(self.selected_group_members.contains(code))
+                            .disabled(group.is_all)
+                            .on_click(cx.listener(move |this, checked, _, cx| {
+                                if this
+                                    .current_settings_group()
+                                    .is_some_and(|group| group.name == name && !group.is_all)
+                                {
+                                    if *checked {
+                                        this.selected_group_members.insert(member.clone());
+                                    } else {
+                                        this.selected_group_members.remove(&member);
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(div().flex_1().min_w_0().text_sm().child(label));
                 if !group.is_all {
                     row = row
                         .child(
@@ -1385,87 +1630,72 @@ impl AppView {
                                 }),
                             )
                             .disabled(index + 1 == group.codes.len()),
-                        );
+                        )
+                        .child(action_button(
+                            group_control_id("member-remove", &group.name, code),
+                            "移出",
+                            &self.bridge,
+                            UiCommand::MutateWatchlist(WatchMutation::SetGroupMember {
+                                group: group.name.clone(),
+                                code: code.clone(),
+                                checked: false,
+                            }),
+                        ));
                 }
                 members = members.child(row);
             }
-            if group.codes.is_empty() {
-                members = members.child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .child("暂无成员，请从下方勾选。"),
-                );
+            if visible.is_empty() {
+                members = members.child(div().p_3().text_color(rgb(MUTED)).child(
+                    if group.is_all && group.codes.is_empty() {
+                        "当前没有符合显示条件的自选股票。"
+                    } else if group.codes.is_empty() {
+                        "暂无成员，点击添加股票。"
+                    } else {
+                        "没有匹配的成员。"
+                    },
+                ));
             }
-            let mut candidates = div()
-                .id("settings-group-candidates")
-                .v_flex()
-                .gap_2()
-                .max_h(px(240.))
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("候选自选（保持自选顺序；勾选追加到组尾）"),
-                );
-            // 候选始终按自选顺序，不能随组内排序或勾选状态重排。
-            for entry in &watch {
-                let bridge = self.bridge.clone();
-                let name = group.name.clone();
-                let code = entry.code.clone();
-                candidates = candidates.child(
-                    Checkbox::new(group_control_id("group-member", &name, &code))
-                        .label(format!(
-                            "{}  {}",
-                            entry.name,
-                            entry.code.rsplit(':').next().unwrap_or(&entry.code)
-                        ))
-                        .checked(group.codes.contains(&code))
-                        .disabled(group.is_all)
-                        .on_click(move |checked, _, _| {
-                            send(
-                                &bridge,
-                                UiCommand::MutateWatchlist(WatchMutation::SetGroupMember {
-                                    group: name.clone(),
-                                    code: code.clone(),
-                                    checked: *checked,
-                                }),
-                            )
-                        }),
-                );
-            }
-            editor = editor.child(members).child(candidates);
+            editor = editor.child(members);
+        } else {
+            editor = editor.child("新建或选择一个分组");
         }
-        section("分组与成员", cx)
+        let pending_name = self.inputs.iter().any(|(key, input)| {
+            key.starts_with("group-name:")
+                && self.settings_input_baselines.get(key)
+                    != Some(&input.read(cx).value().to_string())
+        });
+        div()
+            .v_flex()
+            .h_full()
+            .min_h_0()
+            .gap_3()
             .child(
                 div()
                     .h_flex()
+                    .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.new_group)))
-                    .child(Button::new("new-group").label("创建分组").small().on_click(
-                        cx.listener(|this, _, window, cx| {
-                            let name = this.new_group.read(cx).value().trim().to_owned();
-                            if name.is_empty()
-                                || this
-                                    .snapshot
-                                    .settings
-                                    .groups
-                                    .iter()
-                                    .any(|group| group.name == name)
-                            {
-                                return;
-                            }
-                            let mut groups = this.snapshot.settings.groups.clone();
-                            groups.push(GroupView {
-                                name,
-                                codes: Vec::new(),
-                                is_all: false,
-                            });
-                            this.save_groups(groups);
-                            this.new_group
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .v_flex()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("自选分组"),
+                            )
+                            .child(
+                                div()
+                                    .id("groups-save-state")
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(if self.snapshot.settings.dirty || pending_name {
+                                        "有待保存修改 · 点击保存分组写入"
+                                    } else {
+                                        "分组修改后请点击保存分组"
+                                    }),
+                            ),
+                    )
                     .child(
                         Button::new("groups-save")
                             .label("保存分组")
@@ -1479,30 +1709,100 @@ impl AppView {
                     ),
             )
             .child(
-                Checkbox::new("groups-ungrouped-only")
-                    .label("“所有”仅显示未分组股票")
-                    .checked(self.ungrouped_only())
-                    .on_click({
-                        let bridge = self.bridge.clone();
-                        move |checked, _, _| {
-                            send(
-                                &bridge,
-                                UiCommand::SetSetting {
-                                    key: "watch.all_group_show_ungrouped_only".into(),
-                                    value: json!(*checked),
-                                },
-                            )
-                        }
-                    }),
+                div()
+                    .id("settings-groups-layout")
+                    .h_flex()
+                    .items_stretch()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_3()
+                    .child(sidebar)
+                    .child(editor),
             )
             .child(
                 div()
-                    .h_flex()
-                    .items_start()
-                    .gap_3()
-                    .child(list)
-                    .child(editor),
+                    .v_flex()
+                    .gap_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        Checkbox::new("groups-ungrouped-only")
+                            .label("“所有”仅显示未分组股票")
+                            .checked(self.ungrouped_only())
+                            .on_click({
+                                let bridge = self.bridge.clone();
+                                move |checked, _, _| {
+                                    send(
+                                        &bridge,
+                                        UiCommand::SetSetting {
+                                            key: "watch.all_group_show_ungrouped_only".into(),
+                                            value: json!(*checked),
+                                        },
+                                    );
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("此显示选项自动保存；删除分组或移出成员不会删除自选。"),
+                    ),
             )
+    }
+
+    fn current_settings_group(&self) -> Option<&GroupView> {
+        self.snapshot
+            .settings
+            .groups
+            .iter()
+            .find(|group| Some(&group.name) == self.selected_settings_group.as_ref())
+    }
+
+    fn visible_settings_group_codes(&self, cx: &App) -> Vec<String> {
+        let query = self
+            .group_member_search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        self.current_settings_group()
+            .into_iter()
+            .flat_map(|group| &group.codes)
+            .filter(|code| group_stock_matches(&self.snapshot.settings.watchlist, code, &query))
+            .cloned()
+            .collect()
+    }
+
+    fn open_group_add_dialog(&self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .snapshot
+            .settings
+            .groups
+            .iter()
+            .any(|group| group.name == name && !group.is_all)
+        {
+            return;
+        }
+        let parent = cx.entity().downgrade();
+        let name = name.to_owned();
+        let picker = cx.new(|cx| GroupAddDialog::new(parent, name, window, cx));
+        let initial_focus = std::cell::Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if initial_focus.replace(false) {
+                picker.read(cx).search.focus_handle(cx).focus(window, cx);
+            }
+            let confirm = picker.clone();
+            dialog
+                .title("添加股票")
+                .w(px(560.))
+                .centered()
+                .entrance(dialog::DialogEntrance::None)
+                .overlay_closable(false)
+                .on_ok(move |_, _, cx| confirm.update(cx, |picker, cx| picker.confirm(cx)))
+                .child(picker.clone())
+        });
     }
     fn ungrouped_only(&self) -> bool {
         self.settings_value("watch.all_group_show_ungrouped_only")
@@ -1520,6 +1820,283 @@ impl AppView {
     fn save_groups(&self, groups: Vec<GroupView>) {
         self.command(self.groups_command(groups));
     }
+}
+
+/// 弹层只维护临时选择；确认时才读取最新快照并发送一条成员批量命令。
+struct GroupAddDialog {
+    parent: WeakEntity<AppView>,
+    group: String,
+    search: Entity<InputState>,
+    selected: std::collections::BTreeSet<String>,
+    _subscriptions: Vec<Subscription>,
+    error: Option<String>,
+}
+
+impl GroupAddDialog {
+    fn new(
+        parent: WeakEntity<AppView>,
+        group: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索自选代码或名称"));
+        let subscription = cx.subscribe(&search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let mut subscriptions = vec![subscription];
+        if let Some(parent) = parent.upgrade() {
+            subscriptions.push(cx.observe(&parent, |_, _, cx| cx.notify()));
+        }
+        Self {
+            parent,
+            group,
+            search,
+            selected: Default::default(),
+            _subscriptions: subscriptions,
+            error: None,
+        }
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(parent) = self.parent.upgrade() else {
+            return false;
+        };
+        let parent = parent.read(cx);
+        let Some(group) = parent
+            .snapshot
+            .settings
+            .groups
+            .iter()
+            .find(|group| group.name == self.group && !group.is_all)
+        else {
+            self.error = Some("分组已变更，请取消后重新打开。".into());
+            cx.notify();
+            return false;
+        };
+        // 点击顺序和搜索结果顺序均不影响追加顺序；已在组内的成员再次排除。
+        let mut seen = std::collections::BTreeSet::new();
+        let codes: Vec<_> = parent
+            .snapshot
+            .settings
+            .watchlist
+            .iter()
+            .filter(|entry| {
+                self.selected.contains(&entry.code) && !group.codes.contains(&entry.code)
+            })
+            .filter(|entry| seen.insert(entry.code.clone()))
+            .map(|entry| entry.code.clone())
+            .collect();
+        if codes.is_empty() {
+            return false;
+        }
+        match parent
+            .bridge
+            .send(UiCommand::MutateWatchlist(WatchMutation::SetGroupMembers {
+                group: group.name.clone(),
+                codes,
+                checked: true,
+            })) {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                false
+            }
+        }
+    }
+}
+
+impl Render for GroupAddDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let snapshot = self
+            .parent
+            .upgrade()
+            .map(|parent| parent.read(cx).snapshot.clone());
+        let group = snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .settings
+                .groups
+                .iter()
+                .find(|group| group.name == self.group && !group.is_all)
+        });
+        let watch = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.settings.watchlist.as_slice())
+            .unwrap_or_default();
+        self.selected.retain(|code| {
+            group.is_some_and(|group| !group.codes.contains(code))
+                && watch.iter().any(|entry| &entry.code == code)
+        });
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let visible: Vec<_> = watch
+            .iter()
+            .filter(|entry| stock_matches(entry, &query))
+            .collect();
+        let eligible: Vec<_> = visible
+            .iter()
+            .filter(|entry| group.is_some_and(|group| !group.codes.contains(&entry.code)))
+            .map(|entry| entry.code.clone())
+            .collect();
+        let all_selected =
+            !eligible.is_empty() && eligible.iter().all(|code| self.selected.contains(code));
+        let mut rows = div()
+            .id("group-add-candidates")
+            .v_flex()
+            .gap_1()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        for entry in &visible {
+            let existing = group.is_some_and(|group| group.codes.contains(&entry.code));
+            let code = entry.code.clone();
+            rows = rows.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div().flex_1().child(
+                            Checkbox::new(group_control_id("group-add-choice", &self.group, &code))
+                                .label(format!(
+                                    "{}  {}",
+                                    entry.name,
+                                    entry.code.rsplit(':').next().unwrap_or(&entry.code)
+                                ))
+                                .checked(existing || self.selected.contains(&code))
+                                .disabled(existing || group.is_none())
+                                .on_click(cx.listener(move |this, checked, _, cx| {
+                                    if *checked {
+                                        this.selected.insert(code.clone());
+                                    } else {
+                                        this.selected.remove(&code);
+                                    }
+                                    this.error = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when(existing, |row| {
+                        row.child(div().text_xs().text_color(rgb(MUTED)).child("已在组内"))
+                    }),
+            );
+        }
+        if visible.is_empty() {
+            rows = rows.child(
+                div()
+                    .p_3()
+                    .text_color(rgb(MUTED))
+                    .child("没有匹配的自选股票。"),
+            );
+        }
+        let height: f32 = window.bounds().size.height.into();
+        div()
+            .id("group-add-dialog")
+            .v_flex()
+            .gap_3()
+            .h(px((height - 240.).clamp(180., 500.)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(format!("添加到“{}” · 确认后按自选顺序追加", self.group)),
+            )
+            .child(
+                Input::new(&self.search)
+                    .accessibility_id("group-add-search")
+                    .cleanable(true)
+                    .small(),
+            )
+            .child(
+                Checkbox::new("group-add-select-visible")
+                    .label("全选可添加的搜索结果")
+                    .checked(all_selected)
+                    .disabled(eligible.is_empty())
+                    .on_click(cx.listener(move |this, checked, _, cx| {
+                        for code in &eligible {
+                            if *checked {
+                                this.selected.insert(code.clone());
+                            } else {
+                                this.selected.remove(code);
+                            }
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(rows)
+            .when(self.error.is_some(), |body| {
+                body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(UP))
+                        .child(self.error.clone().unwrap_or_default()),
+                )
+            })
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("group-add-selected-count")
+                            .flex_1()
+                            .text_xs()
+                            .child(format!("已选 {} 项", self.selected.len())),
+                    )
+                    .child(
+                        Button::new("group-add-cancel")
+                            .label("取消")
+                            .small()
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("group-add-confirm")
+                            .label("确认添加")
+                            .small()
+                            .primary()
+                            .disabled(group.is_none() || self.selected.is_empty())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.confirm(cx) {
+                                    window.close_dialog(cx);
+                                }
+                            })),
+                    ),
+            )
+    }
+}
+
+fn stock_matches(entry: &WatchEntry, query: &str) -> bool {
+    query.is_empty()
+        || entry.code.to_lowercase().contains(query)
+        || entry.name.to_lowercase().contains(query)
+}
+
+fn group_stock_matches(watch: &[WatchEntry], code: &str, query: &str) -> bool {
+    query.is_empty()
+        || code.to_lowercase().contains(query)
+        || watch
+            .iter()
+            .find(|entry| entry.code == code)
+            .is_some_and(|entry| stock_matches(entry, query))
+}
+
+fn group_stock_label(watch: &[WatchEntry], code: &str) -> String {
+    watch
+        .iter()
+        .find(|entry| entry.code == code)
+        .map(|entry| {
+            format!(
+                "{}  {}",
+                entry.name,
+                code.rsplit(':').next().unwrap_or(code)
+            )
+        })
+        .unwrap_or_else(|| code.into())
 }
 
 fn input_validation_error(

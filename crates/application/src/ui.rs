@@ -439,6 +439,11 @@ pub enum WatchMutation {
         code: String,
         checked: bool,
     },
+    SetGroupMembers {
+        group: String,
+        codes: Vec<String>,
+        checked: bool,
+    },
     MoveGroupMember {
         group: String,
         code: String,

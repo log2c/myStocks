@@ -22,7 +22,11 @@ use gpui_kit::{
 };
 use mystocks_application::ui::WindowKind;
 use mystocks_application::ui::*;
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Instant,
+};
 
 /// 必须在平台主线程调用，Tokio runtime 由入口单独持有。
 pub fn run(bridge: UiBridge) -> anyhow::Result<()> {
@@ -51,6 +55,10 @@ struct AppView {
     flashes: BTreeMap<String, Instant>,
     selected_section: String,
     selected_settings_group: Option<String>,
+    pending_settings_group: Option<String>,
+    selected_group_members: BTreeSet<String>,
+    group_member_search: Entity<InputState>,
+    confirm_group_delete: Option<String>,
     last_settings_notice: Option<u64>,
     confirm_watch_delete: Option<String>,
     inputs: BTreeMap<String, Entity<InputState>>,
@@ -76,6 +84,13 @@ impl AppView {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码、名称或拼音"));
         let new_group = cx.new(|cx| InputState::new(window, cx).placeholder("新分组名称"));
+        let group_member_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前组代码或名称"));
+        let group_search_subscription = cx.subscribe(&group_member_search, |_, _, event, cx| {
+            if matches!(event, input::InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let subscription = cx.subscribe(&search, |this: &mut Self, input, event, cx| {
             if matches!(event, input::InputEvent::Change) {
                 components::send(
@@ -105,11 +120,15 @@ impl AppView {
             flashes: BTreeMap::new(),
             selected_section: "refresh".into(),
             selected_settings_group: None,
+            pending_settings_group: None,
+            selected_group_members: BTreeSet::new(),
+            group_member_search,
+            confirm_group_delete: None,
             last_settings_notice,
             confirm_watch_delete: None,
             inputs: BTreeMap::new(),
             settings_input_baselines: BTreeMap::new(),
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, group_search_subscription],
             search,
             new_group,
             market_tab: 0,
@@ -189,6 +208,15 @@ impl AppView {
                     self.flashes.insert(row.code.clone(), Instant::now());
                 }
             }
+        }
+        if self.pending_settings_group.as_ref().is_some_and(|name| {
+            snapshot
+                .settings
+                .groups
+                .iter()
+                .any(|group| &group.name == name)
+        }) {
+            self.pending_settings_group = None;
         }
         if let Some(selected) = &self.selected_settings_group
             && !snapshot

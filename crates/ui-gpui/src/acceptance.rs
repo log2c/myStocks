@@ -405,74 +405,115 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 cx.update_window(handle, |_, window, cx| window.click("nav-groups", cx))?;
                 while commands.try_recv().is_ok() {}
                 use crate::settings::group_control_id as group_id;
-                let assert_order = |window: &Window, action, first, second| {
-                    let a = window.find(group_id(action, "关注", first));
-                    let b = window.find(group_id(action, "关注", second));
-                    assert!(a.bounds().origin.y < b.bounds().origin.y);
-                };
                 cx.update_window(handle, |_, window, _| {
                     assert!(window.find("groups-save").visible());
+                    assert!(window.find("settings-groups-layout").visible());
+                    assert!(window.find("settings-group-toolbar").visible());
+                    assert!(window.try_find("settings-group-candidates").is_none());
                     assert!(
-                        window
-                            .try_find(group_id("group-member", "长线", "a"))
-                            .is_none()
+                        window.find("settings-group-list").bounds().origin.x
+                            < window.find("settings-group-members").bounds().origin.x
                     );
-                    assert_order(window, "group-member", "a", "b");
-                    assert_order(window, "member-up", "b", "a");
+                    let first = window.find(group_id("group-ordered-member", "关注", "b"));
+                    let second = window.find(group_id("group-ordered-member", "关注", "a"));
+                    assert!(first.bounds().origin.y < second.bounds().origin.y);
                 })?;
-                for (checked, expected) in [(false, vec!["b"]), (true, vec!["b", "a"])] {
-                    cx.update_window(handle, |_, window, cx| {
-                        window.click(group_id("group-member", "关注", "a"), cx)
-                    })?;
-                    let emitted: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
-                    assert!(
-                        matches!(emitted.as_slice(), [UiCommand::MutateWatchlist(WatchMutation::SetGroupMember { group, code, checked: actual })]
-                        if group == "关注" && code == "a" && *actual == checked),
-                        "checkbox must send only the current group delta"
-                    );
-                    // Apply the expected application reply: recheck appends to the tail.
-                    cx.update_window(handle, |_, window, cx| {
-                        view.update(cx, |view, cx| {
-                            let mut next = (*view.snapshot).clone();
-                            next.settings.groups[0].codes =
-                                expected.iter().map(|code| (*code).into()).collect();
-                            view.set_snapshot(Arc::new(next), cx);
-                        });
-                        window.render_frame(cx);
-                        assert_eq!(
-                            window.find(group_id("group-member", "关注", "a")).checked(),
-                            Some(checked)
-                        );
-                        assert_order(window, "group-member", "a", "b");
-                        window.click(group_id("group-select", "长线", ""), cx);
-                        assert_eq!(
-                            window.find(group_id("group-member", "长线", "a")).checked(),
-                            Some(true)
-                        );
-                        window.click(group_id("group-select", "关注", ""), cx);
-                    })?;
-                }
+                // 打开、选择和取消都不能写入应用草稿。
                 cx.update_window(handle, |_, window, cx| {
-                    window.click(group_id("member-up", "关注", "a"), cx)
-                })?;
-                assert!(
-                    matches!(commands.try_recv()?, UiCommand::MutateWatchlist(WatchMutation::MoveGroupMember { group, code, delta: -1 }) if group == "关注" && code == "a")
-                );
-                assert!(commands.try_recv().is_err());
-                cx.update_window(handle, |_, window, cx| {
-                    window.click(group_id("group-select", "所有", ""), cx);
+                    window.click("group-add-open", cx);
+                    assert!(window.has_active_dialog(cx));
+                    assert!(window.find("group-add-dialog").visible());
                     assert_eq!(
                         window
-                            .find(group_id("group-member", "所有", "a"))
+                            .find(group_id("group-add-choice", "关注", "a"))
                             .disabled(),
                         Some(true)
                     );
-                    window.click(group_id("group-member", "所有", "a"), cx);
+                    window.click(group_id("group-add-choice", "关注", "c"), cx);
+                    window.click("group-add-cancel", cx);
+                    assert!(!window.has_active_dialog(cx));
+                })?;
+                assert!(commands.try_recv().is_err());
+                // 点击顺序为 c、b，提交仍按自选顺序 b、c，整批仅一条命令。
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(group_id("group-select", "长线", ""), cx);
+                    window.click("group-add-open", cx);
+                    assert_eq!(
+                        window
+                            .find(group_id("group-add-choice", "长线", "c"))
+                            .checked(),
+                        Some(false)
+                    );
+                    window.click(group_id("group-add-choice", "长线", "c"), cx);
+                    window.click(group_id("group-add-choice", "长线", "b"), cx);
+                })?;
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("group-add-confirm", cx)
+                })?;
+                assert!(
+                    matches!(commands.try_recv()?, UiCommand::MutateWatchlist(WatchMutation::SetGroupMembers {
+                    group, codes, checked: true,
+                }) if group == "长线" && codes == ["b", "c"])
+                );
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        let mut next = (*view.snapshot).clone();
+                        next.settings.groups[1].codes = vec!["a".into(), "b".into(), "c".into()];
+                        view.set_snapshot(Arc::new(next), cx);
+                    });
+                    window.render_frame(cx);
+                    window.click(group_id("group-member-select", "长线", "a"), cx);
+                    window.click(group_id("group-member-select", "长线", "c"), cx);
+                    window.click("group-members-remove-selected", cx);
+                })?;
+                assert!(
+                    matches!(commands.try_recv()?, UiCommand::MutateWatchlist(WatchMutation::SetGroupMembers {
+                    group, codes, checked: false,
+                }) if group == "长线" && codes == ["a", "c"])
+                );
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(group_id("group-select", "关注", ""), cx);
+                    window.click(group_id("member-up", "关注", "a"), cx);
+                })?;
+                assert!(
+                    matches!(commands.try_recv()?, UiCommand::MutateWatchlist(WatchMutation::MoveGroupMember {
+                    group, code, delta: -1,
+                }) if group == "关注" && code == "a")
+                );
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(group_id("group-remove", "关注", ""), cx);
+                    assert!(window.find("group-delete-confirm").visible());
+                    window.click("group-delete-cancel", cx);
+                    window.click(group_id("group-select", "所有", ""), cx);
+                    for id in [
+                        "group-add-open",
+                        "group-members-remove-selected",
+                        "group-members-select-visible",
+                    ] {
+                        assert_eq!(window.find(id).disabled(), Some(true));
+                        window.click(id, cx);
+                    }
+                    assert_eq!(
+                        window
+                            .find(group_id("group-member-select", "所有", "a"))
+                            .disabled(),
+                        Some(true)
+                    );
                     assert!(
                         window
                             .try_find(group_id("member-up", "所有", "a"))
                             .is_none()
                     );
+                    assert!(
+                        window
+                            .try_find(group_id("member-remove", "所有", "a"))
+                            .is_none()
+                    );
+                    assert!(window.find("settings-group-automatic").visible());
                     window.click(group_id("group-select", "关注", ""), cx);
                     view.update(cx, |view, cx| {
                         view.inputs["network.proxy_port"]

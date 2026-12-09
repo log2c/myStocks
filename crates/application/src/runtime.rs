@@ -2783,6 +2783,40 @@ fn apply_watch_mutation(watchlist: &mut Watchlist, mutation: &WatchMutation) -> 
                 target.stock_codes.retain(|item| item != &security);
             }
         }
+        WatchMutation::SetGroupMembers {
+            group,
+            codes,
+            checked,
+        } => {
+            if matches!(group.as_str(), "所有" | "All") {
+                return Err("不能编辑所有分组".into());
+            }
+            let securities = codes
+                .iter()
+                .map(|code| SecurityId::parse(code).map_err(|error| error.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            if *checked {
+                for security in &securities {
+                    if watchlist.get(security).is_none() {
+                        return Err(format!("证券不在自选中：{security}"));
+                    }
+                }
+            }
+            let target = watchlist
+                .groups
+                .iter_mut()
+                .find(|item| item.name == *group)
+                .ok_or_else(|| format!("分组不存在：{group}"))?;
+            if *checked {
+                for security in securities {
+                    if !target.stock_codes.contains(&security) {
+                        target.stock_codes.push(security);
+                    }
+                }
+            } else {
+                target.stock_codes.retain(|item| !securities.contains(item));
+            }
+        }
         WatchMutation::MoveGroupMember { group, code, delta } => {
             if matches!(group.as_str(), "所有" | "All") {
                 return Err("不能编辑所有分组".into());
