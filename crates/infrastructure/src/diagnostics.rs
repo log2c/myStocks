@@ -667,6 +667,27 @@ fn linked(metadata: &Metadata) -> bool {
     }
     false
 }
+fn directory_validation_path(path: &Path) -> io::Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    for (alias, target) in [("/var", "/private/var"), ("/tmp", "/private/tmp")] {
+        if let Ok(suffix) = path.strip_prefix(alias)
+            && fs::symlink_metadata(alias)?.file_type().is_symlink()
+        {
+            let link = fs::read_link(alias)?;
+            let resolved = if link.is_absolute() {
+                link
+            } else {
+                Path::new("/").join(link)
+            };
+            if resolved != Path::new(target) {
+                return Err(io::Error::other("unexpected system directory alias"));
+            }
+            return Ok(Path::new(target).join(suffix));
+        }
+    }
+    Ok(path.to_owned())
+}
+
 struct CheckedDirectory {
     path: PathBuf,
     #[cfg(windows)]
@@ -680,10 +701,12 @@ impl CheckedDirectory {
                 "requires absolute directory without parent traversal",
             ));
         }
+        // macOS 的受保护系统别名可作为根目录；其后的自定义链接仍逐段拒绝。
+        let validation_path = directory_validation_path(path)?;
         let mut current = PathBuf::new();
         #[cfg(windows)]
         let mut pins = Vec::new();
-        for component in path.components() {
+        for component in validation_path.components() {
             current.push(component);
             if matches!(component, Component::Prefix(_)) {
                 continue;
@@ -799,6 +822,29 @@ mod tests {
             .map(|file| fs::read_to_string(path.join(file["file"].as_str().unwrap())).unwrap())
             .collect::<Vec<_>>()
             .join("")
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_system_temp_aliases_allow_export_but_reject_nested_links() {
+        for root in ["/tmp", "/var/tmp"] {
+            let source = tempfile::tempdir_in(root).unwrap();
+            let destination = tempfile::tempdir_in(root).unwrap();
+            fs::write(source.path().join(daily()), "system alias diagnostic\n").unwrap();
+            let bundle = export_diagnostics(
+                source.path(),
+                destination.path(),
+                &session(),
+                LogHealth::default(),
+            )
+            .unwrap();
+            assert_eq!(bundle.parent(), Some(destination.path()));
+            assert!(exported(&bundle).contains("system alias diagnostic"));
+            cleanup_crash_files(source.path(), &[]).unwrap();
+            let linked = source.path().join("custom-link");
+            std::os::unix::fs::symlink(destination.path(), &linked).unwrap();
+            assert!(CheckedDirectory::open(&linked).is_err());
+        }
     }
 
     #[test]
