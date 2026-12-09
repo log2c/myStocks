@@ -73,10 +73,13 @@ macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍�
 
 本次网络复验覆盖主/扩展行情、分时、K 线、宽度和推送。macOS 原生窗口、代理真实上游、Windows 与发布打包未在本次迁移中重新执行；连接池替换后的桌面交互仍需按上文桌面验收项人工确认。
 
-## 窗口与网卡修复（2026-12-09 晚）
+## 窗口、节点池与托盘修复（2026-12-09 晚）
 
 - 启动 splash 改为 420×210 紧凑窗口，保留悬浮窗已保存位置；启动完成后由悬浮窗内容恢复尺寸。
-- 设置、大盘、图表、成分、更新窗口移除系统标题栏，统一使用应用内关闭按钮；标题区新增自定义拖动，macOS/Windows 原生补回无边框窗口的缩放能力。
+- 设置、大盘、图表、成分、更新窗口移除系统标题栏，统一使用应用内关闭按钮；标题块占满按钮左侧区域，macOS 通过 GPUI、Windows 通过 `WM_NCLBUTTONDOWN` 原生拖动。
+- 设置窗口固定为 960×680，不再允许缩放。
 - 新建窗口显式 order-front/activate；macOS 实测窗口进入 WindowServer 屏幕列表（此前只存在窗口对象但在屏幕外/不可见）。
+- 空节点池在加载时物化为内置主行情 3 个、扩展行情 2 个节点，并恢复节点名称；设置页与测速结果可显示同一组节点。
 - 网卡选择：设置页不再在代理启用时禁用网卡按钮；选择网卡会按既有配置规则关闭代理。TDX 链路实测 `en0` 正常、`lo0` 无可用服务器，启动与运行时 re-configure 均生效。
-- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（150 passed，3 ignored）通过；Rust checks 与 Windows/macOS release 构建均成功。
+- 托盘退出直接触发 GPUI quit，并安装菜单事件处理器与 2 秒看门狗；即使只剩托盘、轮询停摆也能退出。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（151 passed，3 ignored）通过；Rust checks 与 Windows/macOS release 构建均成功。
