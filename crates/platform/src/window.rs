@@ -235,6 +235,20 @@ impl<'a> NativeWindow<'a> {
         Err(Error::unsupported("native window options"))
     }
 
+    /// Enables or disables user resizing for windows created without a system titlebar.
+    pub fn set_resizable(&self, resizable: bool) -> Result<()> {
+        self.thread.check("set native window resizable")?;
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            self.inner.set_resizable(resizable)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = resizable;
+            Err(Error::unsupported("native window resizing"))
+        }
+    }
+
     pub fn set_input_passthrough(&self, enabled: bool) -> Result<()> {
         self.thread.check("set window input passthrough")?;
         #[cfg(any(target_os = "macos", windows))]

@@ -102,6 +102,7 @@ pub(crate) fn window_header(
     subtitle: impl Into<SharedString>,
     kind: WindowKind,
     bridge: &UiBridge,
+    on_drag: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     div()
         .h_flex()
@@ -116,6 +117,7 @@ pub(crate) fn window_header(
             div()
                 .v_flex()
                 .gap_1()
+                .on_mouse_down(MouseButton::Left, on_drag)
                 .child(
                     div()
                         .text_lg()

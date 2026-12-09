@@ -314,7 +314,7 @@ impl AppView {
             )
     }
 
-    fn render_update(&self, _: &mut Window, _cx: &mut Context<Self>) -> Div {
+    fn render_update(&self, _: &mut Window, cx: &mut Context<Self>) -> Div {
         let update = &self.snapshot.update;
         let percentage = update
             .total
@@ -322,12 +322,15 @@ impl AppView {
             .map(|total| update.downloaded as f32 / total as f32)
             .unwrap_or(0.)
             .clamp(0., 1.);
+        let drag = cx
+            .listener(|_: &mut AppView, _: &MouseDownEvent, window, _| window.start_window_move());
         let mut body = components::base()
             .child(components::window_header(
                 "发现新版本",
                 format!("myStocks {}", update.version),
                 WindowKind::Update,
                 &self.bridge,
+                drag,
             ))
             .child(
                 div()

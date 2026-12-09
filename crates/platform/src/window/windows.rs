@@ -96,6 +96,41 @@ impl Window {
         self.set_level(options.level)
     }
 
+    pub(super) fn set_resizable(&self, resizable: bool) -> Result<()> {
+        self.validate()?;
+        // GPUI creates a borderless window for `titlebar: None`; restore the
+        // standard resize frame without bringing back the caption.
+        let previous = unsafe {
+            SetLastError(ERROR_SUCCESS);
+            GetWindowLongPtrW(self.hwnd, GWL_STYLE)
+        };
+        if previous == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+            return Err(last_error("read HWND style"));
+        }
+        let style = set_flag(previous as u32, WS_THICKFRAME, resizable);
+        if style != previous as u32 {
+            let result = unsafe { SetWindowLongPtrW(self.hwnd, GWL_STYLE, style as isize) };
+            if result == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+                return Err(last_error("set HWND style"));
+            }
+            if unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                )
+            } == 0
+            {
+                return Err(last_error("apply HWND style"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn set_input_passthrough(&self, enabled: bool) -> Result<()> {
         self.validate()?;
         let previous = self.ex_style()?;

@@ -283,12 +283,15 @@ impl AppView {
                 body
             }
         };
+        let drag = cx
+            .listener(|_: &mut AppView, _: &MouseDownEvent, window, _| window.start_window_move());
         base()
             .child(window_header(
                 "设置",
                 "配置按分类保存，自选和同步可单独立即保存",
                 WindowKind::Settings,
                 &self.bridge,
+                drag,
             ))
             .child(
                 div()
@@ -756,7 +759,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("选择本机可用网卡；使用代理时先切回自动路由。"),
+                    .child("选择本机可用网卡；选择网卡会自动关闭代理。"),
             )
             .child(
                 div()

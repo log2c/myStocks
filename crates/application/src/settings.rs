@@ -69,8 +69,6 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
                             let network_selected =
                                 !config.network.network_interface.trim().is_empty();
                             let enabled = !(leaf == "proxy_type" && network_selected)
-                                && !(leaf == "network_interface"
-                                    && config.network.proxy_type != "none")
                                 && !matches!(
                                     leaf.as_str(),
                                     "quote_source" | "user_id" | "token" | "remember_token"
@@ -229,7 +227,7 @@ fn bounds(field: &str) -> (f64, f64, f64) {
 
 fn help(field: &str) -> &'static str {
     match field {
-        "network_interface" => "留空由系统路由；指定网卡后无法使用远端代理。失效网卡会报告错误。",
+        "network_interface" => "留空由系统路由；选择网卡会自动关闭代理。失效网卡会报告错误。",
         "proxy_type" => "HTTP 和 SOCKS5 代理适用于行情 TCP 与 HTTP 请求。",
         "user_agent_mode" => "随机模式每次启动选定一次，本次运行保持一致。",
         "daily_kline_days" => "默认可见根数。图表仍加载 1049 根历史，支持拖动与缩放。",

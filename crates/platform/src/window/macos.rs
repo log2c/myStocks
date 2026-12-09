@@ -80,6 +80,13 @@ impl Window {
         self.set_level(options.level)
     }
 
+    pub(super) fn set_resizable(&self, resizable: bool) -> Result<()> {
+        let mut mask = self.window.styleMask();
+        mask.set(NSWindowStyleMask::Resizable, resizable);
+        self.window.setStyleMask(mask);
+        Ok(())
+    }
+
     pub(super) fn set_input_passthrough(&self, enabled: bool) -> Result<()> {
         self.window.setIgnoresMouseEvents(enabled);
         if self.window.ignoresMouseEvents() != enabled {

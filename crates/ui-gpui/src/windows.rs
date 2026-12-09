@@ -350,6 +350,7 @@ impl UiRuntime {
         let options = options(kind, &snapshot, cx);
         let pending = gpui_kit::open_window(options, cx, move |window, cx| {
             apply_native(window, kind, &snapshot, thread.as_ref());
+            show_native(window, kind, thread.as_ref());
             let closing_bridge = bridge.clone();
             window.on_window_should_close(cx, move |_, _| {
                 send(&closing_bridge, close_command(kind));
@@ -539,31 +540,51 @@ fn visible(snapshot: &AppSnapshot, kind: WindowKind) -> bool {
 }
 
 fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions {
-    let (width, height, title) = match kind {
-        WindowKind::Floating => (760., 280., "myStocks · 实时行情"),
-        WindowKind::Market => (1240., 820., "myStocks · 市场全景"),
-        WindowKind::Settings => (1080., 780., "myStocks · 设置"),
-        WindowKind::Chart => (1060., 720., "myStocks · 行情详情"),
-        WindowKind::HoverChart => (620., 400., "myStocks · 预览"),
-        WindowKind::Constituents => (920., 680., "myStocks · 板块成分"),
-        WindowKind::Update => (620., 520., "myStocks · 软件更新"),
+    let starting = matches!(
+        snapshot.startup,
+        StartupState::Preparing | StartupState::Connecting { .. } | StartupState::Failed { .. }
+    );
+    let (width, height) = match kind {
+        WindowKind::Floating if starting => (420., 210.),
+        WindowKind::Floating => (760., 280.),
+        WindowKind::Market => (1240., 820.),
+        WindowKind::Settings => (1080., 780.),
+        WindowKind::Chart => (1060., 720.),
+        WindowKind::HoverChart => (620., 400.),
+        WindowKind::Constituents => (920., 680.),
+        WindowKind::Update => (620., 520.),
     };
     let saved = match kind {
+        // The startup splash is intentionally compact; the floating window
+        // resizes to its saved/content bounds once startup finishes.
+        WindowKind::Floating if starting => None,
         WindowKind::Floating => snapshot.floating_rect,
         WindowKind::Market => snapshot.market_rect,
         _ => None,
     };
-    let mut bounds = saved
-        .filter(|r| {
-            r.width.is_finite()
-                && r.height.is_finite()
-                && r.x.is_finite()
-                && r.y.is_finite()
-                && r.width > 100.
-                && r.height > 50.
-        })
-        .map(|r| Bounds::new(point(px(r.x), px(r.y)), size(px(r.width), px(r.height))))
-        .unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx));
+    let mut bounds = if kind == WindowKind::Floating && starting {
+        // Keep the user's saved origin for the compact splash so finishing
+        // startup does not overwrite the floating window position.
+        let compact = size(px(width), px(height));
+        match snapshot.floating_rect.filter(|rect| {
+            rect.x.is_finite() && rect.y.is_finite() && rect.width > 100. && rect.height > 50.
+        }) {
+            Some(rect) => Bounds::new(point(px(rect.x), px(rect.y)), compact),
+            None => Bounds::centered(None, compact, cx),
+        }
+    } else {
+        saved
+            .filter(|r| {
+                r.width.is_finite()
+                    && r.height.is_finite()
+                    && r.x.is_finite()
+                    && r.y.is_finite()
+                    && r.width > 100.
+                    && r.height > 50.
+            })
+            .map(|r| Bounds::new(point(px(r.x), px(r.y)), size(px(r.width), px(r.height))))
+            .unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx))
+    };
     if kind == WindowKind::HoverChart
         && let Some(anchor) = snapshot.floating_rect
     {
@@ -596,14 +617,9 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
     let floating = matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: if floating {
-            None
-        } else {
-            Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            })
-        },
+        // Every myStocks window draws its own header and close button. A
+        // native titlebar would duplicate those controls on macOS/Windows.
+        titlebar: None,
         window_background: if floating {
             WindowBackgroundAppearance::Transparent
         } else {
@@ -616,7 +632,7 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
             gpui_kit::WindowKind::Normal
         },
         show: true,
-        app_owns_titlebar_drag: floating,
+        app_owns_titlebar_drag: true,
         is_resizable: !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
         ..Default::default()
     }
@@ -667,5 +683,28 @@ fn apply_native(
     }
     if let Err(error) = native_window.apply(&options) {
         tracing::warn!(%error, ?kind, "native window settings failed");
+    }
+    if !matches!(kind, WindowKind::Floating | WindowKind::HoverChart)
+        && let Err(error) = native_window.set_resizable(true)
+    {
+        tracing::warn!(%error, ?kind, "native window resize support failed");
+    }
+}
+
+/// A newly created window has to be ordered front explicitly. `orderFront`
+/// alone can leave an accessory app's startup window behind the active app.
+fn show_native(window: &mut Window, kind: WindowKind, thread: Option<&MainThread>) {
+    let Some(thread) = thread else {
+        return;
+    };
+    let Ok(raw) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let Ok(native_window) = NativeWindow::from_handle(raw, thread) else {
+        return;
+    };
+    let activate = !matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
+    if let Err(error) = native_window.show(activate) {
+        tracing::warn!(%error, ?kind, "native window show failed");
     }
 }
