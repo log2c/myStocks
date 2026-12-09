@@ -21,7 +21,10 @@ Local patches (kept intentionally small so upstream sync stays mechanical):
 6. Workspace dependency: `gotdx-client` is built without its default
    `futures-calendar` feature; myStocks owns the SQLite calendar and does not
    need a second bundled rusqlite copy.
+7. `gotdx-client`: TCP keepalive retries are applied only on non-Windows
+   targets; `socket2::TcpKeepalive::with_retries` is not exposed by socket2 on
+   Windows.
 
 Update procedure: replace this directory with the upstream `rust/` tree, then
-re-apply the six patches listed above and run `cargo test --manifest-path
+re-apply the seven patches listed above and run `cargo test --manifest-path
 vendor/gotdx-rs/Cargo.toml --workspace`.

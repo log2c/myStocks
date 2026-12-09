@@ -143,8 +143,10 @@ fn enable_keepalive(stream: &TcpStream) {
     let sock = socket2::SockRef::from(stream);
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(Duration::from_secs(15))
-        .with_interval(Duration::from_secs(5))
-        .with_retries(3);
+        .with_interval(Duration::from_secs(5));
+    // `with_retries` is only exposed by socket2 on Unix targets.
+    #[cfg(not(target_os = "windows"))]
+    let keepalive = keepalive.with_retries(3);
     let _ = sock.set_keepalive(true);
     let _ = sock.set_tcp_keepalive(&keepalive);
 }
