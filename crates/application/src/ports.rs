@@ -112,6 +112,10 @@ pub trait AppServices: Send + Sync + 'static {
         progress: mpsc::Sender<DownloadProgress>,
         cancel: CancellationToken,
     ) -> ServiceResult<PathBuf>;
+    /// 导出本地诊断信息，返回已完成导出的文件夹；默认实现不支持此功能。
+    async fn export_diagnostics(&self) -> ServiceResult<PathBuf> {
+        Err(ServiceError::new("诊断导出不受支持 (unsupported)"))
+    }
     async fn open_path(&self, path: &str) -> ServiceResult<()>;
     async fn open_directory(&self, name: &str) -> ServiceResult<()>;
     async fn shutdown(&self);

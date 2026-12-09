@@ -501,6 +501,7 @@ pub enum UiCommand {
         value: Value,
     },
     SaveSettings,
+    ExportDiagnostics,
     CloseSettings,
     CancelSettings,
     ProbeServers {

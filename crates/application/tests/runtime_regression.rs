@@ -28,6 +28,8 @@ struct MockState {
     probes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<Vec<RankedRow>>>>>,
     markets: Mutex<VecDeque<oneshot::Receiver<ServiceResult<MarketView>>>>,
     remotes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<RemoteData>>>>,
+    diagnostic_exports: Mutex<VecDeque<oneshot::Receiver<ServiceResult<PathBuf>>>>,
+    path_opens: Mutex<VecDeque<oneshot::Receiver<ServiceResult<()>>>>,
     remote: Mutex<RemoteData>,
     remote_watch: Mutex<Option<Watchlist>>,
     modified: Mutex<u64>,
@@ -47,6 +49,8 @@ enum Call {
     RemoteUpload(String),
     RemoteApply,
     CheckUpdate,
+    ExportDiagnostics,
+    OpenPath(String),
 }
 impl Mock {
     fn new() -> Self {
@@ -78,6 +82,8 @@ impl Mock {
             probes: Mutex::new(VecDeque::new()),
             markets: Mutex::new(VecDeque::new()),
             remotes: Mutex::new(VecDeque::new()),
+            diagnostic_exports: Mutex::new(VecDeque::new()),
+            path_opens: Mutex::new(VecDeque::new()),
             remote: Mutex::new(RemoteData {
                 content: "remote".into(),
                 updated_at: "remote-v2".into(),
@@ -133,6 +139,16 @@ impl Mock {
     fn hold_remote(&self) -> Reply<RemoteData> {
         let (tx, rx) = oneshot::channel();
         self.0.remotes.lock().unwrap().push_back(rx);
+        tx
+    }
+    fn hold_diagnostics_export(&self) -> Reply<PathBuf> {
+        let (tx, rx) = oneshot::channel();
+        self.0.diagnostic_exports.lock().unwrap().push_back(rx);
+        tx
+    }
+    fn hold_open_path(&self) -> Reply<()> {
+        let (tx, rx) = oneshot::channel();
+        self.0.path_opens.lock().unwrap().push_back(rx);
         tx
     }
 }
@@ -307,8 +323,19 @@ impl AppServices for Mock {
     ) -> ServiceResult<PathBuf> {
         Ok(PathBuf::from("/tmp/mock-update"))
     }
-    async fn open_path(&self, _path: &str) -> ServiceResult<()> {
-        Ok(())
+    async fn export_diagnostics(&self) -> ServiceResult<PathBuf> {
+        self.0.calls.lock().unwrap().push(Call::ExportDiagnostics);
+        gated(&self.0.diagnostic_exports)
+            .await
+            .unwrap_or_else(|| Err(ServiceError::new("unexpected diagnostic export")))
+    }
+    async fn open_path(&self, path: &str) -> ServiceResult<()> {
+        self.0
+            .calls
+            .lock()
+            .unwrap()
+            .push(Call::OpenPath(path.into()));
+        gated(&self.0.path_opens).await.unwrap_or(Ok(()))
     }
     async fn open_directory(&self, _name: &str) -> ServiceResult<()> {
         Ok(())
@@ -403,6 +430,199 @@ fn members(snapshot: &AppSnapshot, name: &str) -> Vec<String> {
         .find(|group| group.name == name)
         .map(|group| group.codes.clone())
         .unwrap_or_default()
+}
+
+fn assert_export_preserves_state(
+    mock: &Mock,
+    original: &LoadedState,
+    before: &AppSnapshot,
+    after: &AppSnapshot,
+) {
+    let disk = mock.0.disk.lock().unwrap();
+    assert_eq!(disk.config, original.config);
+    assert_eq!(disk.watchlist, original.watchlist);
+    assert_eq!(disk.indexes, original.indexes);
+    drop(disk);
+    assert_eq!(saves(mock), 0);
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+    assert_eq!(
+        serde_json::to_value(&after.committed_settings).unwrap(),
+        serde_json::to_value(&before.committed_settings).unwrap(),
+    );
+    let mut expected_settings = before.settings.clone();
+    expected_settings.status = after.settings.status.clone();
+    expected_settings.notice = after.settings.notice.clone();
+    assert_eq!(
+        serde_json::to_value(&after.settings).unwrap(),
+        serde_json::to_value(expected_settings).unwrap(),
+        "export must preserve all settings and watchlist drafts",
+    );
+    assert!(after.visibility.settings);
+}
+
+#[tokio::test]
+async fn diagnostics_export_success_and_failure_preserve_drafts_and_advance_notice_sequence() {
+    for succeeds in [true, false] {
+        let mock = Mock::new();
+        let original = mock.0.disk.lock().unwrap().clone();
+        let (bridge, task) = ready(&mock, true).await;
+        mutate(
+            &bridge,
+            WatchMutation::Replace(vec![entry("600519"), entry("300750")]),
+        )
+        .await;
+        // An invalid ordinary draft has no scheduled autosave; export must not save or reset it.
+        set(&bridge, "network.proxy_port", json!("")).await;
+        let before = wait_for(&bridge, |snapshot| {
+            snapshot.settings.watchlist.len() == 2
+                && setting(snapshot, "network.proxy_port") == json!("")
+                && snapshot.settings.notice.is_some()
+        })
+        .await;
+        let baseline_sequence = before.settings.notice.as_ref().unwrap().sequence;
+        let path = PathBuf::from("C:/diagnostics/本地 导出");
+        let mut previous_message = None;
+        for attempt in 1..=2 {
+            let export = mock.hold_diagnostics_export();
+            bridge
+                .send_async(UiCommand::ExportDiagnostics)
+                .await
+                .unwrap();
+            wait_for(&bridge, |_| {
+                mock.count(|call| matches!(call, Call::ExportDiagnostics)) == attempt
+            })
+            .await;
+            if attempt == 1 {
+                bridge
+                    .send_async(UiCommand::ExportDiagnostics)
+                    .await
+                    .unwrap();
+                bridge
+                    .send_async(UiCommand::SetWindowVisible {
+                        window: WindowKind::Floating,
+                        visible: false,
+                    })
+                    .await
+                    .unwrap();
+                wait_for(&bridge, |snapshot| !snapshot.visibility.floating).await;
+                assert_eq!(
+                    mock.count(|call| matches!(call, Call::ExportDiagnostics)),
+                    1
+                );
+                assert_eq!(notice_sequence(&bridge), baseline_sequence);
+            }
+            export
+                .send(if succeeds {
+                    Ok(path.clone())
+                } else {
+                    Err(ServiceError::retryable("diagnostic disk denied"))
+                })
+                .unwrap();
+            let snapshot = wait_for(&bridge, |snapshot| {
+                snapshot.settings.notice.as_ref().is_some_and(|notice| {
+                    notice.sequence == baseline_sequence + attempt as u64
+                        && notice.is_error != succeeds
+                }) && (!succeeds || mock.count(|call| matches!(call, Call::OpenPath(_))) == attempt)
+            })
+            .await;
+            let notice = snapshot.settings.notice.as_ref().unwrap();
+            if let Some(message) = &previous_message {
+                assert_eq!(&notice.message, message);
+            }
+            previous_message = Some(notice.message.clone());
+            if succeeds {
+                assert!(notice.message.contains(path.to_string_lossy().as_ref()));
+                assert!(
+                    mock.calls()
+                        .iter()
+                        .filter_map(|call| match call {
+                            Call::OpenPath(path) => Some(path),
+                            _ => None,
+                        })
+                        .all(|opened| opened == path.to_string_lossy().as_ref())
+                );
+            } else {
+                assert!(notice.message.contains("diagnostic disk denied"));
+                assert_eq!(mock.count(|call| matches!(call, Call::OpenPath(_))), 0);
+            }
+            assert!(
+                snapshot.error.is_none(),
+                "export failures use settings notices"
+            );
+            assert_export_preserves_state(&mock, &original, &before, &snapshot);
+        }
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_folder_open_failure_keeps_exported_path_and_allows_later_export() {
+    let mock = Mock::new();
+    let original = mock.0.disk.lock().unwrap().clone();
+    let (bridge, task) = ready(&mock, true).await;
+    let before = bridge.snapshot();
+    let export = mock.hold_diagnostics_export();
+    let open = mock.hold_open_path();
+    let path = PathBuf::from("C:/diagnostics/exported folder");
+    bridge
+        .send_async(UiCommand::ExportDiagnostics)
+        .await
+        .unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::ExportDiagnostics)) == 1
+    })
+    .await;
+    export.send(Ok(path.clone())).unwrap();
+    let exported = wait_for(&bridge, |snapshot| {
+        snapshot.settings.notice.as_ref().is_some_and(|notice| {
+            !notice.is_error && notice.message.contains(path.to_string_lossy().as_ref())
+        }) && mock.count(|call| matches!(call, Call::OpenPath(_))) == 1
+    })
+    .await;
+    let notice = exported.settings.notice.as_ref().unwrap().clone();
+    // Opening the folder also runs outside the command loop.
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Floating,
+            visible: false,
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| !snapshot.visibility.floating).await;
+    open.send(Err(ServiceError::new("folder open denied")))
+        .unwrap();
+    let failed_open = wait_for(&bridge, |snapshot| {
+        snapshot.error.as_deref() == Some("folder open denied")
+    })
+    .await;
+    let retained = failed_open.settings.notice.as_ref().unwrap();
+    assert_eq!(retained.sequence, notice.sequence);
+    assert_eq!(retained.message, notice.message);
+    assert!(!retained.is_error);
+    assert_export_preserves_state(&mock, &original, &before, &failed_open);
+    bridge.send_async(UiCommand::DismissError).await.unwrap();
+    let retry = mock.hold_diagnostics_export();
+    bridge
+        .send_async(UiCommand::ExportDiagnostics)
+        .await
+        .unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::ExportDiagnostics)) == 2
+    })
+    .await;
+    retry.send(Ok(path)).unwrap();
+    let repeated = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|next| next.sequence == notice.sequence + 1 && !next.is_error)
+            && mock.count(|call| matches!(call, Call::OpenPath(_))) == 2
+    })
+    .await;
+    assert!(repeated.error.is_none());
+    assert_export_preserves_state(&mock, &original, &before, &repeated);
+    stop(bridge, task).await;
 }
 
 #[tokio::test]

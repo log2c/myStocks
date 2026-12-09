@@ -190,7 +190,71 @@ enum Event {
     Update(u64, ServiceResult<Option<UpdateRelease>>),
     DownloadProgress(u64, DownloadProgress),
     Downloaded(u64, ServiceResult<PathBuf>),
-    Operation(ServiceResult<()>),
+    ExportedDiagnostics(ServiceResult<PathBuf>),
+    Operation(&'static str, ServiceResult<()>),
+}
+
+impl Event {
+    /// 在消费结果或丢弃过期事件前记录失败；不附带请求参数或结果内容。
+    fn log_failures(&self) {
+        match self {
+            Self::Loaded {
+                result, modified, ..
+            } => {
+                log_service_failure("load", result);
+                log_service_failure("load_watchlist_modified", modified);
+            }
+            Self::Prepared(_, result) => log_service_failure("prepare", result),
+            Self::Configured(_, result) => log_service_failure("configure", result),
+            Self::Quotes(_, result) => log_service_failure("quotes", result),
+            Self::Chart { hover, result, .. } => {
+                log_service_failure(if *hover { "hover_chart" } else { "chart" }, result);
+            }
+            Self::Market(_, result) => log_service_failure("market", result),
+            Self::Constituents(_, result) => log_service_failure("constituents", result),
+            Self::Search(_, result) => log_service_failure("search", result),
+            Self::Probe(_, result, restore) => {
+                log_service_failure("probe_servers", result);
+                log_service_failure("probe_restore_config", restore);
+            }
+            Self::TradingDay { result, .. } => log_service_failure("trading_day", result),
+            Self::SavedConfig(_, result) => log_service_failure("save_config", result),
+            Self::SavedWatch(_, result) => log_service_failure("save_watchlist", result),
+            Self::Remote {
+                action,
+                result,
+                restore,
+                ..
+            } => {
+                let operation = match action {
+                    RemoteAction::Inspect { .. } => "remote_inspect",
+                    RemoteAction::Upload => "remote_upload",
+                    RemoteAction::Download(_) => "remote_download",
+                };
+                log_service_failure(operation, result);
+                log_service_failure("remote_restore_config", restore);
+            }
+            Self::WatchModified { result, .. } => {
+                log_service_failure("watchlist_modified", result);
+            }
+            Self::Update(_, result) => log_service_failure("check_update", result),
+            Self::Downloaded(_, result) => log_service_failure("download_update", result),
+            Self::ExportedDiagnostics(result) => log_service_failure("export_diagnostics", result),
+            Self::Operation(operation, result) => log_service_failure(operation, result),
+            Self::DownloadProgress(..) => {}
+        }
+    }
+}
+
+fn log_service_failure<T>(operation: &'static str, result: &ServiceResult<T>) {
+    if let Err(error) = result {
+        tracing::warn!(
+            operation,
+            error = %error,
+            retryable = error.retryable,
+            "application operation failed",
+        );
+    }
 }
 
 struct Runtime {
@@ -268,6 +332,7 @@ struct Runtime {
     closing_settings: bool,
     invalid_settings: BTreeMap<String, (serde_json::Value, String)>,
     notice_sequence: u64,
+    diagnostics_export_pending: bool,
     geometry_revision: u64,
     update_release: Option<UpdateRelease>,
     dirty: bool,
@@ -359,6 +424,7 @@ impl Runtime {
             closing_settings: false,
             invalid_settings: BTreeMap::new(),
             notice_sequence: 0,
+            diagnostics_export_pending: false,
             geometry_revision: 0,
             update_release: None,
             dirty: true,
@@ -390,6 +456,7 @@ impl Runtime {
         self.hover_cancel.cancel();
         self.download_cancel.cancel();
         self.services.shutdown().await;
+        tracing::info!("application stopped");
     }
 
     fn publish(&mut self) {
@@ -739,6 +806,7 @@ impl Runtime {
                 }
             }
             UiCommand::SaveSettings => self.save_settings(),
+            UiCommand::ExportDiagnostics => self.export_diagnostics(),
             UiCommand::CloseSettings => {
                 self.closing_settings = true;
                 self.save_settings();
@@ -765,7 +833,10 @@ impl Runtime {
                     let events = self.events.clone();
                     tokio::spawn(async move {
                         let _ = events
-                            .send(Event::Operation(services.open_path(&path).await))
+                            .send(Event::Operation(
+                                "open_path",
+                                services.open_path(&path).await,
+                            ))
                             .await;
                     });
                 }
@@ -775,7 +846,10 @@ impl Runtime {
                 let events = self.events.clone();
                 tokio::spawn(async move {
                     let _ = events
-                        .send(Event::Operation(services.open_directory(&name).await))
+                        .send(Event::Operation(
+                            "open_directory",
+                            services.open_directory(&name).await,
+                        ))
                         .await;
                 });
             }
@@ -783,6 +857,18 @@ impl Runtime {
             UiCommand::Quit => self.state.quit = true,
         }
         self.dirty = true;
+    }
+    fn export_diagnostics(&mut self) {
+        if self.diagnostics_export_pending {
+            return;
+        }
+        self.diagnostics_export_pending = true;
+        let services = self.services.clone();
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let result = services.export_diagnostics().await;
+            let _ = events.send(Event::ExportedDiagnostics(result)).await;
+        });
     }
     fn settings_notice(&mut self, message: String, is_error: bool) {
         self.notice_sequence += 1;
@@ -1479,12 +1565,12 @@ impl Runtime {
             }
         }
         config.normalize();
-        if matches!(intent, ConfigIntent::Settings { .. }) {
-            if let Err(error) = config.network.validate() {
-                self.settings_failure(error.to_string());
-                self.start_config_save();
-                return;
-            }
+        if matches!(intent, ConfigIntent::Settings { .. })
+            && let Err(error) = config.network.validate()
+        {
+            self.settings_failure(error.to_string());
+            self.start_config_save();
+            return;
         }
         // Geometry 和同步基线会先更新内存；它们仍必须执行落盘。
         if matches!(
@@ -2034,6 +2120,7 @@ impl Runtime {
     }
 
     async fn event(&mut self, event: Event) {
+        event.log_failures();
         match event {
             Event::Loaded {
                 generation,
@@ -2249,7 +2336,10 @@ impl Runtime {
             {
                 let pending = self.config_save.take().expect("已匹配配置保存请求");
                 match result {
-                    Ok(()) => self.commit_config(pending),
+                    Ok(()) => {
+                        tracing::info!(operation = "save_config", "application save completed");
+                        self.commit_config(pending);
+                    }
                     Err(error) => {
                         // 后继可能以在途候选为基线；失败后该候选从未成为已存配置。
                         // 只修复已有后继，不因失败凭空增加重试。
@@ -2282,6 +2372,7 @@ impl Runtime {
                 let pending = self.watch_save.take().expect("已匹配自选保存请求");
                 match result {
                     Ok(modified) => {
+                        tracing::info!(operation = "save_watchlist", "application save completed");
                         let old = self.watchlist.clone();
                         let previous_draft = self.draft_watchlist.clone();
                         self.watchlist = pending.watchlist;
@@ -2487,7 +2578,47 @@ impl Runtime {
                     Err(error) => self.state.update.error = Some(error.message),
                 }
             }
-            Event::Operation(Err(error)) => self.state.error = Some(error.message),
+            Event::ExportedDiagnostics(result) => {
+                self.diagnostics_export_pending = false;
+                match result {
+                    Ok(path) => {
+                        self.settings_notice(
+                            format!(
+                                "{}：{}",
+                                presentation::message(
+                                    &self.config.appearance.language,
+                                    "诊断信息已导出",
+                                    "Diagnostics exported",
+                                ),
+                                path.display(),
+                            ),
+                            false,
+                        );
+                        let services = self.services.clone();
+                        let events = self.events.clone();
+                        tokio::spawn(async move {
+                            let result = services.open_path(&path.to_string_lossy()).await;
+                            let _ = events
+                                .send(Event::Operation("open_diagnostics_directory", result))
+                                .await;
+                        });
+                    }
+                    Err(error) => self.settings_notice(
+                        format!(
+                            "{}：{}",
+                            presentation::message(
+                                &self.config.appearance.language,
+                                "诊断信息导出失败",
+                                "Diagnostics export failed",
+                            ),
+                            error.message,
+                        ),
+                        true,
+                    ),
+                }
+            }
+            // 打开失败只进入独立错误通道，保留设置通知中的已导出路径。
+            Event::Operation(_, Err(error)) => self.state.error = Some(error.message),
             _ => {}
         }
         self.start_queued_work();

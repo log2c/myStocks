@@ -4643,6 +4643,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -4664,6 +4665,7 @@ dependencies = [
  "mystocks-domain",
  "mystocks-platform",
  "notify 8.2.2",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

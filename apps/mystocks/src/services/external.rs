@@ -1,5 +1,6 @@
 use super::*;
 use mystocks_infrastructure::{
+    diagnostics::{self, LogHealth},
     gist::GistCredentials,
     updater::{self, ReleaseAsset, UpdateChannel},
 };
@@ -183,6 +184,37 @@ impl Services {
             total: update.bytes_total.or(Some(result.bytes_received)),
         });
         Ok(result.path)
+    }
+
+    pub(super) async fn export_local_diagnostics(&self) -> ServiceResult<PathBuf> {
+        self.ensure_running()?;
+        let logger = lock(&self.inner.logger)
+            .clone()
+            .ok_or_else(|| ServiceError::new("启动日志尚未初始化"))?;
+        // A failed flush is itself useful diagnostic health; still export the
+        // emergency records and manifest instead of withholding the bundle.
+        let flush_failed = match logger.flush_async().await {
+            Ok(()) => false,
+            Err(error) => {
+                self.log_error("diagnostics_flush_failed", &error.to_string());
+                true
+            }
+        };
+        self.ensure_running()?;
+        let health = LogHealth {
+            logs_dropped: logger.dropped_records(),
+            write_error: flush_failed || logger.write_failed(),
+        };
+        let directory = self.inner.paths.log_dir.clone();
+        let session = self.inner.session.clone();
+        Self::blocking(move || {
+            let destination = directory.join("diagnostics");
+            std::fs::create_dir_all(&destination)
+                .map_err(|error| ServiceError::new(format!("无法创建设备诊断导出目录：{error}")))?;
+            diagnostics::export_diagnostics(&directory, &destination, &session, health)
+                .map_err(mapping::infrastructure_error)
+        })
+        .await
     }
 
     pub(super) async fn open_system_path(&self, value: &str) -> ServiceResult<()> {

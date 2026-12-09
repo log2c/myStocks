@@ -4,12 +4,15 @@
 
 pub mod atomic_file;
 pub mod config;
+pub mod diagnostics;
 pub mod error;
 pub mod gist;
 pub mod http;
+mod log_files;
 pub mod logging;
 pub mod paths;
 pub mod qt_ini;
+mod redaction;
 pub mod storage;
 pub mod ths;
 pub mod updater;

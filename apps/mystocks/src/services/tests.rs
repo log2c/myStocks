@@ -30,6 +30,21 @@ impl Drop for IsolatedDirectory {
     }
 }
 
+fn local_logs(services: &Services) -> String {
+    lock(&services.inner.logger)
+        .clone()
+        .unwrap()
+        .flush()
+        .unwrap();
+    fs::read_dir(&services.inner.paths.log_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "log"))
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn composition_is_send_sync_and_constructs_before_tokio_runtime() {
     fn require_send_sync<T: Send + Sync>() {}
@@ -46,6 +61,67 @@ fn composition_is_send_sync_and_constructs_before_tokio_runtime() {
     assert!(!services.inner.paths.data_file.exists());
     let cloned = services.clone();
     assert_eq!(cloned.instance_path().as_os_str(), address);
+    // Ordinary local logging works before configuration loading or Tokio startup.
+    assert!(local_logs(&services).contains("services_initialized"));
+    lock(&services.inner.logger)
+        .clone()
+        .unwrap()
+        .shutdown()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn supplied_logger_and_session_survive_service_shutdown() {
+    let directory = IsolatedDirectory::new();
+    let paths = Services::resolve_paths(Some(directory.0.clone())).unwrap();
+    assert!(!paths.log_dir.exists());
+    let logger = FileLogger::new(&paths.log_dir, &Config::default().log).unwrap();
+    let session = DiagnosticSession::new(env!("CARGO_PKG_VERSION")).unwrap();
+    let services = Services::with_resources(paths, logger.clone(), session.clone()).unwrap();
+    assert_eq!(services.inner.session.id(), session.id());
+    services.load().await.unwrap();
+    services.shutdown().await;
+    logger
+        .log(LogLevel::Info, "main records final exit")
+        .unwrap();
+    assert!(local_logs(&services).contains("main records final exit"));
+    logger.shutdown_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn loading_configuration_reconfigures_the_existing_logger() {
+    let directory = IsolatedDirectory::new();
+    let services = directory.services();
+    let mut loaded = services.load().await.unwrap();
+    let logger = lock(&services.inner.logger).clone().unwrap();
+    loaded.config.log.enabled = false;
+    services
+        .save_config(&loaded.config, &loaded.indexes)
+        .await
+        .unwrap();
+    services.load().await.unwrap();
+    logger.log(LogLevel::Info, "disabled after reload").unwrap();
+    let text = local_logs(&services);
+    assert!(text.contains("services_initialized"));
+    assert!(!text.contains("disabled after reload"));
+    services.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_ini_and_failed_cli_check_have_local_error_logs() {
+    let directory = IsolatedDirectory::new();
+    let services = directory.services();
+    let path = services.inner.paths.settings_file.clone();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let malformed = b"[ui\nx=1\n";
+    fs::write(&path, malformed).unwrap();
+    assert!(services.load().await.is_err());
+    assert!(local_logs(&services).contains("load_state_failed"));
+    assert!(services.check(true).await.is_err());
+    let text = local_logs(&services);
+    assert!(text.contains("cli_check_failed"));
+    assert!(text.contains("myStocks shutdown"));
+    assert_eq!(fs::read(path).unwrap(), malformed);
 }
 
 #[tokio::test]
@@ -112,6 +188,10 @@ async fn malformed_local_documents_are_retained_byte_for_byte() {
     let malformed = b"stocks: [unterminated";
     fs::write(&path, malformed).unwrap();
     assert!(services.load().await.is_err());
+    let text = local_logs(&services);
+    assert!(text.contains("services_initialized"));
+    assert!(text.contains("[ERROR]"));
+    assert!(text.contains("load_state_failed"));
     assert!(
         services
             .save_watchlist(&Watchlist::default())
@@ -126,6 +206,87 @@ async fn malformed_local_documents_are_retained_byte_for_byte() {
     );
     assert_eq!(fs::read(&path).unwrap(), malformed);
     services.shutdown().await;
+}
+
+#[tokio::test]
+async fn diagnostics_export_contains_manifest_and_latest_logs_without_private_documents() {
+    let directory = IsolatedDirectory::new();
+    let services = directory.services();
+    let mut loaded = services.load().await.unwrap();
+    loaded.config.sync.gist_token = "settings-private-token".into();
+    loaded.config.network.proxy_password = "settings-private-password".into();
+    services
+        .save_config(&loaded.config, &loaded.indexes)
+        .await
+        .unwrap();
+    services
+        .replace_watchlist_text(
+            "ver: 1\nstocks:\n  - {code: sh600519, name: private-watchlist-name}\n",
+        )
+        .await
+        .unwrap();
+    let log_dir = &services.inner.paths.log_dir;
+    for name in ["settings.ini", "data.yaml", "credentials.log"] {
+        fs::write(log_dir.join(name), "private-document-content").unwrap();
+    }
+    // Nested directories, including earlier exports, must never be traversed.
+    fs::create_dir_all(log_dir.join("nested")).unwrap();
+    fs::write(
+        log_dir.join("nested/myStocks_panic_fixture.log"),
+        "nested-private-content\n",
+    )
+    .unwrap();
+    let logger = lock(&services.inner.logger).clone().unwrap();
+    logger
+        .log(
+            LogLevel::Info,
+            "token=export-private-token password=export-private-password",
+        )
+        .unwrap();
+    logger
+        .log(LogLevel::Info, "latest diagnostic marker")
+        .unwrap();
+    // No manual flush: the service port must include the queued latest record.
+    let exported = services.export_diagnostics().await.unwrap();
+    assert_eq!(
+        exported.parent(),
+        Some(log_dir.join("diagnostics").as_path())
+    );
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(exported.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["application_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(manifest["session"], services.inner.session.id());
+    assert_eq!(manifest["logs_dropped"], logger.dropped_records());
+    assert_eq!(manifest["write_error"], false);
+    assert!(!manifest["files"].as_array().unwrap().is_empty());
+    let mut contents = String::new();
+    for entry in fs::read_dir(&exported).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.is_file());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name == "manifest.json" || (name.starts_with("entry_") && name.ends_with(".log")));
+        contents.push_str(&fs::read_to_string(path).unwrap());
+    }
+    assert!(contents.contains("latest diagnostic marker"));
+    assert!(contents.contains("services_initialized"));
+    for private in [
+        "settings.ini",
+        "data.yaml",
+        "credentials.log",
+        "settings-private-token",
+        "settings-private-password",
+        "private-watchlist-name",
+        "private-document-content",
+        "nested-private-content",
+        "export-private-token",
+        "export-private-password",
+    ] {
+        assert!(!contents.contains(private), "export leaked {private}");
+    }
+    let again = services.export_diagnostics().await.unwrap();
+    assert_ne!(exported, again);
+    services.shutdown().await;
+    assert!(exported.join("manifest.json").is_file());
 }
 
 #[tokio::test]

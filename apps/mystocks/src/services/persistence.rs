@@ -7,9 +7,10 @@ impl Services {
         let _gate = self.inner.files_gate.lock().await;
         let config_store = self.inner.config_store.clone();
         let data_store = self.inner.data_store.clone();
-        let logs = self.inner.paths.log_dir.clone();
-        let previous_logger = lock(&self.inner.logger).clone();
-        let (loaded, logger) = Self::blocking(move || {
+        let logger = lock(&self.inner.logger)
+            .clone()
+            .ok_or_else(|| ServiceError::new("启动日志尚未初始化"))?;
+        let loaded = Self::blocking(move || {
             let configuration = config_store.load().map_err(mapping::infrastructure_error)?;
             let indexes = config_store
                 .load_watch_indexes()
@@ -69,47 +70,29 @@ impl Services {
                     "保留 {unsupported} 项旧来源证券；需要有效映射后才能查询"
                 ));
             }
-            let logger = match previous_logger {
-                Some(logger) => {
-                    logger.set_config(&config.log);
-                    logger
-                }
-                None => {
-                    let logger = FileLogger::new(logs, &config.log)
-                        .map_err(mapping::infrastructure_error)?;
-                    #[cfg(not(test))]
-                    if let Err(error) = logger.install_global() {
-                        logger
-                            .log(LogLevel::Warn, &error.to_string())
-                            .map_err(mapping::infrastructure_error)?;
-                    }
-                    logger
-                }
-            };
-            logger
-                .log(
-                    LogLevel::Info,
-                    &format!(
-                        "myStocks {} load: {} stocks, {} groups, {} indexes",
-                        env!("CARGO_PKG_VERSION"),
-                        watchlist.stocks.len(),
-                        watchlist.groups.len(),
-                        indexes.items.len()
-                    ),
-                )
-                .map_err(mapping::infrastructure_error)?;
-            Ok((
-                LoadedState {
-                    config,
-                    watchlist,
-                    indexes: indexes.items,
-                    notices,
-                },
-                logger,
-            ))
+            logger.set_config(&config.log);
+            let _ = logger.log(
+                LogLevel::Info,
+                &format!(
+                    "myStocks {} load: {} stocks, {} groups, {} indexes",
+                    env!("CARGO_PKG_VERSION"),
+                    watchlist.stocks.len(),
+                    watchlist.groups.len(),
+                    indexes.items.len()
+                ),
+            );
+            Ok(LoadedState {
+                config,
+                watchlist,
+                indexes: indexes.items,
+                notices,
+            })
         })
-        .await?;
-        *lock(&self.inner.logger) = Some(logger);
+        .await;
+        if let Err(error) = &loaded {
+            self.log_error("load_state_failed", &error.to_string());
+        }
+        let loaded = loaded?;
         self.ensure_running()?;
         Ok(loaded)
     }

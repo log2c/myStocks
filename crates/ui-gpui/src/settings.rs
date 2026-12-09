@@ -242,6 +242,15 @@ impl AppView {
                         &self.bridge,
                         UiCommand::OpenDirectory("log".into()),
                     ))
+                    .child(action_button(
+                        "about-diagnostics",
+                        "导出诊断资料",
+                        &self.bridge,
+                        UiCommand::ExportDiagnostics,
+                    ))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(
+                        "在本机收集近期日志和崩溃记录，不包含原始配置、自选文件或内存转储。",
+                    ))
             }
             _ => {
                 let section_view = view

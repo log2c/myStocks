@@ -1,11 +1,13 @@
 //! 有界后台文件日志及 tracing 适配。GUI 线程只做脱敏和非阻塞入队，不写盘。
 
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    log_files::{LogPolicy, RollingLog},
+};
 use chrono::Local;
 use mystocks_domain::LogConfig;
 use std::{
-    fs::{File, OpenOptions},
-    io::{BufWriter, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -93,6 +95,7 @@ impl FileLogger {
         config: &LogConfig,
         mirror_stderr: bool,
     ) -> Result<Self> {
+        crate::redaction::initialize();
         let directory = directory.into();
         if directory.as_os_str().is_empty() {
             return Err(Error::MissingPath("日志目录"));
@@ -133,6 +136,12 @@ impl FileLogger {
     }
     pub fn dropped_records(&self) -> u64 {
         self.inner.dropped.load(Ordering::Relaxed)
+    }
+    pub fn write_failed(&self) -> bool {
+        self.inner
+            .worker_error
+            .lock()
+            .map_or(true, |error| error.is_some())
     }
     pub fn log(&self, level: LogLevel, message: &str) -> Result<()> {
         if level != LogLevel::Fatal
@@ -250,72 +259,44 @@ impl FileLogger {
     }
 }
 
-struct Output {
-    date: String,
-    file: BufWriter<File>,
-}
 fn write_worker(
     receiver: Receiver<Command>,
     directory: &Path,
     mirror_stderr: bool,
     error: Arc<Mutex<Option<String>>>,
 ) {
-    let mut output: Option<Output> = None;
+    let mut output = match RollingLog::new(directory, LogPolicy::default()) {
+        Ok(output) => output,
+        Err(source) => {
+            remember_error(Err(source), &error);
+            return;
+        }
+    };
     loop {
         match receiver.recv_timeout(FLUSH_INTERVAL) {
             Ok(Command::Record(record)) => {
-                if output.as_ref().is_none_or(|out| out.date != record.date) {
-                    if let Some(out) = output.as_mut() {
-                        remember_error(out.file.flush(), &error);
-                    }
-                    let path = directory.join(format!("myStocks_{}.log", record.date));
-                    match OpenOptions::new().append(true).create(true).open(path) {
-                        Ok(file) => {
-                            output = Some(Output {
-                                date: record.date,
-                                file: BufWriter::with_capacity(64 * 1024, file),
-                            })
-                        }
-                        Err(err) => {
-                            remember_error(Err(err), &error);
-                            output = None;
-                        }
-                    }
-                }
-                if let Some(out) = output.as_mut() {
-                    remember_error(out.file.write_all(record.line.as_bytes()), &error);
-                }
+                remember_error(output.write(&record.date, record.line.as_bytes()), &error);
                 if mirror_stderr {
                     let _ = std::io::stderr().write_all(record.line.as_bytes());
                 }
             }
             Ok(Command::Flush(done)) => {
-                flush_output(&mut output, &error);
+                remember_error(output.flush(true), &error);
                 let _ = done.send(());
             }
             Ok(Command::Shutdown(done)) => {
-                flush_output(&mut output, &error);
+                remember_error(output.flush(true), &error);
                 let _ = done.send(());
                 break;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(out) = output.as_mut() {
-                    remember_error(out.file.flush(), &error);
-                }
+                remember_error(output.flush(false), &error);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                flush_output(&mut output, &error);
+                remember_error(output.flush(true), &error);
                 break;
             }
         }
-    }
-}
-fn flush_output(output: &mut Option<Output>, error: &Mutex<Option<String>>) {
-    if let Some(out) = output.as_mut() {
-        remember_error(
-            out.file.flush().and_then(|_| out.file.get_ref().sync_all()),
-            error,
-        );
     }
 }
 fn remember_error(result: std::io::Result<()>, error: &Mutex<Option<String>>) {
@@ -414,40 +395,7 @@ fn secret_field(name: &str) -> bool {
     .any(|word| lower.contains(word))
 }
 pub fn redact_message(message: &str) -> String {
-    let mut output = String::with_capacity(message.len().min(MAX_LINE_BYTES));
-    let mut redact_next = false;
-    for (index, word) in message.split_whitespace().enumerate() {
-        if output.len() >= MAX_LINE_BYTES {
-            output.push_str(" …<truncated>");
-            break;
-        }
-        if index > 0 {
-            output.push(' ');
-        }
-        let lower = word.to_ascii_lowercase();
-        let token_prefix = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]
-            .iter()
-            .any(|prefix| lower.contains(prefix));
-        if redact_next || token_prefix {
-            output.push_str("<redacted>");
-            redact_next = false;
-            continue;
-        }
-        if lower == "bearer" {
-            output.push_str("Bearer");
-            redact_next = true;
-            continue;
-        }
-        if let Some((name, _)) = word.split_once('=').or_else(|| word.split_once(':'))
-            && secret_field(name.trim_matches(['"', '\'', '{', ',']))
-        {
-            output.push_str(name);
-            output.push_str("=<redacted>");
-            continue;
-        }
-        output.push_str(word);
-    }
-    bounded(output)
+    bounded(crate::redaction::redact(message))
 }
 
 #[cfg(test)]

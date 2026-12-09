@@ -14,8 +14,9 @@ use mystocks_application::{ports::*, ui::*};
 use mystocks_domain::{Config, QuoteSnapshot, SecurityId, WatchItem, Watchlist};
 use mystocks_infrastructure::{
     AppPaths, ConfigStore, DataStore, HttpClient, ThsClient, Updater,
+    diagnostics::DiagnosticSession,
     gist::{GistClient, GistSnapshot},
-    logging::FileLogger,
+    logging::{FileLogger, LogLevel},
 };
 use mystocks_tdx::{self as tdx, TdxClient};
 use std::{
@@ -49,6 +50,8 @@ struct Inner {
     tdx: TdxClient,
     network: RwLock<Option<NetworkServices>>,
     logger: Mutex<Option<FileLogger>>,
+    session: DiagnosticSession,
+    close_logger_on_shutdown: bool,
     configure_gate: AsyncMutex<()>,
     files_gate: AsyncMutex<()>,
     quote_gate: AsyncMutex<()>,
@@ -128,20 +131,49 @@ fn write<T>(value: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 }
 
 impl Services {
-    /// No Tokio runtime or network is required here. Only the instance-lock parent
-    /// is prepared before the native application and worker runtime are started.
-    pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
-        let paths = match data_dir {
+    /// Resolve the isolated profile before creating any process-wide resources.
+    pub fn resolve_paths(data_dir: Option<PathBuf>) -> Result<AppPaths> {
+        match data_dir {
             Some(directory) => {
                 let directory = if directory.is_absolute() {
                     directory
                 } else {
                     std::env::current_dir()?.join(directory)
                 };
-                AppPaths::isolated(directory)
+                Ok(AppPaths::isolated(directory))
             }
-            None => AppPaths::discover().context("无法定位 myStocks 数据目录")?,
-        };
+            None => AppPaths::discover().context("无法定位 myStocks 数据目录"),
+        }
+    }
+
+    /// Test helper: no process hook, global subscriber, runtime or network.
+    #[cfg(test)]
+    pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
+        let paths = Self::resolve_paths(data_dir)?;
+        let logger = FileLogger::new(&paths.log_dir, &Config::default().log)?;
+        let session = DiagnosticSession::new(env!("CARGO_PKG_VERSION"))?;
+        Self::from_resources(paths, logger, session, true)
+    }
+
+    /// main keeps ownership of these resources until all exit results are recorded.
+    pub fn with_resources(
+        paths: AppPaths,
+        logger: FileLogger,
+        session: DiagnosticSession,
+    ) -> Result<Self> {
+        Self::from_resources(paths, logger, session, false)
+    }
+
+    fn from_resources(
+        paths: AppPaths,
+        logger: FileLogger,
+        session: DiagnosticSession,
+        close_logger_on_shutdown: bool,
+    ) -> Result<Self> {
+        let _ = logger.log(
+            LogLevel::Info,
+            &format!("services_initialized session={}", session.id()),
+        );
         let parent = paths.data_file.parent().context("自选数据路径缺少父目录")?;
         std::fs::create_dir_all(parent)
             .with_context(|| format!("无法创建实例目录 {}", parent.display()))?;
@@ -154,7 +186,9 @@ impl Services {
             config: RwLock::new(Config::default()),
             tdx: TdxClient::new(tdx::Config::default())?,
             network: RwLock::new(None),
-            logger: Mutex::new(None),
+            logger: Mutex::new(Some(logger)),
+            session,
+            close_logger_on_shutdown,
             configure_gate: AsyncMutex::new(()),
             files_gate: AsyncMutex::new(()),
             quote_gate: AsyncMutex::new(()),
@@ -183,6 +217,9 @@ impl Services {
     /// Offline diagnostics deliberately stop after local configuration/YAML loading.
     pub async fn check(&self, offline: bool) -> Result<()> {
         let result = self.check_inner(offline).await;
+        if let Err(error) = &result {
+            self.log_error("cli_check_failed", &format!("{error:#}"));
+        }
         self.shutdown().await;
         result
     }
@@ -344,6 +381,16 @@ impl Services {
         Ok(())
     }
 
+    fn log_error(&self, operation: &str, message: &str) {
+        if let Some(logger) = lock(&self.inner.logger).clone() {
+            // Diagnostic failures must not replace the original service error.
+            let _ = logger.log(
+                LogLevel::Error,
+                &format!("operation={operation} error={message}"),
+            );
+        }
+    }
+
     fn config(&self) -> Config {
         read(&self.inner.config).clone()
     }
@@ -492,6 +539,9 @@ impl AppServices for Services {
         self.fetch_update(release, accelerated, progress, cancel)
             .await
     }
+    async fn export_diagnostics(&self) -> ServiceResult<PathBuf> {
+        self.export_local_diagnostics().await
+    }
     async fn open_path(&self, path: &str) -> ServiceResult<()> {
         self.open_system_path(path).await
     }
@@ -523,8 +573,18 @@ impl AppServices for Services {
                 mystocks_infrastructure::logging::LogLevel::Info,
                 "myStocks shutdown",
             );
-            if let Err(error) = logger.shutdown_async().await {
-                eprintln!("日志关闭失败：{error}");
+            let result = tokio::time::timeout(Duration::from_millis(250), async {
+                if self.inner.close_logger_on_shutdown {
+                    logger.shutdown_async().await
+                } else {
+                    logger.flush_async().await
+                }
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("日志关闭失败：{error}"),
+                Err(_) => eprintln!("日志关闭等待超过 250 毫秒，继续退出"),
             }
         }
     }

@@ -90,6 +90,14 @@ group_all_position: 0
 
 行情身份使用 `tdx:main|ex:市场号:代码`，不把不同服务的市场号混用。竞价结合本机上海时区和服务端时间戳，未知数值保持缺失；K 线使用不复权价格，加载 1049 根历史用于视图和 MA 预热。
 
+## 日志与诊断
+
+设置 → 关于提供“打开日志目录”和“导出诊断资料”。普通日志覆盖启动、主要操作及失败，按日期和约 10 MiB 大小分段，保留 14 天、目标总量约 100 MiB。Windows 日志位于 `%LOCALAPPDATA%/myStocks/logs`，macOS 位于 `~/Library/Logs/myStocks`；`--data-dir` 模式仅写指定目录下的 `logs`。
+
+Rust panic 单独记录线程、源码位置和 backtrace。Windows 原生未处理异常另写异常码、地址及进程/线程信息；崩溃文本最多保留 20 份。macOS 原生异常可在系统 Console 的 Crash Reports 或 `~/Library/Logs/DiagnosticReports` 查看。强制终止、断电或严重内存损坏不能保证生成完整记录。
+
+“导出诊断资料”在本机生成并打开诊断目录，包含最近 7 天日志的受限尾部、崩溃文本和版本/平台摘要。导出会再次脱敏，排除原始配置、自选文件、环境变量和内存转储；不自动上传。文件及总量截断情况记录在 `manifest.json`。
+
 ## 工程结构
 
 | 路径 | 职责 |
