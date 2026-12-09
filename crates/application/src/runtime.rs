@@ -162,7 +162,7 @@ enum Event {
     Market(u64, ServiceResult<Box<MarketView>>),
     Constituents(u64, ServiceResult<ConstituentView>),
     Search(u64, ServiceResult<Vec<WatchEntry>>),
-    Probe(u64, ServiceResult<Vec<RankedRow>>),
+    Probe(u64, ServiceResult<Vec<RankedRow>>, ServiceResult<()>),
     TradingDay {
         generation: u64,
         market: ProbeMarket,
@@ -1659,11 +1659,9 @@ impl Runtime {
                 Err(error) => Err(error),
             };
             let restored = services.configure(&restore).await;
-            let result = match restored {
-                Ok(()) => result,
-                Err(error) => Err(error),
-            };
-            let _ = events.send(Event::Probe(generation, result)).await;
+            let _ = events
+                .send(Event::Probe(generation, result, restored))
+                .await;
         });
     }
     fn sync(&mut self, choice: SyncChoice) {
@@ -2024,24 +2022,38 @@ impl Runtime {
                     Err(error) => self.state.settings.status = error.message,
                 }
             }
-            Event::Probe(generation, result) if generation == self.probe_generation => {
+            Event::Probe(generation, result, restore) if generation == self.probe_generation => {
                 self.probe_pending = false;
                 self.state.settings.status = match result {
+                    Ok(rows) if rows.is_empty() => "测速完成，未返回节点".into(),
                     Ok(rows) => rows
                         .iter()
                         .map(|row| {
-                            format!(
-                                "{} {}",
-                                row.name,
+                            let mut details = vec![row.name.clone()];
+                            if !row.code.is_empty() && row.code != row.name {
+                                details.push(format!("({})", row.code));
+                            }
+                            details.push(
                                 row.price
                                     .map(|ms| format!("{ms:.0} ms"))
-                                    .unwrap_or_else(|| "不可用".into())
-                            )
+                                    .unwrap_or_else(|| "不可用".into()),
+                            );
+                            // code/tags 是服务提供的节点地址与诊断，不包含配置或凭据。
+                            if !row.tags.is_empty() {
+                                details.push(format!("· {}", row.tags.join("；")));
+                            }
+                            details.join(" ")
                         })
                         .collect::<Vec<_>>()
                         .join("\n"),
-                    Err(error) => error.message,
+                    Err(error) => format!("测速失败：{}", error.message),
                 };
+                if let Err(error) = restore {
+                    let message = format!("恢复配置失败：{}", error.message);
+                    self.state.settings.status.push('\n');
+                    self.state.settings.status.push_str(&message);
+                    self.state.error = Some(message);
+                }
                 self.begin_reconfigure();
             }
             Event::TradingDay {

@@ -69,6 +69,42 @@ fn network_interface_wins_and_preserves_proxy_details() {
 }
 
 #[test]
+fn enabled_proxy_requires_a_host_and_valid_port() {
+    for proxy_type in ["http", "socks5"] {
+        let mut network = NetworkConfig {
+            proxy_type: proxy_type.into(),
+            proxy_user: "fixture-user".into(),
+            proxy_password: "fixture-secret".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            network.validate(),
+            Err(NetworkConfigError::MissingProxyHost)
+        );
+        network.proxy_host = "127.0.0.1".into();
+        for port in [-1, 0, 65536] {
+            network.proxy_port = port;
+            network.normalize();
+            let error = network.validate().unwrap_err();
+            assert_eq!(error, NetworkConfigError::InvalidProxyPort);
+            assert!(!error.to_string().contains("fixture-secret"));
+        }
+        for port in [1, 1080, 65535] {
+            network.proxy_port = port;
+            assert!(network.validate().is_ok());
+            assert!(network.proxy_active());
+        }
+        network.proxy_port = 0;
+        network.proxy_type = "none".into();
+        assert!(network.validate().is_ok());
+        network.proxy_type = proxy_type.into();
+        network.network_interface = "selected-adapter".into();
+        network.normalize();
+        assert!(network.validate().is_ok());
+    }
+}
+
+#[test]
 fn user_agent_migration_and_session_selection_are_deterministic() {
     let mut cfg = NetworkConfig::default();
     assert_eq!(cfg.user_agent_mode, "random");

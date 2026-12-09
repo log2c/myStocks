@@ -23,7 +23,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         }
     }
     std::fs::create_dir_all(output)?;
-    let settings = mystocks_application::ui::SettingsView {
+    let mut settings = mystocks_application::ui::SettingsView {
         sections: vec![SettingsSection {
             id: "refresh".into(),
             title: "刷新与交易时段".into(),
@@ -52,6 +52,43 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         }],
         ..SettingsView::default()
     };
+    let text_field = |key: &str, label: &str| SettingField {
+        key: key.into(),
+        label: label.into(),
+        help: String::new(),
+        value: serde_json::json!(""),
+        kind: FieldKind::Text,
+        enabled: true,
+    };
+    settings.sections.extend([
+        SettingsSection {
+            id: "network".into(),
+            title: "网络".into(),
+            fields: vec![
+                text_field("network.proxy_host", "代理地址"),
+                SettingField {
+                    key: "network.proxy_port".into(),
+                    label: "代理端口".into(),
+                    help: String::new(),
+                    value: serde_json::json!(0),
+                    kind: FieldKind::Number {
+                        min: 0.,
+                        max: 65535.,
+                        step: 1.,
+                    },
+                    enabled: true,
+                },
+            ],
+        },
+        SettingsSection {
+            id: "tdx".into(),
+            title: "通达信".into(),
+            fields: vec![
+                text_field("tdx.main_server", "主行情节点"),
+                text_field("tdx.ex_server", "扩展行情节点"),
+            ],
+        },
+    ]);
     let mut snapshot = AppSnapshot {
         startup: StartupState::Ready,
         language: "zh_CN".into(),
@@ -195,7 +232,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             )
         });
         cx.run_until_parked();
-        let (handle, _) = ready(pending)?;
+        let (handle, view) = ready(pending)?;
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
         })?;
@@ -225,6 +262,71 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     std::iter::from_fn(|| commands.try_recv().ok())
                         .any(|command| matches!(command, UiCommand::SaveSettings))
                 );
+                cx.update_window(handle, |_, window, cx| window.click("nav-network", cx))?;
+                // 直接修改输入实体，刻意不触发 Enter/Blur，以验证按钮自身 flush。
+                cx.update_window(handle, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.inputs["network.proxy_host"]
+                            .update(cx, |input, cx| input.set_value("127.0.0.1", window, cx));
+                    });
+                    window.click("nav-tdx", cx);
+                })?;
+                cx.update_window(handle, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        for (key, value) in [
+                            ("tdx.main_server", "192.0.2.10:7709"),
+                            ("tdx.ex_server", "192.0.2.11:7727"),
+                        ] {
+                            view.inputs[key]
+                                .update(cx, |input, cx| input.set_value(value, window, cx));
+                        }
+                    });
+                })?;
+                assert!(
+                    std::iter::from_fn(|| commands.try_recv().ok()).all(|command| !matches!(
+                        command,
+                        UiCommand::SetSetting { .. } | UiCommand::ProbeServers { .. }
+                    ))
+                );
+                for (button, extended) in [("probe-main", false), ("probe-ex", true)] {
+                    cx.update_window(handle, |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            view.inputs["network.proxy_port"].update(cx, |input, cx| {
+                                input.set_value("invalid-port", window, cx)
+                            });
+                        });
+                        window.click(button, cx);
+                    })?;
+                    assert!(
+                        std::iter::from_fn(|| commands.try_recv().ok()).all(|command| !matches!(
+                            command,
+                            UiCommand::SetSetting { .. } | UiCommand::ProbeServers { .. }
+                        )),
+                        "invalid input must prevent both partial submission and probing"
+                    );
+                    cx.update_window(handle, |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            view.inputs["network.proxy_port"]
+                                .update(cx, |input, cx| input.set_value("1080", window, cx));
+                        });
+                        window.click(button, cx);
+                    })?;
+                    let submitted: Vec<_> =
+                        std::iter::from_fn(|| commands.try_recv().ok()).collect();
+                    assert!(
+                        matches!(submitted.last(), Some(UiCommand::ProbeServers { extended: actual }) if *actual == extended)
+                    );
+                    for (key, value) in [
+                        ("network.proxy_host", serde_json::json!("127.0.0.1")),
+                        ("network.proxy_port", serde_json::json!(1080)),
+                        ("tdx.main_server", serde_json::json!("192.0.2.10:7709")),
+                        ("tdx.ex_server", serde_json::json!("192.0.2.11:7727")),
+                    ] {
+                        assert!(submitted[..submitted.len() - 1].iter().any(|command| {
+                            matches!(command, UiCommand::SetSetting { key: actual_key, value: actual_value } if actual_key == key && actual_value == &value)
+                        }), "{key} must be submitted before {button}");
+                    }
+                }
             }
             WindowKind::Market => {
                 cx.update_window(handle, |_, window, cx| {

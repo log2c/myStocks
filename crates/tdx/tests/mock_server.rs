@@ -702,3 +702,257 @@ async fn one_transport_failure_retries_the_same_page() {
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     client.shutdown().await;
 }
+
+fn proxy_credentials() -> Credentials {
+    Credentials {
+        username: SecretString::new("proxy-regression-user"),
+        password: SecretString::new("proxy-regression-password"),
+    }
+}
+
+async fn assert_proxy_failure_without_direct_fallback(
+    proxy: Proxy,
+    expected: &str,
+    dial_budget: Duration,
+) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    // A live, directly reachable destination makes an accidental direct fallback
+    // observable even if it never sends a TDX request.
+    let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = direct.local_addr().unwrap();
+    let mut settings = config(&Server::new("127.0.0.1", target.port()));
+    settings.network.proxy = proxy;
+    settings.timeouts.connect = dial_budget;
+    settings.timeouts.exchange = dial_budget;
+    // Cover both quote connection attempts (fast + full-budget dial each),
+    // including the application's short transport-retry delay.
+    let operation_budget = dial_budget * 3 + Duration::from_secs(1);
+    settings.timeouts.request = operation_budget;
+    let client = TdxClient::new(settings).unwrap();
+    let probes = timeout(
+        operation_budget + Duration::from_secs(1),
+        client.probe_servers(MarketFamily::Main, false),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(probes.len(), 1);
+    assert!(!probes[0].reachable);
+    let error = probes[0]
+        .error
+        .as_deref()
+        .expect("proxy failure must remain visible");
+    assert!(
+        error.contains(expected),
+        "unexpected safe proxy error: {error}"
+    );
+    assert!(!error.contains("no usable server"));
+
+    let batch = timeout(
+        operation_budget + Duration::from_secs(1),
+        client.quotes(&[symbol("600519")]),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(batch.items.is_empty());
+    assert_eq!(batch.failures.len(), 1);
+    assert!(batch.failures[0].message.contains(expected));
+    let diagnostics = format!("{:?}\n{probes:?}\n{batch:?}", client.config());
+    let encoded = STANDARD.encode("proxy-regression-user:proxy-regression-password");
+    for secret in [
+        "proxy-regression-user",
+        "proxy-regression-password",
+        encoded.as_str(),
+    ] {
+        assert!(
+            !diagnostics.contains(secret),
+            "proxy credentials appeared in diagnostics"
+        );
+    }
+    client.shutdown().await;
+    assert!(
+        timeout(Duration::from_millis(50), direct.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn http_proxy_rejections_preserve_safe_details_without_direct_fallback() {
+    for status in [407, 403] {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        let proxy = Peer::new(move |mut stream| {
+            let seen = seen.clone();
+            async move {
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    let Ok(byte) = stream.read_u8().await else { return; };
+                    header.push(byte);
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+                // A hostile proxy may echo credentials. Neither its reason
+                // phrase nor its headers may enter errors or diagnostics.
+                let response = format!("HTTP/1.1 {status} proxy-regression-password\r\nX-Echo: proxy-regression-user\r\n\r\n");
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        }).await;
+        assert_proxy_failure_without_direct_fallback(
+            Proxy::HttpConnect {
+                host: proxy.server.host.clone(),
+                port: proxy.server.port,
+                credentials: Some(proxy_credentials()),
+            },
+            if status == 407 {
+                "proxy authentication failed"
+            } else {
+                "http, status 403"
+            },
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(attempts.load(Ordering::SeqCst) >= 2);
+    }
+}
+
+#[tokio::test]
+async fn socks5_authentication_rejection_preserves_safe_error_without_direct_fallback() {
+    // Cover both "no acceptable method" and RFC 1929 authentication failure.
+    for reject_method in [true, false] {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        let proxy = Peer::new(move |mut stream| {
+            let seen = seen.clone();
+            async move {
+                let mut greeting = [0; 4];
+                if stream.read_exact(&mut greeting).await.is_err() {
+                    return;
+                }
+                if reject_method {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.write_all(&[5, 0xff]).await;
+                    return;
+                }
+                if stream.write_all(&[5, 2]).await.is_err() {
+                    return;
+                }
+                let Ok(version) = stream.read_u8().await else {
+                    return;
+                };
+                if version != 1 {
+                    return;
+                }
+                let Ok(length) = stream.read_u8().await else {
+                    return;
+                };
+                let mut username = vec![0; length as usize];
+                if stream.read_exact(&mut username).await.is_err() {
+                    return;
+                }
+                let Ok(length) = stream.read_u8().await else {
+                    return;
+                };
+                let mut password = vec![0; length as usize];
+                if stream.read_exact(&mut password).await.is_err() {
+                    return;
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(&[1, 1]).await;
+            }
+        })
+        .await;
+        assert_proxy_failure_without_direct_fallback(
+            Proxy::Socks5 {
+                host: proxy.server.host.clone(),
+                port: proxy.server.port,
+                credentials: Some(proxy_credentials()),
+                remote_dns: true,
+            },
+            "proxy authentication failed",
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(attempts.load(Ordering::SeqCst) >= 2);
+    }
+}
+
+#[tokio::test]
+async fn server_probes_never_try_implicit_vendor_candidates() {
+    let targets = Arc::new(Mutex::new(Vec::new()));
+    let seen = targets.clone();
+    let proxy = Peer::new(move |mut stream| {
+        let seen = seen.clone();
+        async move {
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                let Ok(byte) = stream.read_u8().await else {
+                    return;
+                };
+                header.push(byte);
+            }
+            let request = String::from_utf8(header).unwrap();
+            seen.lock()
+                .unwrap()
+                .push(request.lines().next().unwrap().to_owned());
+            let _ = stream
+                .write_all(b"HTTP/1.1 407 Authentication required\r\n\r\n")
+                .await;
+        }
+    })
+    .await;
+    let target = Server::new("requested-probe.invalid", 7709);
+    let mut settings = config(&target);
+    settings.network.proxy = Proxy::HttpConnect {
+        host: proxy.server.host.clone(),
+        port: proxy.server.port,
+        credentials: None,
+    };
+    let client = TdxClient::new(settings).unwrap();
+    for family in [MarketFamily::Main, MarketFamily::Extended] {
+        targets.lock().unwrap().clear();
+        let probes = timeout(Duration::from_secs(3), client.probe_servers(family, false))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].server, target);
+        assert!(!probes[0].reachable);
+        // One fast dial and one full-budget retry, both to this exact node.
+        // A primary-address override must also remove the vendor default pool.
+        assert_eq!(
+            *targets.lock().unwrap(),
+            vec!["CONNECT requested-probe.invalid:7709 HTTP/1.1".to_owned(); 2]
+        );
+    }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_proxy_tcp_never_falls_back_to_reachable_target() {
+    // Reserve a local port without listening so refusal is local and cannot
+    // race with another process acquiring a dropped listener's port.
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = reserved.local_addr().unwrap().port();
+    for proxy in [
+        Proxy::HttpConnect {
+            host: "127.0.0.1".into(),
+            port,
+            credentials: Some(proxy_credentials()),
+        },
+        Proxy::Socks5 {
+            host: "127.0.0.1".into(),
+            port,
+            credentials: Some(proxy_credentials()),
+            remote_dns: true,
+        },
+    ] {
+        // Winsock can take just over two seconds to report WSAECONNREFUSED
+        // even on loopback. Let the native refusal finish; the helper still
+        // requires a TCP-connect error, so a dial timeout cannot pass the test.
+        assert_proxy_failure_without_direct_fallback(proxy, "TCP connect", Duration::from_secs(5))
+            .await;
+    }
+}

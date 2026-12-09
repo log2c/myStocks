@@ -91,7 +91,29 @@ impl Default for NetworkConfig {
         }
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NetworkConfigError {
+    #[error("已启用代理，请填写代理主机")]
+    MissingProxyHost,
+    #[error("已启用代理，端口必须为 1–65535")]
+    InvalidProxyPort,
+}
+
 impl NetworkConfig {
+    pub fn validate(&self) -> Result<(), NetworkConfigError> {
+        if self.network_interface.trim().is_empty()
+            && matches!(self.proxy_type.as_str(), "http" | "socks5")
+        {
+            if self.proxy_host.trim().is_empty() {
+                return Err(NetworkConfigError::MissingProxyHost);
+            }
+            if !(1..=65535).contains(&self.proxy_port) {
+                return Err(NetworkConfigError::InvalidProxyPort);
+            }
+        }
+        Ok(())
+    }
+
     /// 绑定网卡与代理互斥；保留代理地址与凭据，便于切回自动路由。
     pub fn normalize(&mut self) {
         self.network_interface = self.network_interface.trim().into();

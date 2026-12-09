@@ -25,6 +25,7 @@ struct MockState {
     charts: Mutex<VecDeque<oneshot::Receiver<ServiceResult<ChartData>>>>,
     configurations: Mutex<VecDeque<oneshot::Receiver<ServiceResult<()>>>>,
     quotes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<QuoteBatch>>>>,
+    probes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<Vec<RankedRow>>>>>,
     markets: Mutex<VecDeque<oneshot::Receiver<ServiceResult<MarketView>>>>,
     remotes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<RemoteData>>>>,
     remote: Mutex<RemoteData>,
@@ -40,6 +41,7 @@ enum Call {
     Prepare(bool),
     Chart(ChartPeriod),
     Quotes,
+    Probe(bool, Box<Config>),
     Market,
     RemoteFetch(String),
     RemoteUpload(String),
@@ -73,6 +75,7 @@ impl Mock {
             charts: Mutex::new(VecDeque::new()),
             configurations: Mutex::new(VecDeque::new()),
             quotes: Mutex::new(VecDeque::new()),
+            probes: Mutex::new(VecDeque::new()),
             markets: Mutex::new(VecDeque::new()),
             remotes: Mutex::new(VecDeque::new()),
             remote: Mutex::new(RemoteData {
@@ -120,6 +123,11 @@ impl Mock {
     fn hold_quotes(&self) -> Reply<QuoteBatch> {
         let (tx, rx) = oneshot::channel();
         self.0.quotes.lock().unwrap().push_back(rx);
+        tx
+    }
+    fn hold_probe(&self) -> Reply<Vec<RankedRow>> {
+        let (tx, rx) = oneshot::channel();
+        self.0.probes.lock().unwrap().push_back(rx);
         tx
     }
     fn hold_remote(&self) -> Reply<RemoteData> {
@@ -243,8 +251,14 @@ impl AppServices for Mock {
     async fn search(&self, _query: &str) -> ServiceResult<Vec<WatchEntry>> {
         Ok(vec![])
     }
-    async fn probe_servers(&self, _extended: bool) -> ServiceResult<Vec<RankedRow>> {
-        Ok(vec![])
+    async fn probe_servers(&self, extended: bool) -> ServiceResult<Vec<RankedRow>> {
+        let config = self.0.configured.lock().unwrap().clone();
+        self.0
+            .calls
+            .lock()
+            .unwrap()
+            .push(Call::Probe(extended, Box::new(config)));
+        gated(&self.0.probes).await.unwrap_or(Ok(vec![]))
     }
     async fn trading_day(&self, _hong_kong: bool) -> ServiceResult<bool> {
         Ok(true)
@@ -764,6 +778,208 @@ async fn initial_remote_pull_records_baseline_and_does_not_mark_file_for_upload(
     tokio::time::sleep(Duration::from_millis(2200)).await;
     assert_eq!(mock.count(|call| matches!(call, Call::RemoteUpload(_))), 0);
     assert_eq!(mock.count(|call| matches!(call, Call::Load)), 2);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn probes_use_unsaved_network_and_server_drafts_then_restore_committed_config() {
+    for extended in [false, true] {
+        let mock = Mock::new();
+        let (bridge, task) = ready(&mock, true).await;
+        let committed = mock.config();
+        for (key, value) in [
+            ("network.proxy_type", json!("socks5")),
+            ("network.proxy_host", json!("127.0.0.1")),
+            ("network.proxy_port", json!(1080)),
+            ("tdx.main_server", json!("192.0.2.10:7709")),
+            ("tdx.ex_server", json!("192.0.2.11:7727")),
+        ] {
+            bridge
+                .send_async(UiCommand::SetSetting {
+                    key: key.into(),
+                    value,
+                })
+                .await
+                .unwrap();
+        }
+        let probe = mock.hold_probe();
+        bridge
+            .send_async(UiCommand::ProbeServers { extended })
+            .await
+            .unwrap();
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Probe(..))) == 1
+        })
+        .await;
+        let calls = mock.calls();
+        let (actual_extended, draft) = calls
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                Call::Probe(extended, config) => Some((*extended, config)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(actual_extended, extended);
+        assert_eq!(draft.network.proxy_type, "socks5");
+        assert_eq!(draft.network.proxy_host, "127.0.0.1");
+        assert_eq!(draft.network.proxy_port, 1080);
+        assert_eq!(draft.tdx.main_server, "192.0.2.10:7709");
+        assert_eq!(draft.tdx.ex_server, "192.0.2.11:7727");
+        assert_eq!(mock.config(), committed, "测速不能保存草稿");
+        probe.send(Ok(vec![])).unwrap();
+        wait_for(&bridge, |snapshot| {
+            snapshot.settings.status == "测速完成，未返回节点"
+                && *mock.0.configured.lock().unwrap() == committed
+        })
+        .await;
+        assert!(bridge.snapshot().settings.dirty);
+        assert_eq!(mock.count(|call| matches!(call, Call::SaveConfig(_))), 0);
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn probe_details_and_results_survive_restore_failure() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    mock.hold_configure().send(Ok(())).unwrap();
+    mock.hold_configure()
+        .send(Err(ServiceError::new("restore rejected")))
+        .unwrap();
+    let recovery = mock.hold_configure();
+    let probe = mock.hold_probe();
+    let configurations = mock.count(|call| matches!(call, Call::Configure(_)));
+    bridge
+        .send_async(UiCommand::ProbeServers { extended: false })
+        .await
+        .unwrap();
+    probe
+        .send(Ok(vec![
+            RankedRow {
+                name: "主行情一".into(),
+                code: "192.0.2.10:7709".into(),
+                price: Some(12.0),
+                tags: vec!["协议已验证".into()],
+                ..RankedRow::default()
+            },
+            RankedRow {
+                name: "主行情二".into(),
+                code: "192.0.2.11:7709".into(),
+                tags: vec!["quote validation: response body truncated".into()],
+                ..RankedRow::default()
+            },
+        ]))
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot.settings.status.contains("恢复配置失败")
+            && mock.count(|call| matches!(call, Call::Configure(_))) == configurations + 3
+    })
+    .await;
+    assert!(
+        snapshot
+            .settings
+            .status
+            .contains("主行情一 (192.0.2.10:7709) 12 ms · 协议已验证")
+    );
+    assert!(
+        snapshot.settings.status.contains(
+            "主行情二 (192.0.2.11:7709) 不可用 · quote validation: response body truncated"
+        )
+    );
+    assert!(
+        snapshot
+            .settings
+            .status
+            .ends_with("恢复配置失败：restore rejected")
+    );
+    assert_eq!(
+        snapshot.error.as_deref(),
+        Some("恢复配置失败：restore rejected")
+    );
+    recovery.send(Ok(())).unwrap();
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn probe_and_restore_failures_remain_distinct_during_recovery() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    mock.hold_configure().send(Ok(())).unwrap();
+    mock.hold_configure()
+        .send(Err(ServiceError::new("restore rejected")))
+        .unwrap();
+    let recovery = mock.hold_configure();
+    let probe = mock.hold_probe();
+    bridge
+        .send_async(UiCommand::ProbeServers { extended: true })
+        .await
+        .unwrap();
+    probe
+        .send(Err(ServiceError::new("protocol validation failed")))
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot.settings.status.contains("恢复配置失败")
+    })
+    .await;
+    assert_eq!(
+        snapshot.settings.status,
+        "测速失败：protocol validation failed\n恢复配置失败：restore rejected"
+    );
+    assert_eq!(
+        snapshot.error.as_deref(),
+        Some("恢复配置失败：restore rejected")
+    );
+    recovery
+        .send(Err(ServiceError::new("reconfigure rejected")))
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot.error.as_deref() == Some("reconfigure rejected")
+    })
+    .await;
+    assert_eq!(
+        snapshot.settings.status,
+        "测速失败：protocol validation failed\n恢复配置失败：restore rejected"
+    );
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn failed_probe_draft_configuration_still_restores_without_calling_probe() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    mock.hold_configure()
+        .send(Err(ServiceError::new("draft network rejected")))
+        .unwrap();
+    let restore = mock.hold_configure();
+    let configurations = mock.count(|call| matches!(call, Call::Configure(_)));
+    bridge
+        .send_async(UiCommand::ProbeServers { extended: false })
+        .await
+        .unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::Configure(_))) == configurations + 2
+    })
+    .await;
+    assert_eq!(mock.count(|call| matches!(call, Call::Probe(..))), 0);
+    bridge
+        .send_async(UiCommand::ProbeServers { extended: true })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| {
+        snapshot.settings.status == "请等待当前保存或网络配置完成后再测速"
+    })
+    .await;
+    assert_eq!(
+        mock.count(|call| matches!(call, Call::Configure(_))),
+        configurations + 2
+    );
+    restore.send(Ok(())).unwrap();
+    wait_for(&bridge, |snapshot| {
+        snapshot.settings.status == "测速失败：draft network rejected"
+    })
+    .await;
+    assert_eq!(*mock.0.configured.lock().unwrap(), mock.config());
     stop(bridge, task).await;
 }
 

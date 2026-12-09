@@ -80,6 +80,9 @@ impl HttpClient {
     pub fn with_seed(config: &NetworkConfig, session_seed: u64) -> Result<Self> {
         let mut network = config.clone();
         network.normalize();
+        network
+            .validate()
+            .map_err(|error| Error::Config(error.to_string()))?;
         let user_agent: Arc<str> = network
             .session_user_agent(session_seed)
             .into_string()
@@ -422,6 +425,26 @@ mod tests {
         assert!(!safe.contains("real-secret"));
         assert!(safe.contains("199112"));
     }
+    #[test]
+    fn incomplete_proxy_cannot_silently_use_a_direct_route() {
+        for proxy_type in ["http", "socks5"] {
+            let mut config = NetworkConfig {
+                proxy_type: proxy_type.into(),
+                proxy_user: "fixture-user".into(),
+                proxy_password: "fixture-secret".into(),
+                ..Default::default()
+            };
+            let error = HttpClient::with_seed(&config, 0).unwrap_err();
+            assert!(error.to_string().contains("代理主机"));
+            assert!(!error.to_string().contains("fixture-secret"));
+            config.proxy_host = "127.0.0.1".into();
+            for port in [0, -1, 65536] {
+                config.proxy_port = port;
+                assert!(HttpClient::with_seed(&config, 0).is_err());
+            }
+        }
+    }
+
     #[test]
     fn nonexistent_interface_cannot_fall_back_to_proxy_or_default_route() {
         let config = NetworkConfig {

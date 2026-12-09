@@ -211,6 +211,131 @@ async fn configuration_replaces_shared_http_services_and_cancels_prior_network_e
 }
 
 #[tokio::test]
+async fn incomplete_proxy_is_rejected_without_changing_persisted_settings() {
+    let directory = IsolatedDirectory::new();
+    let services = directory.services();
+    let loaded = services.load().await.unwrap();
+    services
+        .save_config(&loaded.config, &loaded.indexes)
+        .await
+        .unwrap();
+    let before = fs::read(&services.inner.paths.settings_file).unwrap();
+    for proxy_type in ["http", "socks5"] {
+        let mut config = loaded.config.clone();
+        config.network.proxy_type = proxy_type.into();
+        config.network.proxy_password = "fixture-secret".into();
+        let error = services
+            .save_config(&config, &loaded.indexes)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("代理主机"));
+        assert!(!error.message.contains("fixture-secret"));
+        config.network.proxy_host = "127.0.0.1".into();
+        for port in [0, -1, 65536] {
+            config.network.proxy_port = port;
+            assert!(mapping::tdx_config(&config).is_err());
+            assert!(
+                services
+                    .save_config(&config, &loaded.indexes)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                fs::read(&services.inner.paths.settings_file).unwrap(),
+                before
+            );
+        }
+    }
+    services.shutdown().await;
+}
+
+#[cfg(windows)]
+#[test]
+fn tdx_mapping_preserves_the_selected_adapter_guid() {
+    let interface = mystocks_platform::network::interfaces()
+        .unwrap()
+        .into_iter()
+        .find(|interface| interface.is_up)
+        .expect("Windows has an enabled network interface");
+    let mut config = Config::default();
+    config.network.network_interface = interface.stable_id.clone();
+    let mapped = mapping::tdx_config(&config).unwrap();
+    assert_eq!(
+        mapped.network.interface.as_deref(),
+        Some(interface.stable_id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn changing_proxy_replaces_the_shared_http_route() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    async fn proxy(body: &'static str) -> (u16, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task =
+            tokio::spawn(async move {
+                let (mut stream, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 8192);
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                stream
+                .write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ).as_bytes())
+                .await
+                .unwrap();
+                String::from_utf8(request).unwrap()
+            });
+        (port, task)
+    }
+
+    let directory = IsolatedDirectory::new();
+    let services = directory.services();
+    let (first_port, first_proxy) = proxy("first").await;
+    let (second_port, second_proxy) = proxy("second").await;
+    let mut config = Config::default();
+    config.network.proxy_type = "http".into();
+    config.network.proxy_host = "127.0.0.1".into();
+    for (port, expected) in [
+        (first_port, b"first".as_slice()),
+        (second_port, b"second".as_slice()),
+    ] {
+        config.network.proxy_port = port.into();
+        services.configure(&config).await.unwrap();
+        let http = services.network().unwrap().http;
+        let body = http
+            .bytes(
+                http.get("http://127.0.0.1:9/route-check"),
+                "proxy route fixture",
+                128,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(body, expected);
+    }
+    for task in [first_proxy, second_proxy] {
+        assert!(
+            task.await
+                .unwrap()
+                .starts_with("GET http://127.0.0.1:9/route-check HTTP/1.1")
+        );
+    }
+    services.shutdown().await;
+}
+
+#[tokio::test]
 async fn canceled_chart_and_update_do_not_connect() {
     let directory = IsolatedDirectory::new();
     let services = directory.services();

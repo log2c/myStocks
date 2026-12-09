@@ -311,7 +311,8 @@ mod sys {
         if result == SOCKET_ERROR {
             return Err(last_error("verify socket interface binding"));
         }
-        if actual != value || length != size_of::<u32>() as i32 {
+        // IPv4 写入使用网络序，回读的接口索引与 IPv6 一样使用主机序。
+        if actual != index || length != size_of::<u32>() as i32 {
             return Err(Error::native(
                 "verify socket interface binding",
                 "kernel did not retain the selected interface",
@@ -407,6 +408,35 @@ mod tests {
         iface.index = 4;
         assert!(iface.local_address(false).is_err());
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_sockets_retain_the_selected_interface() {
+        let available = interfaces().unwrap();
+        let mut checked = 0;
+        for ipv6 in [false, true] {
+            let Some(interface) = available
+                .iter()
+                .find(|interface| interface.is_up && interface.local_address(ipv6).is_ok())
+            else {
+                continue;
+            };
+            let socket = socket2::Socket::new(
+                if ipv6 {
+                    socket2::Domain::IPV6
+                } else {
+                    socket2::Domain::IPV4
+                },
+                socket2::Type::STREAM,
+                Some(socket2::Protocol::TCP),
+            )
+            .unwrap();
+            bind_socket(&socket, &interface.stable_id, ipv6).unwrap();
+            assert!(bind_socket(&socket, &interface.stable_id, !ipv6).is_err());
+            checked += 1;
+        }
+        assert!(checked > 0, "Windows has an enabled IP interface");
+    }
+
     #[test]
     fn windows_option_byte_order_is_per_family() {
         assert_eq!(

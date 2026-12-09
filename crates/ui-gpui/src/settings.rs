@@ -257,18 +257,30 @@ impl AppView {
                             div()
                                 .h_flex()
                                 .gap_2()
-                                .child(action_button(
-                                    "probe-main",
-                                    "测速主行情",
-                                    &self.bridge,
-                                    UiCommand::ProbeServers { extended: false },
-                                ))
-                                .child(action_button(
-                                    "probe-ex",
-                                    "测速扩展行情",
-                                    &self.bridge,
-                                    UiCommand::ProbeServers { extended: true },
-                                )),
+                                .child(
+                                    Button::new("probe-main")
+                                        .label("测速主行情")
+                                        .small()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if this.flush_settings_inputs(cx) {
+                                                this.command(UiCommand::ProbeServers {
+                                                    extended: false,
+                                                });
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    Button::new("probe-ex")
+                                        .label("测速扩展行情")
+                                        .small()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if this.flush_settings_inputs(cx) {
+                                                this.command(UiCommand::ProbeServers {
+                                                    extended: true,
+                                                });
+                                            }
+                                        })),
+                                ),
                         );
                     } else if self.selected_section == "sync" {
                         body = body.child(div().v_flex().gap_2().p_4().rounded_lg().border_1().border_color(rgb(BORDER))

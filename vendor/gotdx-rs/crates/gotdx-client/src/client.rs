@@ -245,6 +245,7 @@ impl ClientInner {
         }
 
         let fast_timeout = self.fast_dial_timeout();
+        let mut last_error = None;
 
         // Concurrent fast path using borrowed futures.
         {
@@ -260,22 +261,33 @@ impl ClientInner {
                 });
             }
             while let Some((addr, elapsed, result)) = dials.next().await {
-                if let Ok(conn) = result {
-                    self.record_dial_sample(elapsed);
-                    self.lock_pool().addr_latency.insert(addr.clone(), elapsed);
-                    self.add_idle(conn);
-                    self.start_background();
-                    return Ok(());
+                match result {
+                    Ok(conn) => {
+                        self.record_dial_sample(elapsed);
+                        self.lock_pool().addr_latency.insert(addr.clone(), elapsed);
+                        self.add_idle(conn);
+                        self.start_background();
+                        return Ok(());
+                    }
+                    Err(error) => last_error = Some(error),
                 }
             }
         }
         let probe_timeout = self.options.effective_timeout().min(Duration::from_secs(5));
         for addr in &addresses {
-            if let Ok(conn) = self.build_conn(addr, probe_timeout).await {
-                self.add_idle(conn);
-                self.start_background();
-                return Ok(());
+            match self.build_conn(addr, probe_timeout).await {
+                Ok(conn) => {
+                    self.add_idle(conn);
+                    self.start_background();
+                    return Ok(());
+                }
+                Err(error) => last_error = Some(error),
             }
+        }
+        // Explicit connectors carry actionable proxy/interface errors. Preserve
+        // the last full-budget failure without changing the default TCP API.
+        if self.options.connector.is_some() {
+            return Err(last_error.unwrap_or(Error::NoReachableHosts));
         }
         Err(Error::NoReachableHosts)
     }
@@ -707,27 +719,49 @@ impl ClientInner {
         }
         let mut selected: Vec<usize> = (0..addresses.len()).collect();
         selected.shuffle(&mut rand::thread_rng());
-        let probes = crate::hosts::probe_addresses(
-            &selected
+        let candidates: Vec<_> = selected
+            .into_iter()
+            .take(3)
+            .map(|index| addresses[index].clone())
+            .collect();
+        let probe_timeout = Duration::from_secs(1);
+        let mut measured: Vec<(String, Duration)> = if self.options.connector.is_some() {
+            // Background probes must honor the same proxy/interface connector as
+            // pool dials; probing direct TCP would bypass an explicit route.
+            let mut probes = FuturesUnordered::new();
+            for addr in candidates {
+                probes.push(async move {
+                    let started = Instant::now();
+                    PooledConn::connect(&addr, probe_timeout, self.options.connector.as_ref())
+                        .await
+                        .ok()
+                        .map(|_| (addr, started.elapsed()))
+                });
+            }
+            let mut reachable = Vec::new();
+            while let Some(result) = probes.next().await {
+                if let Some(probe) = result {
+                    reachable.push(probe);
+                }
+            }
+            reachable
+        } else {
+            crate::hosts::probe_addresses(&candidates, probe_timeout)
+                .await
                 .into_iter()
-                .take(3)
-                .map(|index| addresses[index].clone())
-                .collect::<Vec<_>>(),
-            Duration::from_secs(1),
-        )
-        .await;
-        let mut measured: Vec<HostProbeResult> =
-            probes.into_iter().filter(|probe| probe.reachable).collect();
-        measured.sort_by_key(|probe| probe.latency);
+                .filter(|probe| probe.reachable)
+                .map(|probe| (probe.address, probe.latency))
+                .collect()
+        };
+        measured.sort_by_key(|(_, latency)| *latency);
         if measured.is_empty() {
             return;
         }
         let mut pool = self.lock_pool();
-        for probe in &measured {
-            pool.addr_latency
-                .insert(probe.address.clone(), probe.latency);
+        for (address, latency) in &measured {
+            pool.addr_latency.insert(address.clone(), *latency);
         }
-        pool.last_reachable = measured.into_iter().map(|probe| probe.address).collect();
+        pool.last_reachable = measured.into_iter().map(|(address, _)| address).collect();
     }
 }
 
@@ -751,5 +785,126 @@ impl Drop for Lease {
         } else {
             self.inner.return_conn(&self.conn);
         }
+    }
+}
+
+#[cfg(test)]
+mod connector_tests {
+    use super::*;
+    use crate::options::Connector;
+    use std::{future::Future, io, pin::Pin, sync::atomic::AtomicUsize};
+    use tokio::net::{TcpListener, TcpStream};
+
+    #[derive(Debug)]
+    struct RejectConnector {
+        calls: AtomicUsize,
+        fast_timeouts: usize,
+        failure: fn(&str) -> Error,
+    }
+
+    impl Connector for RejectConnector {
+        fn connect<'a>(
+            &'a self,
+            addr: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<TcpStream>> + Send + 'a>> {
+            Box::pin(async move {
+                if self.calls.fetch_add(1, Ordering::SeqCst) < self.fast_timeouts {
+                    Err(Error::Timeout("fast dial".into()))
+                } else {
+                    Err((self.failure)(addr))
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_connector_keeps_last_full_budget_error_and_type() {
+        let failures: [fn(&str) -> Error; 3] = [
+            |addr| {
+                Error::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("proxy authentication failed for {addr}"),
+                ))
+            },
+            |addr| Error::InvalidInput(format!("selected interface bind failed for {addr}")),
+            |addr| Error::Timeout(format!("proxy dial {addr}")),
+        ];
+        for (index, failure) in failures.into_iter().enumerate() {
+            let connector = Arc::new(RejectConnector {
+                calls: AtomicUsize::new(0),
+                fast_timeouts: 2,
+                failure,
+            });
+            let client = Client::mac()
+                .mac_tcp_address("127.0.0.1:1")
+                .mac_tcp_address_pool(["127.0.0.1:2".to_owned()])
+                .connector(connector.clone())
+                .build();
+            let error = client.connect().await.unwrap_err();
+            assert_eq!(connector.calls.load(Ordering::SeqCst), 4);
+            assert!(error.to_string().contains("127.0.0.1:2"));
+            match (index, error) {
+                (0, Error::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
+                (1, Error::InvalidInput(_)) | (2, Error::Timeout(_)) => {}
+                (_, error) => panic!("connector error was replaced: {error}"),
+            }
+            assert_eq!(client.current_address(), None);
+            client.disconnect().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn no_connector_keeps_no_reachable_hosts_after_all_handshakes_fail() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let peer = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let client = Client::main()
+            .tcp_address(address)
+            .tcp_address_pool(std::iter::empty())
+            .timeout(Duration::from_secs(1))
+            .max_retry_times(0)
+            .build();
+        let result = tokio::time::timeout(Duration::from_secs(3), client.connect())
+            .await
+            .unwrap();
+        peer.abort();
+        assert!(matches!(result, Err(Error::NoReachableHosts)));
+        client.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rebalance_probe_honors_rejecting_connector_without_direct_tcp() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let connector = Arc::new(RejectConnector {
+            calls: AtomicUsize::new(0),
+            fast_timeouts: 0,
+            failure: |_| {
+                Error::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "proxy rejected connection",
+                ))
+            },
+        });
+        let client = Client::mac()
+            .mac_tcp_address(address)
+            .mac_tcp_address_pool(std::iter::empty())
+            .connector(connector.clone())
+            .build();
+        // Exercise the exact callback of the 60-second background interval,
+        // without a real-time wait or any remote destination.
+        client.inner.rebalance_once().await;
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+        assert!(client.inner.lock_pool().last_reachable.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        client.disconnect().await.unwrap();
     }
 }

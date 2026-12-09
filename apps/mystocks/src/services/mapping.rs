@@ -294,6 +294,11 @@ pub(super) fn index_row(value: &QuoteSnapshot) -> QuoteRow {
 }
 
 pub(super) fn tdx_config(config: &Config) -> ServiceResult<tdx::Config> {
+    let mut network = config.network.clone();
+    network.normalize();
+    network
+        .validate()
+        .map_err(|error| ServiceError::new(error.to_string()))?;
     let mut result = tdx::Config {
         main: server_pool(
             config.tdx.main_auto_select,
@@ -309,12 +314,10 @@ pub(super) fn tdx_config(config: &Config) -> ServiceResult<tdx::Config> {
         )?,
         ..Default::default()
     };
-    let mut network = config.network.clone();
-    network.normalize();
     if !network.network_interface.is_empty() {
         let interface = mystocks_platform::network::resolve_interface(&network.network_interface)
             .map_err(|error| ServiceError::new(format!("网卡绑定失败：{error}")))?;
-        result.network.interface = Some(interface.name);
+        result.network.interface = Some(interface.stable_id);
     } else if network.proxy_active() {
         let credentials = (!network.proxy_user.is_empty() || !network.proxy_password.is_empty())
             .then(|| tdx::Credentials {

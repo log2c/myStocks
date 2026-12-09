@@ -25,6 +25,16 @@ Local patches (kept intentionally small so upstream sync stays mechanical):
    targets; `socket2::TcpKeepalive::with_retries` is not exposed by socket2 on
    Windows.
 
+8. `gotdx-client`: when an explicit `Connector` fails on every candidate,
+   `connect()` preserves the last full-budget concrete error (including its
+   type), instead of replacing proxy authentication/interface failures with
+   `NoReachableHosts`. The default TCP connector keeps its original error
+   semantics. Background rebalance probes also use the explicit connector,
+   preventing the 60-second reachability check from bypassing proxy/interface
+   routing. Local regressions live in `client.rs::connector_tests` and the
+   application's `crates/tdx/tests/mock_server.rs`; proxy diagnostics never
+   include credentials or arbitrary proxy response text.
+
 Update procedure: replace this directory with the upstream `rust/` tree, then
-re-apply the seven patches listed above and run `cargo test --manifest-path
+re-apply the eight patches listed above and run `cargo test --manifest-path
 vendor/gotdx-rs/Cargo.toml --workspace`.

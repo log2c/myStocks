@@ -893,9 +893,13 @@ fn single_client(config: &Config, family: MarketFamily, server: &Server) -> Clie
         config.timeouts.connect,
     ));
     let builder = if family == MarketFamily::Main {
-        Client::mac().mac_tcp_address(server.address())
+        Client::mac()
+            .mac_tcp_address(server.address())
+            .mac_tcp_address_pool(std::iter::empty())
     } else {
-        Client::mac_ex().mac_ex_tcp_address(server.address())
+        Client::mac_ex()
+            .mac_ex_tcp_address(server.address())
+            .mac_ex_tcp_address_pool(std::iter::empty())
     };
     builder
         .timeout(config.timeouts.exchange)

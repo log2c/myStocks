@@ -309,6 +309,144 @@ async fn http_explicit_proxy_auth_and_shared_user_agent() {
 }
 
 #[tokio::test]
+async fn https_proxy_rejection_preserves_the_tunnel_route_without_leaking_credentials() {
+    let mut reply = Reply::bytes(b"proxy-private-response");
+    reply.status = 407;
+    let server = MockServer::start(vec![reply]).await;
+    let config = NetworkConfig {
+        proxy_type: "http".into(),
+        proxy_host: "127.0.0.1".into(),
+        proxy_port: server.base.port().unwrap().into(),
+        proxy_user: "fixture-user".into(),
+        proxy_password: "fixture-secret".into(),
+        ..Default::default()
+    };
+    let http = HttpClient::with_seed(&config, 0).unwrap();
+    let error = http
+        .send(
+            http.get("https://127.0.0.1:9/route-check"),
+            "HTTPS proxy fixture",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    let calls = server.finish().await;
+    assert_eq!(calls[0].method, "CONNECT");
+    assert_eq!(calls[0].target, "127.0.0.1:9");
+    assert!(calls[0].headers.contains_key("proxy-authorization"));
+    assert!(!error.to_string().contains("fixture-secret"));
+    assert!(!error.to_string().contains("proxy-private-response"));
+}
+
+#[tokio::test]
+async fn socks5_http_uses_proxy_authentication_and_remote_dns() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let proxy = tokio::spawn(async move {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stream.read_u8().await.unwrap(), 5);
+        let count = stream.read_u8().await.unwrap();
+        let mut methods = vec![0; count as usize];
+        stream.read_exact(&mut methods).await.unwrap();
+        assert!(methods.contains(&2));
+        stream.write_all(&[5, 2]).await.unwrap();
+        assert_eq!(stream.read_u8().await.unwrap(), 1);
+        let length = stream.read_u8().await.unwrap();
+        let mut user = vec![0; length as usize];
+        stream.read_exact(&mut user).await.unwrap();
+        let length = stream.read_u8().await.unwrap();
+        let mut password = vec![0; length as usize];
+        stream.read_exact(&mut password).await.unwrap();
+        assert_eq!(user, b"fixture-user");
+        assert_eq!(password, b"fixture-secret");
+        stream.write_all(&[1, 0]).await.unwrap();
+        let mut command = [0; 4];
+        stream.read_exact(&mut command).await.unwrap();
+        assert_eq!(command, [5, 1, 0, 3]);
+        let length = stream.read_u8().await.unwrap();
+        let mut host = vec![0; length as usize];
+        stream.read_exact(&mut host).await.unwrap();
+        assert_eq!(host, b"route-fixture.invalid");
+        assert_eq!(stream.read_u16().await.unwrap(), 80);
+        stream
+            .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0])
+            .await
+            .unwrap();
+        let request = read_request(&mut stream).await;
+        assert_eq!(request.target, "/route-check");
+        assert!(!request.headers.contains_key("proxy-authorization"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+    });
+    let config = NetworkConfig {
+        proxy_type: "socks5".into(),
+        proxy_host: "127.0.0.1".into(),
+        proxy_port: port.into(),
+        proxy_user: "fixture-user".into(),
+        proxy_password: "fixture-secret".into(),
+        ..Default::default()
+    };
+    let http = HttpClient::with_seed(&config, 0).unwrap();
+    assert_eq!(
+        http.bytes(
+            http.get("http://route-fixture.invalid/route-check"),
+            "SOCKS5 fixture",
+            16,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap(),
+        b"ok"
+    );
+    proxy.await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_http_uses_the_selected_interface_source_address() {
+    let interface = mystocks_platform::network::interfaces()
+        .unwrap()
+        .into_iter()
+        .find(|interface| {
+            interface.is_up && interface.is_loopback && interface.ipv4_address().is_some()
+        })
+        .expect("Windows has an enabled IPv4 loopback interface");
+    let expected = interface.ipv4_address().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, peer) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        read_request(&mut stream).await;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+        peer.ip()
+    });
+    let config = NetworkConfig {
+        network_interface: interface.stable_id,
+        ..Default::default()
+    };
+    let http = HttpClient::with_seed(&config, 0).unwrap();
+    http.send(
+        http.get(format!("http://{address}/")),
+        "interface fixture",
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.await.unwrap(), std::net::IpAddr::V4(expected));
+}
+
+#[tokio::test]
 async fn updater_stable_beta_and_stream_download_progress() {
     let releases = json!([
         {"tag_name":"v0.0.7.beta8","prerelease":true},

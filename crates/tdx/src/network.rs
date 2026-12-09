@@ -15,6 +15,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gotdx::client::options::Connector;
+use mystocks_platform::network::{NetworkInterface, bind_socket, resolve_interface};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpSocket, TcpStream, lookup_host},
@@ -132,9 +133,48 @@ async fn dial_server_inner(server: &Server, network: &NetworkConfig) -> Result<T
 }
 
 async fn dial(host: &str, port: u16, network: &NetworkConfig) -> Result<TcpStream> {
+    // Resolve before DNS/dialing so an invalid explicit interface never turns
+    // into either a resolver error or an unbound connection.
+    let interface = network
+        .interface
+        .as_deref()
+        .map(resolve_interface)
+        .transpose()
+        .map_err(interface_error)?;
     let addresses = lookup_host((host, port))
         .await
         .map_err(|error| Error::io("resolve server", error))?;
+    dial_addresses(
+        addresses,
+        network,
+        interface.as_ref(),
+        |socket, iface, ipv6| bind_socket(socket, &iface.stable_id, ipv6),
+    )
+    .await
+}
+
+fn interface_error(error: mystocks_platform::Error) -> Error {
+    Error::Config(format!(
+        "could not bind selected network interface: {error}"
+    ))
+}
+
+/// The address order and binder are injectable for deterministic local tests.
+/// Only an unsupported address family is skippable; native binding failures
+/// must stop the request before connect, including on all subsequent addresses.
+async fn dial_addresses(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    network: &NetworkConfig,
+    interface: Option<&NetworkInterface>,
+    mut bind_interface: impl FnMut(&TcpSocket, &NetworkInterface, bool) -> mystocks_platform::Result<()>,
+) -> Result<TcpStream> {
+    if let Some(iface) = interface
+        && !iface.is_up
+    {
+        return Err(interface_error(mystocks_platform::Error::InterfaceDown(
+            iface.name.clone(),
+        )));
+    }
     let mut last = None;
     for address in addresses {
         if network
@@ -143,16 +183,21 @@ async fn dial(host: &str, port: u16, network: &NetworkConfig) -> Result<TcpStrea
         {
             continue;
         }
+        if let Some(iface) = interface {
+            match iface.local_address(address.is_ipv6()) {
+                Ok(_) => {}
+                Err(mystocks_platform::Error::InterfaceAddressFamily { .. }) => continue,
+                Err(error) => return Err(interface_error(error)),
+            }
+        }
         let socket = if address.is_ipv4() {
             TcpSocket::new_v4()
         } else {
             TcpSocket::new_v6()
         }
         .map_err(|error| Error::io("create TCP socket", error))?;
-        if let Some(interface) = &network.interface {
-            // Platform errors contain interface/OS context, never proxy credentials.
-            mystocks_platform::network::bind_socket(&socket, interface, address.is_ipv6())
-                .map_err(|_| Error::Config("could not bind selected network interface".into()))?;
+        if let Some(iface) = interface {
+            bind_interface(&socket, iface, address.is_ipv6()).map_err(interface_error)?;
         }
         if let Some(ip) = network.bind_address {
             socket
@@ -488,5 +533,191 @@ impl Connection {
                     .map_err(|error| Error::io("write TDX frame", error))
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{net::TcpListener, time::timeout};
+
+    fn ipv4_interface() -> NetworkInterface {
+        NetworkInterface {
+            name: "local-test-interface".into(),
+            stable_id: "local-test-id".into(),
+            index: 4,
+            ipv6_index: 0,
+            addresses: vec!["127.0.0.1".parse().unwrap()],
+            is_up: true,
+            is_loopback: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn ipv6_first_ipv4_only_interface_tries_next_address_with_same_binding() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let interface = ipv4_interface();
+        let network = NetworkConfig {
+            interface: Some(interface.stable_id.clone()),
+            ..Default::default()
+        };
+        let mut bindings = Vec::new();
+        let stream = timeout(
+            Duration::from_secs(1),
+            dial_addresses(
+                [
+                    SocketAddr::new("::1".parse().unwrap(), address.port()),
+                    address,
+                ],
+                &network,
+                Some(&interface),
+                |socket, iface, ipv6| {
+                    bindings.push((iface.stable_id.clone(), ipv6));
+                    // Emulate native binding with a real local bind. This test
+                    // does not depend on machine interfaces or DNS ordering.
+                    socket
+                        .bind(SocketAddr::new(iface.local_address(ipv6)?, 0))
+                        .unwrap();
+                    Ok(())
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), address);
+        assert_eq!(bindings, vec![(interface.stable_id, false)]);
+        let (_, source) = timeout(Duration::from_secs(1), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(source.ip().is_loopback());
+    }
+
+    #[tokio::test]
+    async fn real_interface_binding_failure_stops_before_any_connect_or_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let interface = ipv4_interface();
+        let mut attempts = 0;
+        let error = dial_addresses(
+            [address, address],
+            &NetworkConfig::default(),
+            Some(&interface),
+            |_, _, _| {
+                attempts += 1;
+                Err(mystocks_platform::Error::Io {
+                    operation: "bind socket to selected interface",
+                    source: io::Error::new(io::ErrorKind::PermissionDenied, "local bind denied"),
+                })
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, Error::Config(_)));
+        assert!(error.to_string().contains("local bind denied"));
+        assert_eq!(attempts, 1);
+        assert!(
+            timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_interface_families_never_reach_the_binder() {
+        let mut interface = ipv4_interface();
+        for zero_index in [false, true] {
+            if zero_index {
+                interface.index = 0;
+            } else {
+                interface.addresses.clear();
+            }
+            let error = dial_addresses(
+                ["[::1]:1".parse().unwrap(), "127.0.0.1:1".parse().unwrap()],
+                &NetworkConfig::default(),
+                Some(&interface),
+                |_, _, _| panic!("unsupported families must be skipped before binding"),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(error, Error::Config(_)));
+            assert!(error.to_string().contains("no server address matches"));
+            interface = ipv4_interface();
+        }
+    }
+
+    #[tokio::test]
+    async fn down_interface_is_fatal_even_when_the_address_family_is_unsupported() {
+        let mut interface = ipv4_interface();
+        interface.is_up = false;
+        let error = dial_addresses(
+            ["[::1]:1".parse().unwrap()],
+            &NetworkConfig::default(),
+            Some(&interface),
+            |_, _, _| panic!("a down interface cannot be bound"),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("not operational"));
+    }
+
+    #[tokio::test]
+    async fn explicit_interface_is_validated_before_target_dns() {
+        let network = NetworkConfig {
+            interface: Some("myStocks-interface-that-does-not-exist".into()),
+            ..Default::default()
+        };
+        let error = dial("invalid host with spaces", 7709, &network)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Config(_)));
+        assert!(
+            error
+                .to_string()
+                .contains("could not bind selected network interface")
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_ipv6_first_uses_real_ipv4_interface_binding_to_local_peer() {
+        let mut interface = mystocks_platform::network::interfaces()
+            .unwrap()
+            .into_iter()
+            .find(|iface| iface.is_loopback && iface.local_address(false).is_ok())
+            .expect("Windows must expose an operational IPv4 loopback interface");
+        // Model a DNS IPv6-first result on an IPv4-only selection, while using
+        // the real adapter GUID/index and native socket binder for the IPv4 hop.
+        interface.ipv6_index = 0;
+        interface.addresses.retain(IpAddr::is_ipv4);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let network = NetworkConfig {
+            interface: Some(interface.stable_id.clone()),
+            ..Default::default()
+        };
+        let stream = timeout(
+            Duration::from_secs(1),
+            dial_addresses(
+                [
+                    SocketAddr::new("::1".parse().unwrap(), address.port()),
+                    address,
+                ],
+                &network,
+                Some(&interface),
+                |socket, iface, ipv6| bind_socket(socket, &iface.stable_id, ipv6),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), address);
+        timeout(Duration::from_secs(1), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(bind_socket(&stream, &interface.stable_id, false).is_err());
     }
 }
