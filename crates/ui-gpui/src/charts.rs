@@ -135,13 +135,14 @@ impl AppView {
                                 div()
                                     .v_flex()
                                     .flex_shrink_0()
-                                    .child(div().text_xs().text_color(rgb(MUTED)).child(
-                                        if chart.period.is_timeline() {
-                                            format!("最新价 · {period_label}")
-                                        } else {
-                                            format!("最新价 · 最新{period_label}收盘")
-                                        },
-                                    ))
+                                    .when(!chart.period.is_timeline(), |this| {
+                                        this.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(MUTED))
+                                                .child(format!("最新价 · 最新{period_label}收盘")),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .h_flex()
@@ -713,12 +714,9 @@ fn chart_footer(chart: &ChartView, state: &ChartState, compact: bool) -> Statefu
         None
     };
     let hint = if chart.period == ChartPeriod::FiveDay {
-        format!(
-            "实际 {} 个交易日 · 价格线 · 均价线 · 分钟量",
-            chart.timeline_sessions.len()
-        )
+        format!("实际 {} 个交易日", chart.timeline_sessions.len())
     } else if chart.period.is_timeline() {
-        "价格线 · 均价线 · 分钟量".to_string()
+        String::new()
     } else if compact {
         format!(
             "{} / {} 根 · 拖动/滚轮",
