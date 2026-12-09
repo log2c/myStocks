@@ -1789,6 +1789,254 @@ async fn geometry_save_queue_serializes_and_keeps_latest_rectangle() {
 }
 
 #[tokio::test]
+async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_restart() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let configured = mock.count(|call| matches!(call, Call::Configure(_)));
+    // Invalid ordinary input prevents its autosave while geometry is persisted.
+    set(&bridge, "network.proxy_port", json!("")).await;
+    wait_for(&bridge, |snapshot| {
+        setting(snapshot, "network.proxy_port") == json!("")
+    })
+    .await;
+    let notice = notice_sequence(&bridge);
+    let first = mock.hold_save();
+    let original = mock.config().appearance;
+    let rect = WindowRect {
+        x: -320.,
+        y: 240.,
+        width: 940.,
+        height: 620.,
+    };
+    for x in [200., 300., rect.x] {
+        bridge
+            .send_async(UiCommand::SaveWindowRect {
+                window: WindowKind::Chart,
+                rect: WindowRect { x, ..rect },
+            })
+            .await
+            .unwrap();
+    }
+    wait_for(&bridge, |snapshot| {
+        snapshot.chart_rect == Some(rect) && saves(&mock) == 1
+    })
+    .await;
+    first.send(Ok(())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        mock.config().appearance.chart_window_rect.x == -320
+            && snapshot.chart_rect == Some(rect)
+            && setting(snapshot, "appearance.chart_window_rect")
+                == json!({"x":-320,"y":240,"width":940,"height":620})
+    })
+    .await;
+    let saved: Vec<_> = mock
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::SaveConfig(config) => Some(config.appearance.chart_window_rect.x),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved, [200, -320]);
+    assert_eq!(setting(&snapshot, "network.proxy_port"), json!(""));
+    assert_eq!(
+        mock.config().network.proxy_port,
+        Config::default().network.proxy_port
+    );
+    assert_eq!(mock.config().appearance.window_rect, original.window_rect);
+    assert_eq!(
+        mock.config().appearance.market_breadth_window_rect,
+        original.market_breadth_window_rect
+    );
+    assert_eq!(notice_sequence(&bridge), notice);
+    assert_eq!(
+        mock.count(|call| matches!(call, Call::Configure(_))),
+        configured
+    );
+    for period in [
+        ChartPeriod::Timeline,
+        ChartPeriod::Day,
+        ChartPeriod::Week,
+        ChartPeriod::Month,
+    ] {
+        bridge
+            .send_async(UiCommand::OpenChart {
+                code: entry("600519").code,
+                name: "Moutai".into(),
+                period,
+                hover: false,
+            })
+            .await
+            .unwrap();
+        let snapshot = wait_for(&bridge, |snapshot| {
+            snapshot.visibility.chart && snapshot.chart.period == period
+        })
+        .await;
+        assert_eq!(snapshot.chart_rect, Some(rect));
+        bridge
+            .send_async(UiCommand::CloseChart { hover: false })
+            .await
+            .unwrap();
+        wait_for(&bridge, |snapshot| !snapshot.visibility.chart).await;
+    }
+    stop(bridge, task).await;
+    let (bridge, task) = ready(&mock, false).await;
+    assert_eq!(bridge.snapshot().chart_rect, Some(rect));
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let configured = mock.count(|call| matches!(call, Call::Configure(_)));
+    let settings_save = mock.hold_save();
+    let geometry_save = mock.hold_save();
+    set(&bridge, "appearance.opacity", json!(0.45)).await;
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    let rect = WindowRect {
+        x: 380.,
+        y: 260.,
+        width: 980.,
+        height: 660.,
+    };
+    bridge
+        .send_async(UiCommand::SaveWindowRect {
+            window: WindowKind::Chart,
+            rect,
+        })
+        .await
+        .unwrap();
+    set(&bridge, "appearance.opacity", json!(0.55)).await;
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    wait_for(&bridge, |snapshot| {
+        snapshot.chart_rect == Some(rect) && setting(snapshot, "appearance.opacity") == json!(0.55)
+    })
+    .await;
+    let initial_notice = notice_sequence(&bridge);
+    settings_save.send(Ok(())).unwrap();
+    // The old settings write has committed, but the geometry write is still held.
+    let snapshot = wait_for(&bridge, |_| {
+        saves(&mock) == 2 && notice_sequence(&bridge) > initial_notice
+    })
+    .await;
+    assert_eq!(snapshot.chart_rect, Some(rect));
+    assert_eq!(
+        setting(&snapshot, "appearance.chart_window_rect"),
+        json!({"x":380,"y":260,"width":980,"height":660})
+    );
+    assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.55));
+    let notice = notice_sequence(&bridge);
+    geometry_save.send(Ok(())).unwrap();
+    wait_for(&bridge, |snapshot| {
+        saves(&mock) == 3
+            && mock.config().appearance.opacity == 0.55
+            && notice_sequence(&bridge) > notice
+            && snapshot.chart_rect == Some(rect)
+    })
+    .await;
+    let config = mock.config();
+    assert_eq!(
+        config.appearance.chart_window_rect,
+        mystocks_domain::Rect::new(380, 260, 980, 660)
+    );
+    assert_eq!(
+        mock.count(|call| matches!(call, Call::Configure(_))),
+        configured
+    );
+    // A no-op ordinary save must not re-submit a stale geometry from the draft.
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Settings,
+            visible: false,
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| !snapshot.visibility.settings).await;
+    assert_eq!(saves(&mock), 3);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn invalid_chart_geometry_and_hover_geometry_are_ignored() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, false).await;
+    let default = WindowRect {
+        x: 120.,
+        y: 120.,
+        width: 860.,
+        height: 580.,
+    };
+    assert_eq!(bridge.snapshot().chart_rect, Some(default));
+    let configured = mock.count(|call| matches!(call, Call::Configure(_)));
+    let notice = notice_sequence(&bridge);
+    for rect in [
+        WindowRect {
+            width: 0.,
+            ..default
+        },
+        WindowRect {
+            height: -1.,
+            ..default
+        },
+        WindowRect {
+            width: 100.,
+            ..default
+        },
+        WindowRect {
+            height: 50.,
+            ..default
+        },
+        WindowRect {
+            width: f32::NAN,
+            ..default
+        },
+        WindowRect {
+            x: f32::INFINITY,
+            ..default
+        },
+    ] {
+        bridge
+            .send_async(UiCommand::SaveWindowRect {
+                window: WindowKind::Chart,
+                rect,
+            })
+            .await
+            .unwrap();
+    }
+    bridge
+        .send_async(UiCommand::SaveWindowRect {
+            window: WindowKind::HoverChart,
+            rect: WindowRect {
+                width: 540.,
+                height: 340.,
+                ..default
+            },
+        })
+        .await
+        .unwrap();
+    // A subsequent command provides a barrier after all rejected geometry.
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| snapshot.visibility.market).await;
+    assert_eq!(bridge.snapshot().chart_rect, Some(default));
+    assert_eq!(saves(&mock), 0);
+    assert_eq!(notice_sequence(&bridge), notice);
+    assert_eq!(
+        mock.count(|call| matches!(call, Call::Configure(_))),
+        configured
+    );
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
 async fn watch_failure_retains_committed_rows_and_immediate_add_does_not_save_draft() {
     let mock = Mock::new();
     let (bridge, task) = ready(&mock, true).await;

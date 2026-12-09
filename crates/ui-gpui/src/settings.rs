@@ -54,6 +54,7 @@ fn hidden_internal_field(key: &str) -> bool {
             | "appearance.column_widths"
             | "appearance.window_rect"
             | "appearance.market_breadth_window_rect"
+            | "appearance.chart_window_rect"
             | "watch.group_all_position"
             | "watch.all_group_show_ungrouped_only"
     )

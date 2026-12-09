@@ -560,8 +560,8 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         WindowKind::Floating => (760., 280.),
         WindowKind::Market => (1240., 820.),
         WindowKind::Settings => (960., 680.),
-        WindowKind::Chart => (1060., 720.),
-        WindowKind::HoverChart => (620., 400.),
+        WindowKind::Chart => (860., 580.),
+        WindowKind::HoverChart => (540., 340.),
         WindowKind::Constituents => (920., 680.),
         WindowKind::Update => (620., 520.),
     };
@@ -571,6 +571,7 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         WindowKind::Floating if starting => None,
         WindowKind::Floating => snapshot.floating_rect,
         WindowKind::Market => snapshot.market_rect,
+        WindowKind::Chart => snapshot.chart_rect,
         _ => None,
     };
     let mut bounds = if kind == WindowKind::Floating && starting {

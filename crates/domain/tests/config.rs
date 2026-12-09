@@ -38,6 +38,26 @@ fn defaults_and_persisted_column_ids_match_old_app() {
 }
 
 #[test]
+fn chart_geometry_defaults_for_legacy_configs_and_normalizes_invalid_sizes() {
+    let default = Rect::new(120, 120, 860, 580);
+    let legacy: Config = serde_json::from_value(serde_json::json!({"appearance": {}})).unwrap();
+    assert_eq!(legacy.appearance.chart_window_rect, default);
+    for (width, height) in [(0, 580), (860, -1), (100, 580), (860, 50)] {
+        let mut config = Config::default();
+        config.appearance.chart_window_rect = Rect::new(-900, -400, width, height);
+        config.normalize();
+        assert_eq!(config.appearance.chart_window_rect, default);
+    }
+    let mut config = Config::default();
+    config.appearance.chart_window_rect = Rect::new(-900, -400, 920, 640);
+    config.normalize();
+    assert_eq!(
+        config.appearance.chart_window_rect,
+        Rect::new(-900, -400, 920, 640)
+    );
+}
+
+#[test]
 fn network_interface_wins_and_preserves_proxy_details() {
     let mut network = NetworkConfig {
         network_interface: " en0 ".into(),

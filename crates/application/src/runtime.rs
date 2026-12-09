@@ -483,6 +483,7 @@ impl Runtime {
         self.state.floating_rect = presentation::rect(self.config.appearance.window_rect);
         self.state.market_rect =
             presentation::rect(self.config.appearance.market_breadth_window_rect);
+        self.state.chart_rect = presentation::rect(self.config.appearance.chart_window_rect);
         self.state.chart.style = presentation::chart_style(&self.config);
         self.state.hover_chart.style = self.state.chart.style.clone();
         self.state.settings.sections = settings::sections(&self.draft);
@@ -727,6 +728,8 @@ impl Runtime {
                     .all(f32::is_finite)
                     && rect.width > 0.0
                     && rect.height > 0.0
+                    && (window != WindowKind::Chart
+                        || (rect.width.round() > 100.0 && rect.height.round() > 50.0))
                 {
                     self.save_geometry(
                         window,
@@ -900,6 +903,7 @@ impl Runtime {
         candidate.watch.group_all_position = self.config.watch.group_all_position;
         candidate.watch.all_group_show_ungrouped_only =
             self.config.watch.all_group_show_ungrouped_only;
+        candidate.appearance.chart_window_rect = self.config.appearance.chart_window_rect;
         candidate
     }
     fn save_settings(&mut self) {
@@ -921,6 +925,7 @@ impl Runtime {
         }).unwrap_or_else(|| self.config.clone());
         candidate.watch.group_all_position = base.watch.group_all_position;
         candidate.watch.all_group_show_ungrouped_only = base.watch.all_group_show_ungrouped_only;
+        candidate.appearance.chart_window_rect = base.appearance.chart_window_rect;
         self.enqueue_config(ConfigIntent::Settings {
             base: Box::new(base),
             config: Box::new(candidate),
@@ -1489,6 +1494,10 @@ impl Runtime {
                 &mut self.config.appearance.market_breadth_window_rect,
                 &mut self.draft.appearance.market_breadth_window_rect,
             ),
+            WindowKind::Chart => (
+                &mut self.config.appearance.chart_window_rect,
+                &mut self.draft.appearance.chart_window_rect,
+            ),
             _ => return,
         };
         if *current == rect {
@@ -1524,6 +1533,7 @@ impl Runtime {
             ConfigIntent::Geometry { window, rect } => match window {
                 WindowKind::Floating => config.appearance.window_rect = *rect,
                 WindowKind::Market => config.appearance.market_breadth_window_rect = *rect,
+                WindowKind::Chart => config.appearance.chart_window_rect = *rect,
                 _ => {}
             },
             ConfigIntent::Settings {
@@ -1541,6 +1551,9 @@ impl Runtime {
                 {
                     config.appearance.market_breadth_window_rect =
                         self.config.appearance.market_breadth_window_rect;
+                }
+                if candidate.appearance.chart_window_rect == base.appearance.chart_window_rect {
+                    config.appearance.chart_window_rect = self.config.appearance.chart_window_rect;
                 }
                 indexes = selected.clone();
             }
@@ -1841,10 +1854,16 @@ impl Runtime {
             next.appearance.window_rect = self.config.appearance.window_rect;
             next.appearance.market_breadth_window_rect =
                 self.config.appearance.market_breadth_window_rect;
+            next.appearance.chart_window_rect = self.config.appearance.chart_window_rect;
         }
         let sync_credentials_changed =
             old.sync.gist_id != next.sync.gist_id || old.sync.gist_token != next.sync.gist_token;
         self.draft = merged_draft;
+        // Geometry is internal state; an older in-flight settings write must not
+        // restore its rectangle into an otherwise unchanged ordinary draft.
+        if previous_draft.appearance.chart_window_rect == old.appearance.chart_window_rect {
+            self.draft.appearance.chart_window_rect = next.appearance.chart_window_rect;
+        }
         if self.draft_indexes == old_indexes
             && !matches!(pending.intent, ConfigIntent::Settings { session, .. } if session == self.settings_session)
         {

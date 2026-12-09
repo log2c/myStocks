@@ -405,6 +405,7 @@ pub struct AppSnapshot {
     pub floating_rect: Option<WindowRect>,
     pub position_reset_revision: u64,
     pub market_rect: Option<WindowRect>,
+    pub chart_rect: Option<WindowRect>,
     pub market: MarketView,
     pub chart: ChartView,
     pub hover_chart: ChartView,

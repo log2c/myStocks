@@ -497,7 +497,10 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = window.bounds();
-        if matches!(self.kind, WindowKind::Floating | WindowKind::Market) {
+        if matches!(
+            self.kind,
+            WindowKind::Floating | WindowKind::Market | WindowKind::Chart
+        ) {
             let rect = WindowRect {
                 x: bounds.origin.x.into(),
                 y: bounds.origin.y.into(),

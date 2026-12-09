@@ -457,6 +457,7 @@ const FIELDS: &[Field] = &[
     f!("appearance", flat_color, "ui/flatColor", Color),
     f!("appearance", cost_line_color, "ui/costLineColor", Color),
     f!("appearance", window_rect, "ui/windowRect", Rect),
+    f!("appearance", chart_window_rect, "ui/chartWindowRect", Rect),
     f!(
         "appearance",
         market_breadth_window_rect,
@@ -836,6 +837,54 @@ mod tests {
         );
         assert_eq!(store.load_config().unwrap(), config);
     }
+    #[test]
+    fn chart_geometry_ini_defaults_roundtrip_and_invalid_sizes() {
+        use mystocks_domain::Rect;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("settings.ini"));
+        let default = Rect::new(120, 120, 860, 580);
+        assert_eq!(
+            store.load_config().unwrap().appearance.chart_window_rect,
+            default
+        );
+        // An existing INI without chart history also uses the domain default.
+        store
+            .edit(|doc| {
+                doc.insert("ui/showGrid", true);
+                Ok(())
+            })
+            .unwrap();
+        let mut config = store.load_config().unwrap();
+        assert_eq!(config.appearance.chart_window_rect, default);
+        let saved = Rect::new(-320, 240, 940, 620);
+        config.appearance.chart_window_rect = saved;
+        store.save(&config).unwrap();
+        let document = store.load_document().unwrap();
+        assert!(document.contains("ui/chartWindowRect"));
+        assert_eq!(
+            store.load_config().unwrap().appearance.chart_window_rect,
+            saved
+        );
+        store
+            .edit(|doc| {
+                doc.insert(
+                    "ui/chartWindowRect",
+                    QtValue::Rect(QtRect {
+                        x: 5,
+                        y: 6,
+                        width: 0,
+                        height: -1,
+                    }),
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            store.load_config().unwrap().appearance.chart_window_rect,
+            default
+        );
+    }
+
     #[test]
     fn every_active_field_roundtrips_and_empty_ma_stays_empty() {
         let dir = tempfile::tempdir().unwrap();

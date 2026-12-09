@@ -238,7 +238,9 @@ fn help(field: &str) -> &'static str {
         "visible_columns" => "JSON 对象的键为稳定列 ID 0–9，值为是否显示。",
         "column_order" => "按稳定列 ID 输入 JSON 数组，调整悬浮窗列顺序。",
         "column_max_widths" => "JSON 对象的键为列 ID，值 0 表示内容自适应。",
-        "window_rect" | "market_breadth_window_rect" => "逻辑坐标 JSON：x、y、width、height。",
+        "window_rect" | "market_breadth_window_rect" | "chart_window_rect" => {
+            "逻辑坐标 JSON：x、y、width、height。"
+        }
         "token" | "remember_token" | "user_id" => {
             "当前服务不提供登录能力，这些字段仅保留历史兼容。"
         }
@@ -306,6 +308,7 @@ fn label(field: &str) -> &str {
         "tray_icon_path" => "托盘图标",
         "window_rect" => "悬浮窗位置",
         "market_breadth_window_rect" => "大盘位置",
+        "chart_window_rect" => "图表位置与大小",
         "hotkey" => "悬浮窗全局快捷键",
         "market_breadth_hotkey" => "大盘全局快捷键",
         "hover_reading_enabled" => "悬停阅读增强",
@@ -407,7 +410,7 @@ fn english_help(field: &str) -> &'static str {
         "gist_token" => {
             "Only data.yaml is synced. Manual actions use the credentials currently entered here."
         }
-        "window_rect" | "market_breadth_window_rect" => {
+        "window_rect" | "market_breadth_window_rect" | "chart_window_rect" => {
             "Logical coordinates as JSON: x, y, width, height."
         }
         _ => "",
