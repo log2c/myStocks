@@ -252,7 +252,8 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Market, "market.png", 1240., 820.),
         (WindowKind::Market, "market-narrow.png", 960., 760.),
         (WindowKind::Settings, "settings.png", 960., 680.),
-        (WindowKind::Chart, "chart.png", 1060., 720.),
+        (WindowKind::Chart, "chart.png", 860., 580.),
+        (WindowKind::Chart, "chart-five-day.png", 860., 580.),
         (WindowKind::Chart, "chart-narrow.png", 800., 620.),
         (WindowKind::Chart, "chart-day-cost-above.png", 1060., 720.),
         (WindowKind::Chart, "chart-week-cost-below.png", 1060., 720.),
@@ -263,7 +264,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             1060.,
             720.,
         ),
-        (WindowKind::HoverChart, "hover-chart.png", 620., 400.),
+        (WindowKind::HoverChart, "hover-chart.png", 540., 340.),
         (WindowKind::Constituents, "constituents.png", 920., 680.),
     ] {
         let mut cx = HeadlessAppContext::with_platform(
@@ -285,6 +286,47 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             "chart-month-cost-above.png" => {
                 scenario.chart.period = ChartPeriod::Month;
                 scenario.chart.cost = Some(2000.);
+            }
+            "chart-five-day.png" => {
+                scenario.chart.period = ChartPeriod::FiveDay;
+                scenario.chart.candles.clear();
+                scenario.chart.timeline.clear();
+                scenario.chart.timeline_sessions.clear();
+                scenario.chart.trade_periods.clear();
+                for day in [4, 7, 8] {
+                    let date = chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+                    let begin = date
+                        .and_hms_opt(9, 30, 0)
+                        .unwrap()
+                        .and_utc()
+                        .timestamp_millis()
+                        - 8 * 3600 * 1000;
+                    let end = begin + 60 * 60000;
+                    scenario.chart.timeline_sessions.push(TimelineSession {
+                        date: date.to_string(),
+                        begin_ms: begin,
+                        end_ms: end,
+                        previous_close: Some(1430.),
+                    });
+                    scenario.chart.trade_periods.push(ChartTradePeriod {
+                        begin_ms: begin,
+                        end_ms: end,
+                    });
+                    scenario
+                        .chart
+                        .timeline
+                        .extend((0..60).map(|index| TimelinePoint {
+                            timestamp: begin + index * 60000,
+                            label: format!(
+                                "12-{day:02} {:02}:{:02}",
+                                9 + (30 + index) / 60,
+                                (30 + index) % 60
+                            ),
+                            price: 1430. + day as f64 + (index as f64 / 4.).sin() * 8.,
+                            average: Some(1430.),
+                            volume: 10000.,
+                        }));
+                }
             }
             "chart-timeline-api-extrema.png" => {
                 scenario.chart.period = ChartPeriod::Timeline;
@@ -703,6 +745,18 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             WindowKind::Chart => {
                 cx.update_window(handle, |_, window, cx| {
                     window.click(("chart-period", 2usize), cx)
+                })?;
+                assert!(
+                    std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                        command,
+                        UiCommand::SetChartPeriod {
+                            period: ChartPeriod::FiveDay,
+                            hover: false
+                        }
+                    ))
+                );
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(("chart-period", 3usize), cx)
                 })?;
                 assert!(
                     std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(

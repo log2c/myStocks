@@ -161,6 +161,147 @@ fn futures_timeline_extrema_require_proven_natural_dates_for_overnight_stamps() 
 }
 
 #[test]
+fn timeline_days_select_recent_five_sorted_and_preserve_daily_projection() {
+    let mut raw = timeline("600519", 20260821, []);
+    raw.days.clear();
+    for date in [20260820, 20260814, 20260821, 20260817, 20260819, 20260818] {
+        let mut day = timeline("600519", date, [(570, 101.0, 100.0, 7)])
+            .days
+            .remove(0);
+        day.previous_close = Some(f64::from(date % 100));
+        raw.days.push(day);
+    }
+    raw.snapshot = Some(timeline_snapshot(
+        Some("2026-08-21 15:00:00"),
+        Some(110.0),
+        Some(90.0),
+    ));
+    let result = projection::timeline_days(&raw, 5).unwrap();
+    assert_eq!(result.len(), 5);
+    assert_eq!(result[0].date, datetime("2026-08-17 00:00:00").date());
+    assert!(result.windows(2).all(|days| days[0].date < days[1].date));
+    for projected in &result {
+        let mut single = raw.clone();
+        single.days.retain(|day| day.date == Some(projected.date));
+        assert_eq!(*projected, projection::timeline(&single).unwrap());
+    }
+    assert_eq!(result[0].previous_close, Some(17.0));
+    assert_eq!((result[0].high, result[0].low), (None, None));
+    assert_eq!((result[4].high, result[4].low), (Some(110.0), Some(90.0)));
+    assert_eq!(projection::timeline_days(&raw, 1).unwrap(), result[4..]);
+    assert_eq!(projection::timeline(&raw).unwrap(), result[4]);
+}
+
+#[test]
+fn timeline_days_merge_duplicates_and_skip_empty_or_unusable_dates() {
+    let mut raw = timeline("600519", 20260821, [(571, 102.0, 101.0, 8)]);
+    raw.days
+        .extend(timeline("600519", 20260820, [(570, 99.0, 98.0, 3)]).days);
+    let duplicates = [(570, 101.0, 100.0, 7), (571, 999.0, 999.0, 99)];
+    raw.days
+        .extend(timeline("600519", 20260821, duplicates).days);
+    raw.days.last_mut().unwrap().previous_close = None;
+    raw.days.extend(timeline("600519", 20260824, []).days);
+    let invalid = [
+        (570, 0.0, 0.0, 0),
+        (571, f32::NAN, 0.0, 0),
+        (572, f32::INFINITY, 0.0, 0),
+        (573, 101.0, 100.0, 0),
+    ];
+    raw.days.extend(timeline("600519", 20260825, invalid).days);
+    raw.days.last_mut().unwrap().ticks.last_mut().unwrap().time = None;
+    raw.days
+        .extend(timeline("600519", 0, [(570, 200.0, 100.0, 7)]).days);
+    let result = projection::timeline_days(&raw, 5).unwrap();
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0].date, datetime("2026-08-20 00:00:00").date());
+    assert_eq!(result[1].points.len(), 2);
+    assert_eq!(result[1].previous_close, Some(100.0));
+    assert_eq!(
+        (result[1].points[0].price, result[1].points[1].price),
+        (101.0, 102.0)
+    );
+    assert_eq!(result[1].points[1].volume, 8);
+    raw.days
+        .retain(|day| !result.iter().any(|value| Some(value.date) == day.date));
+    assert!(projection::timeline_days(&raw, 5).unwrap().is_empty());
+    raw.days.clear();
+    assert!(projection::timeline_days(&raw, 5).unwrap().is_empty());
+}
+
+#[test]
+fn timeline_days_futures_keep_per_day_overnight_points_and_periods() {
+    let ticks = [1260, 0, 540].map(|m| (m, 101.0, 100.0, 7));
+    let mut raw = timeline("600519", 20260824, ticks);
+    raw.symbol = Symbol::extended(30, "AGL8").unwrap();
+    let prior = [1260, 0, 540].map(|m| (m, 99.0, 98.0, 3));
+    raw.days.extend(timeline("600519", 20260821, prior).days);
+    raw.days[1].previous_close = Some(98.0);
+    raw.snapshot = Some(timeline_snapshot(
+        Some("2026-08-21 21:00:00"),
+        Some(110.0),
+        Some(90.0),
+    ));
+    let result = projection::timeline_days(&raw, 5).unwrap();
+    assert_eq!(result.len(), 2);
+    for projected in &result {
+        let mut single = raw.clone();
+        single.days.retain(|day| day.date == Some(projected.date));
+        assert_eq!(*projected, projection::timeline(&single).unwrap());
+        assert_eq!(projected.points.len(), 3);
+        assert!(!projected.trade_periods.is_empty());
+    }
+    assert_eq!(result[0].previous_close, Some(98.0));
+    assert_eq!(result[1].points[0].time, datetime("2026-08-21 21:00:00"));
+    assert_eq!(result[1].points[1].time, datetime("2026-08-22 00:00:00"));
+    assert_eq!(result[1].points[2].time, datetime("2026-08-24 09:00:00"));
+    assert_eq!((result[0].high, result[1].high), (None, Some(110.0)));
+}
+
+#[test]
+fn timeline_days_propagate_calendar_errors() {
+    for (code, date) in [("UNKNOWNL8", 20260824), ("AGL8", 20280103)] {
+        let mut raw = timeline("600519", date, [(1260, 101.0, 100.0, 7)]);
+        raw.symbol = Symbol::extended(30, code).unwrap();
+        assert!(matches!(
+            projection::timeline_days(&raw, 5),
+            Err(Error::Data(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn timeline_days_public_request_view_validates_range_and_honors_cancellation() {
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let client = TdxClient::new(Config::default())
+        .unwrap()
+        .with_request_options(RequestOptions {
+            cancellation,
+            timeout: Some(std::time::Duration::from_millis(1)),
+        });
+    let raw = timeline("600519", 20260821, []);
+    for days in [0u16, 6, u16::MAX] {
+        assert!(matches!(
+            client.timeline_days(&raw.symbol, days).await,
+            Err(Error::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            projection::timeline_days(&raw, usize::from(days)),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+    assert!(matches!(
+        projection::timeline_days(&raw, usize::MAX),
+        Err(Error::InvalidRequest(_))
+    ));
+    for days in [1u16, 5u16] {
+        let result: Result<Vec<Timeline>> = client.timeline_days(&raw.symbol, days).await;
+        assert!(matches!(result, Err(Error::Cancelled)));
+    }
+}
+
+#[test]
 fn legacy_timeline_json_defaults_missing_extrema_to_unknown() {
     let old_json = serde_json::json!({
         "symbol": symbol("600519"),

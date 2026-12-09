@@ -276,7 +276,7 @@ impl Services {
         }
         let symbol = mapping::symbol(&item.security)?;
         let config = self.config();
-        let ttl = Duration::from_secs(if period == ChartPeriod::Timeline {
+        let ttl = Duration::from_secs(if period.is_timeline() {
             config.refresh.timeline_chart_refresh_secs.clamp(1, 3600)
         } else {
             config.refresh.daily_kline_refresh_secs.clamp(1, 300)
@@ -296,22 +296,33 @@ impl Services {
             timeout: Some(Duration::from_secs(35)),
         });
         let request = async {
-            if period == ChartPeriod::Timeline {
-                let timeline = client.timeline(&symbol).await.map_err(mapping::tdx_error)?;
-                Ok(mapping::timeline(timeline))
-            } else {
-                let series = client
-                    .klines(
-                        &symbol,
-                        tdx::KlineRequest {
-                            period: mapping::kline_period(period),
-                            count: 1049,
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(mapping::tdx_error)?;
-                mapping::klines(series)
+            match period {
+                ChartPeriod::Timeline => {
+                    let timeline = client.timeline(&symbol).await.map_err(mapping::tdx_error)?;
+                    Ok(mapping::timeline(timeline))
+                }
+                ChartPeriod::FiveDay => {
+                    // 五日分时有独立 API；不能走协议值为 5 的 Weekly K 线。
+                    let days = client
+                        .timeline_days(&symbol, 5u16)
+                        .await
+                        .map_err(mapping::tdx_error)?;
+                    Ok(mapping::timeline_days(days))
+                }
+                ChartPeriod::Day | ChartPeriod::Week | ChartPeriod::Month => {
+                    let series = client
+                        .klines(
+                            &symbol,
+                            tdx::KlineRequest {
+                                period: mapping::kline_period(period),
+                                count: 1049,
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(mapping::tdx_error)?;
+                    mapping::klines(series)
+                }
             }
         };
         let data = tokio::select! { biased;

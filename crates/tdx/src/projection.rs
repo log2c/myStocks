@@ -139,6 +139,56 @@ pub fn timeline(raw: &RawTimeline) -> Result<Timeline> {
         trade_periods,
     })
 }
+/// Project the latest 1..=5 usable server trading dates, oldest first.
+/// Merge duplicate date entries; the last valid previous close and the first
+/// valid tick at each time win. Only NoData is skipped; calendar errors propagate.
+/// An entirely empty/unusable reply returns an empty vector.
+pub fn timeline_days(raw: &RawTimeline, max_days: usize) -> Result<Vec<Timeline>> {
+    if !(1..=5).contains(&max_days) {
+        return Err(Error::InvalidRequest("timeline days must be 1..=5".into()));
+    }
+    let mut days = std::collections::BTreeMap::<chrono::NaiveDate, RawTimelineDay>::new();
+    for day in &raw.days {
+        let Some(date) = day.date else {
+            continue;
+        };
+        let merged = days.entry(date).or_insert_with(|| RawTimelineDay {
+            date: Some(date),
+            previous_close: None,
+            ticks: Vec::new(),
+        });
+        if let Some(previous) = day.previous_close.filter(|v| v.is_finite() && *v > 0.0) {
+            merged.previous_close = Some(previous);
+        }
+        merged.ticks.extend(
+            day.ticks
+                .iter()
+                .filter(|tick| tick.price.is_some_and(|v| v.is_finite() && v > 0.0))
+                .cloned(),
+        );
+    }
+    let mut single = RawTimeline {
+        symbol: raw.symbol.clone(),
+        page_size: raw.page_size,
+        total: raw.total,
+        days: Vec::new(),
+        snapshot: raw.snapshot.clone(),
+    };
+    let mut timelines = Vec::new();
+    for day in days.into_values() {
+        single.days.clear();
+        single.days.push(day);
+        match timeline(&single) {
+            Ok(projected) => timelines.push(projected),
+            Err(Error::NoData(_)) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let excess = timelines.len().saturating_sub(max_days);
+    timelines.drain(..excess);
+    Ok(timelines)
+}
+
 pub fn volume_in_shares(volume: f64, period: KlinePeriod, lots: bool) -> Option<f64> {
     let scale = if period == KlinePeriod::Daily {
         1.0

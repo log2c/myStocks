@@ -202,8 +202,23 @@ pub enum ChartPeriod {
     #[default]
     Timeline,
     Day,
+    FiveDay,
     Week,
     Month,
+}
+
+impl ChartPeriod {
+    pub const fn is_timeline(self) -> bool {
+        matches!(self, Self::Timeline | Self::FiveDay)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TimelineSession {
+    pub date: String,
+    pub begin_ms: i64,
+    pub end_ms: i64,
+    pub previous_close: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -277,6 +292,8 @@ pub struct ChartView {
     pub period: ChartPeriod,
     pub timeline: Vec<TimelinePoint>,
     pub trade_periods: Vec<ChartTradePeriod>,
+    #[serde(default)]
+    pub timeline_sessions: Vec<TimelineSession>,
     #[serde(default)]
     pub timeline_high: Option<f64>,
     #[serde(default)]

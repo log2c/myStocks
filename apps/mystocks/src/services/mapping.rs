@@ -2,7 +2,10 @@
 
 use mystocks_application::{
     ports::{ChartData, ServiceError, ServiceResult},
-    ui::{Candle, Cell, ChartPeriod, ChartTradePeriod, QuoteRow, RankedRow, TimelinePoint, Tone},
+    ui::{
+        Candle, Cell, ChartPeriod, ChartTradePeriod, QuoteRow, RankedRow, TimelinePoint,
+        TimelineSession, Tone,
+    },
 };
 use mystocks_domain::{
     Config, MarketBreadthCounts, MarketFamily, QuotePatch, QuoteSnapshot, SecurityId, WatchItem,
@@ -163,6 +166,52 @@ pub(super) fn timeline(value: tdx::Timeline) -> ChartData {
             .collect(),
         ..ChartData::default()
     }
+}
+
+/// 多日只聚合真实返回的数据；每日映射仍由单日分时负责。
+pub(super) fn timeline_days(mut values: Vec<tdx::Timeline>) -> ChartData {
+    values.sort_by_key(|value| value.date);
+    let mut result = ChartData::default();
+    for (index, value) in values.into_iter().enumerate() {
+        let date = value.date.format("%Y-%m-%d").to_string();
+        // 使用点自己的自然日，不能用期货交易日覆盖夜盘日期。
+        let labels: Vec<_> = value
+            .points
+            .iter()
+            .map(|point| point.time.format("%m-%d %H:%M").to_string())
+            .collect();
+        let mut day = timeline(value);
+        if index == 0 {
+            result.pre_close = day.pre_close;
+        }
+        let begin = day
+            .trade_periods
+            .first()
+            .map(|period| period.begin_ms)
+            .or_else(|| day.timeline.first().map(|point| point.timestamp));
+        let end = day
+            .trade_periods
+            .last()
+            .map(|period| period.end_ms)
+            .or_else(|| day.timeline.last().map(|point| point.timestamp));
+        if let Some((begin_ms, end_ms)) = begin.zip(end) {
+            result.timeline_sessions.push(TimelineSession {
+                date,
+                begin_ms,
+                end_ms,
+                previous_close: day.pre_close,
+            });
+        }
+        for (point, label) in day.timeline.iter_mut().zip(labels) {
+            point.label = label;
+        }
+        result.timeline.extend(day.timeline);
+        result.trade_periods.extend(day.trade_periods);
+    }
+    // 单日快照 high/low 不是五日极值，UI 从全部实际价格点回退。
+    result.timeline_high = None;
+    result.timeline_low = None;
+    result
 }
 
 pub(super) fn klines(value: tdx::KlineSeries) -> ServiceResult<ChartData> {
@@ -462,6 +511,37 @@ mod tests {
             result.timeline[0].timestamp,
             datetime.and_utc().timestamp_millis() - 8 * 3600 * 1000
         );
+    }
+
+    #[test]
+    fn five_day_mapping_preserves_sessions_and_first_previous_close() {
+        let day = |date: chrono::NaiveDate, previous_close, price| tdx::Timeline {
+            symbol: tdx::Symbol::main(1, "600519").unwrap(),
+            date,
+            previous_close: Some(previous_close),
+            high: Some(price + 10.),
+            low: Some(price - 10.),
+            trade_periods: Vec::new(),
+            points: vec![tdx::TimelinePoint {
+                time: date.and_hms_opt(9, 30, 0).unwrap(),
+                price,
+                average: None,
+                volume: 1,
+            }],
+        };
+        let friday = chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let monday = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let result = timeline_days(vec![day(monday, 110., 115.), day(friday, 100., 105.)]);
+        assert_eq!(result.pre_close, Some(100.));
+        assert_eq!(result.timeline_sessions.len(), 2);
+        assert_eq!(result.timeline_sessions[0].date, "2026-12-04");
+        assert_eq!(result.timeline_sessions[1].previous_close, Some(110.));
+        assert_eq!(result.trade_periods.len(), 4);
+        assert_eq!(result.timeline[0].label, "12-04 09:30");
+        assert_eq!(result.timeline[1].label, "12-07 09:30");
+        assert_eq!(result.timeline_high, None);
+        assert_eq!(result.timeline_low, None);
+        assert!(result.timeline_sessions[1].begin_ms > result.timeline_sessions[0].end_ms);
     }
 
     #[test]

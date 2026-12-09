@@ -772,6 +772,7 @@ impl Runtime {
                 };
                 chart.period = period;
                 chart.timeline.clear();
+                chart.timeline_sessions.clear();
                 chart.timeline_high = None;
                 chart.timeline_low = None;
                 chart.candles.clear();
@@ -1231,7 +1232,7 @@ impl Runtime {
         } else {
             &self.state.chart
         };
-        Duration::from_secs(if chart.period == ChartPeriod::Timeline {
+        Duration::from_secs(if chart.period.is_timeline() {
             self.config.refresh.timeline_chart_refresh_secs.max(1)
         } else {
             self.config.refresh.daily_kline_refresh_secs.max(1)
@@ -2264,6 +2265,7 @@ impl Runtime {
                 match result {
                     Ok(data) => {
                         chart.timeline = data.timeline;
+                        chart.timeline_sessions = data.timeline_sessions;
                         chart.timeline_high = data.timeline_high;
                         chart.timeline_low = data.timeline_low;
                         chart.trade_periods = data.trade_periods;

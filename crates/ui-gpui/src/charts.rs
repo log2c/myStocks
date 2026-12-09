@@ -55,19 +55,19 @@ impl AppView {
         self.chart_state.update(&chart);
         let hover = self.kind == WindowKind::HoverChart;
         let latest_index = chart.candles.len().checked_sub(1);
-        let latest_price = if chart.period == ChartPeriod::Timeline {
+        let latest_price = if chart.period.is_timeline() {
             chart.timeline.last().map(|point| point.price)
         } else {
             chart.candles.last().map(|bar| bar.close)
         };
-        let reference = if chart.period == ChartPeriod::Timeline {
+        let reference = if chart.period.is_timeline() {
             chart.pre_close
         } else {
             latest_index.and_then(|index| candle_reference(&chart, index))
         };
         let change = chart_change(latest_price, reference);
         let (period_label, change_label) = chart_period_labels(chart.period);
-        let selected = (chart.period != ChartPeriod::Timeline)
+        let selected = (!chart.period.is_timeline())
             .then(|| {
                 self.chart_state
                     .hover
@@ -132,8 +132,8 @@ impl AppView {
                                     .v_flex()
                                     .flex_shrink_0()
                                     .child(div().text_xs().text_color(rgb(MUTED)).child(
-                                        if chart.period == ChartPeriod::Timeline {
-                                            "最新价 · 分时".to_string()
+                                        if chart.period.is_timeline() {
+                                            format!("最新价 · {period_label}")
                                         } else {
                                             format!("最新价 · 最新{period_label}收盘")
                                         },
@@ -187,6 +187,7 @@ impl AppView {
                         [
                             (ChartPeriod::Timeline, "分时"),
                             (ChartPeriod::Day, "日 K"),
+                            (ChartPeriod::FiveDay, "五日分时"),
                             (ChartPeriod::Week, "周 K"),
                             (ChartPeriod::Month, "月 K"),
                         ]
@@ -215,10 +216,10 @@ impl AppView {
                     ),
             )
             .child(chart_summary(&chart, hover))
-            .when(chart.period != ChartPeriod::Timeline, |this| {
+            .when(!chart.period.is_timeline(), |this| {
                 this.child(chart_selection(&chart, selected, hover))
             });
-        let has_data = if chart.period == ChartPeriod::Timeline {
+        let has_data = if chart.period.is_timeline() {
             !chart.timeline.is_empty()
         } else {
             !chart.candles.is_empty()
@@ -330,7 +331,7 @@ impl AppView {
                     }
                 }))
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                    if this.current_chart().period == ChartPeriod::Timeline {
+                    if this.current_chart().period.is_timeline() {
                         return;
                     }
                     let delta = event.delta.pixel_delta(px(26.));
@@ -358,7 +359,7 @@ impl AppView {
                 }))
                 .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                     let chart = this.current_chart();
-                    if chart.period == ChartPeriod::Timeline {
+                    if chart.period.is_timeline() {
                         return;
                     }
                     let total = chart.candles.len();
@@ -393,6 +394,7 @@ fn chart_period_labels(period: ChartPeriod) -> (&'static str, &'static str) {
     match period {
         ChartPeriod::Timeline => ("分时", "日涨幅"),
         ChartPeriod::Day => ("日 K", "日涨幅"),
+        ChartPeriod::FiveDay => ("五日分时", "五日涨幅"),
         ChartPeriod::Week => ("周 K", "周涨幅"),
         ChartPeriod::Month => ("月 K", "月涨幅"),
     }
@@ -419,7 +421,7 @@ fn candle_reference(chart: &ChartView, index: usize) -> Option<f64> {
             .filter(|value| value.is_finite() && *value > 0.)
             .or(previous),
         ChartPeriod::Week | ChartPeriod::Month => previous,
-        ChartPeriod::Timeline => chart.pre_close,
+        ChartPeriod::Timeline | ChartPeriod::FiveDay => chart.pre_close,
     }
     .filter(|value| value.is_finite() && *value > 0.)
 }
@@ -434,9 +436,10 @@ fn chart_change_color(chart: &ChartView, change: Option<f64>) -> Hsla {
 }
 
 fn chart_latest_label(chart: &ChartView) -> String {
-    if chart.period == ChartPeriod::Timeline {
+    if chart.period.is_timeline() {
         format!(
-            "最新分时 · {}",
+            "最新{} · {}",
+            chart_period_labels(chart.period).0,
             chart
                 .timeline
                 .last()
@@ -473,8 +476,14 @@ fn chart_metrics(values: Vec<(&'static str, String)>) -> Div {
 
 fn timeline_price_extrema(chart: &ChartView) -> (Option<f64>, Option<f64>) {
     let positive = |value: f64| value.is_finite() && value > 0.;
-    let mut high = chart.timeline_high.filter(|value| positive(*value));
-    let mut low = chart.timeline_low.filter(|value| positive(*value));
+    let (mut high, mut low) = if chart.period == ChartPeriod::FiveDay {
+        (None, None)
+    } else {
+        (
+            chart.timeline_high.filter(|value| positive(*value)),
+            chart.timeline_low.filter(|value| positive(*value)),
+        )
+    };
     if matches!((high, low), (Some(high), Some(low)) if high < low) {
         high = None;
         low = None;
@@ -516,12 +525,16 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
         .len()
         .checked_sub(1)
         .and_then(|index| candle_reference(chart, index));
-    let mut metrics = if chart.period == ChartPeriod::Timeline {
+    let mut metrics = if chart.period.is_timeline() {
         let (high, low) = timeline_price_extrema(chart);
+        let five_day = chart.period == ChartPeriod::FiveDay;
         vec![
-            ("昨收", number(chart.pre_close, 3)),
-            ("当日高", number(high, 3)),
-            ("当日低", number(low, 3)),
+            (
+                if five_day { "基准前收" } else { "昨收" },
+                number(chart.pre_close, 3),
+            ),
+            (if five_day { "区间高" } else { "当日高" }, number(high, 3)),
+            (if five_day { "区间低" } else { "当日低" }, number(low, 3)),
             (
                 "最新均价",
                 number(chart.timeline.last().and_then(|p| p.average), 3),
@@ -536,7 +549,7 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
         ]
     };
     if !compact {
-        if chart.period == ChartPeriod::Timeline {
+        if chart.period.is_timeline() {
             metrics.push((
                 "最新分钟量",
                 amount(chart.timeline.last().map(|p| p.volume)),
@@ -561,7 +574,7 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
             ]);
         }
     }
-    let latest_price = if chart.period == ChartPeriod::Timeline {
+    let latest_price = if chart.period.is_timeline() {
         chart.timeline.last().map(|point| point.price)
     } else {
         latest.map(|bar| bar.close)
@@ -670,7 +683,12 @@ fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) ->
 }
 
 fn chart_footer(chart: &ChartView, state: &ChartState, compact: bool) -> Stateful<Div> {
-    let hint = if chart.period == ChartPeriod::Timeline {
+    let hint = if chart.period == ChartPeriod::FiveDay {
+        format!(
+            "实际 {} 个交易日 · 价格线 · 均价线 · 分钟量",
+            chart.timeline_sessions.len()
+        )
+    } else if chart.period.is_timeline() {
         "价格线 · 均价线 · 分钟量".to_string()
     } else if compact {
         format!(
@@ -729,36 +747,52 @@ fn chrono_time(timestamp: i64) -> Option<chrono::DateTime<chrono::FixedOffset>> 
         .map(|time| time.with_timezone(&mystocks_domain::china_offset()))
 }
 
-fn timeline_positions(chart: &ChartView) -> Vec<f32> {
-    let valid: Vec<_> = chart
+fn timeline_position(chart: &ChartView, timestamp: i64) -> Option<f32> {
+    let (elapsed, total) = chart
         .trade_periods
         .iter()
         .filter(|period| period.end_ms > period.begin_ms)
-        .collect();
-    let total = valid
-        .iter()
-        .map(|period| period.end_ms - period.begin_ms)
-        .sum::<i64>();
-    if total <= 0 {
-        let length = chart.timeline.len().saturating_sub(1).max(1) as f32;
-        return chart
-            .timeline
-            .iter()
-            .enumerate()
-            .map(|(index, _)| index as f32 / length)
-            .collect();
-    }
+        .fold((0_i64, 0_i64), |(elapsed, total), period| {
+            let duration = period.end_ms - period.begin_ms;
+            (
+                elapsed + (timestamp - period.begin_ms).clamp(0, duration),
+                total + duration,
+            )
+        });
+    (total > 0).then(|| (elapsed as f64 / total as f64).clamp(0., 1.) as f32)
+}
+
+fn timeline_positions(chart: &ChartView) -> Vec<f32> {
+    let length = chart.timeline.len().saturating_sub(1).max(1) as f32;
     chart
         .timeline
         .iter()
-        .map(|point| {
-            let elapsed = valid
-                .iter()
-                .map(|period| {
-                    (point.timestamp - period.begin_ms).clamp(0, period.end_ms - period.begin_ms)
-                })
-                .sum::<i64>();
-            (elapsed as f64 / total as f64).clamp(0., 1.) as f32
+        .enumerate()
+        .map(|(index, point)| {
+            timeline_position(chart, point.timestamp).unwrap_or(index as f32 / length)
+        })
+        .collect()
+}
+
+/// 日期标签与点共用压缩后的坐标；无交易区间时回退到实际点。
+fn timeline_session_positions(chart: &ChartView, positions: &[f32]) -> Vec<(f32, f32)> {
+    chart
+        .timeline_sessions
+        .iter()
+        .map(|session| {
+            let first = chart.timeline.iter().position(|point| {
+                point.timestamp >= session.begin_ms && point.timestamp <= session.end_ms
+            });
+            let last = chart.timeline.iter().rposition(|point| {
+                point.timestamp >= session.begin_ms && point.timestamp <= session.end_ms
+            });
+            let begin = timeline_position(chart, session.begin_ms)
+                .or_else(|| first.and_then(|index| positions.get(index).copied()))
+                .unwrap_or(0.);
+            let end = timeline_position(chart, session.end_ms)
+                .or_else(|| last.and_then(|index| positions.get(index).copied()))
+                .unwrap_or(begin);
+            (begin, end)
         })
         .collect()
 }
@@ -782,8 +816,10 @@ fn price_axis_range(
     mut high: f64,
     cost: Option<f64>,
 ) -> (f64, f64) {
-    if period != ChartPeriod::Timeline
-        && let Some(cost) = cost.filter(|value| value.is_finite() && *value > 0.)
+    if matches!(
+        period,
+        ChartPeriod::Day | ChartPeriod::Week | ChartPeriod::Month
+    ) && let Some(cost) = cost.filter(|value| value.is_finite() && *value > 0.)
     {
         low = low.min(cost);
         high = high.max(cost);
@@ -825,7 +861,7 @@ fn paint_chart(
         .skip(state.view.start)
         .take(state.view.count)
         .collect();
-    let (low, high) = if chart.period == ChartPeriod::Timeline {
+    let (low, high) = if chart.period.is_timeline() {
         let (low, high) = timeline_data_range(chart);
         if let Some(close) = chart.pre_close.filter(|close| *close > 0.) {
             let mut range = (high - close)
@@ -857,7 +893,7 @@ fn paint_chart(
     };
     let (low, high) = price_axis_range(chart.period, low, high, chart.cost);
     let y = |price: f64| y1 - px(((price - low) / (high - low)) as f32 * plot_height);
-    if chart.period == ChartPeriod::Timeline {
+    if chart.period.is_timeline() {
         for step in 0..=4 {
             let py = y0 + px(plot_height * step as f32 / 4.);
             line(
@@ -887,11 +923,55 @@ fn paint_chart(
             .unwrap_or(1.)
             .max(1.);
         let x = |index: usize| x0 + px(plot_width * positions.get(index).copied().unwrap_or(0.));
+        if chart.period == ChartPeriod::FiveDay {
+            for (index, (session, (begin, end))) in chart
+                .timeline_sessions
+                .iter()
+                .zip(timeline_session_positions(chart, &positions))
+                .enumerate()
+            {
+                let left = x0 + px(plot_width * begin);
+                if index > 0 {
+                    line(
+                        window,
+                        point(left, y0),
+                        point(left, vol_bottom),
+                        rgba(chart.style.grid).into(),
+                        1.,
+                    );
+                }
+                let label_offset =
+                    (plot_width * (begin + end) / 2. - 16.).clamp(0., (plot_width - 34.).max(0.));
+                text(
+                    window,
+                    cx,
+                    point(x0 + px(label_offset), vol_bottom + px(5.)),
+                    session.date.get(5..).unwrap_or(&session.date).to_string(),
+                    rgba(chart.style.foreground).into(),
+                );
+            }
+        }
         let mut previous = None;
         let mut previous_average = None;
         let mut previous_price = chart.pre_close;
         let mut previous_up = true;
+        let mut current_session = None;
         for (index, point_data) in chart.timeline.iter().enumerate() {
+            if chart.period == ChartPeriod::FiveDay {
+                let session = chart.timeline_sessions.iter().position(|session| {
+                    point_data.timestamp >= session.begin_ms
+                        && point_data.timestamp <= session.end_ms
+                });
+                if session != current_session {
+                    // 每日均价重新累计，避免跨日连线和沿用前一日量柱基准。
+                    previous = None;
+                    previous_average = None;
+                    previous_price =
+                        session.and_then(|index| chart.timeline_sessions[index].previous_close);
+                    previous_up = true;
+                    current_session = session;
+                }
+            }
             let at = point(x(index), y(point_data.price));
             if let Some(last) = previous {
                 line(window, last, at, rgba(chart.style.price).into(), 1.6);

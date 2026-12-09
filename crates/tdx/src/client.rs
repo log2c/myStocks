@@ -727,6 +727,37 @@ impl TdxClient {
         projection::timeline(&raw)
     }
 
+    /// Fetch the latest 1..=5 available trading sessions, oldest first.
+    /// Request options cover both transport and projection; missing sessions
+    /// are not synthesized and a reply with no usable sessions returns an empty vector.
+    pub async fn timeline_days(&self, symbol: &Symbol, days: u16) -> Result<Vec<Timeline>> {
+        let context = self.context();
+        let raw = self
+            .raw_timeline_in_lane(
+                symbol,
+                TimelineRequest { date: 0, days },
+                LaneKind::Hot,
+                &context,
+            )
+            .await?;
+        context
+            .run("project timeline days", async move {
+                if crate::calendar::is_domestic_future(symbol) {
+                    // Keep the embedded calendar's first load off Tokio's workers.
+                    tokio::task::spawn_blocking(move || {
+                        projection::timeline_days(&raw, usize::from(days))
+                    })
+                    .await
+                    .map_err(|error| {
+                        Error::Data(format!("futures timeline projection task failed: {error}"))
+                    })?
+                } else {
+                    projection::timeline_days(&raw, usize::from(days))
+                }
+            })
+            .await
+    }
+
     pub async fn raw_klines(&self, symbol: &Symbol, query: KlineRequest) -> Result<RawKlines> {
         self.raw_klines_with_context(symbol, query, &self.context())
             .await

@@ -2202,6 +2202,72 @@ async fn timeline_extrema_refresh_clear_and_cost_survives_all_kline_periods() {
 }
 
 #[tokio::test]
+async fn five_day_sessions_reach_both_chart_windows_and_clear_on_period_change() {
+    for hover in [false, true] {
+        let mock = Mock::new();
+        let (bridge, task) = ready(&mock, false).await;
+        let selected = |snapshot: &AppSnapshot| {
+            if hover {
+                snapshot.hover_chart.clone()
+            } else {
+                snapshot.chart.clone()
+            }
+        };
+        let response = mock.hold_chart();
+        bridge
+            .send_async(UiCommand::OpenChart {
+                code: "600519".into(),
+                name: "Moutai".into(),
+                period: ChartPeriod::FiveDay,
+                hover,
+            })
+            .await
+            .unwrap();
+        wait_for(&bridge, |snapshot| selected(snapshot).loading).await;
+        response
+            .send(Ok(ChartData {
+                timeline_sessions: vec![
+                    TimelineSession {
+                        date: "2026-12-04".into(),
+                        begin_ms: 1,
+                        end_ms: 2,
+                        previous_close: Some(10.),
+                    },
+                    TimelineSession {
+                        date: "2026-12-07".into(),
+                        begin_ms: 3,
+                        end_ms: 4,
+                        previous_close: Some(11.),
+                    },
+                ],
+                pre_close: Some(10.),
+                ..Default::default()
+            }))
+            .unwrap();
+        let snapshot = wait_for(&bridge, |snapshot| {
+            !selected(snapshot).loading && selected(snapshot).timeline_sessions.len() == 2
+        })
+        .await;
+        assert_eq!(selected(&snapshot).timeline_sessions[1].date, "2026-12-07");
+        let next = mock.hold_chart();
+        bridge
+            .send_async(UiCommand::SetChartPeriod {
+                period: ChartPeriod::Day,
+                hover,
+            })
+            .await
+            .unwrap();
+        wait_for(&bridge, |snapshot| {
+            selected(snapshot).loading && selected(snapshot).timeline_sessions.is_empty()
+        })
+        .await;
+        next.send(Ok(ChartData::default())).unwrap();
+        wait_for(&bridge, |snapshot| !selected(snapshot).loading).await;
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
 async fn switching_chart_period_cancels_loading_request_and_rejects_late_completion() {
     let mock = Mock::new();
     let (bridge, task) = ready(&mock, false).await;
