@@ -192,7 +192,7 @@ impl AppView {
                         [
                             (ChartPeriod::Timeline, "分时"),
                             (ChartPeriod::Day, "日 K"),
-                            (ChartPeriod::FiveDay, "五日分时"),
+                            (ChartPeriod::FiveDay, "5日"),
                             (ChartPeriod::Week, "周 K"),
                             (ChartPeriod::Month, "月 K"),
                         ]
@@ -220,7 +220,9 @@ impl AppView {
                             .child(chart_latest_label(&chart)),
                     ),
             )
-            .child(chart_summary(&chart, hover))
+            .when(chart.period.is_timeline() || chart.cost.is_some(), |this| {
+                this.child(chart_summary(&chart, hover))
+            })
             .when(!chart.period.is_timeline(), |this| {
                 this.child(chart_selection(&chart, selected, hover))
             });
@@ -399,7 +401,7 @@ fn chart_period_labels(period: ChartPeriod) -> (&'static str, &'static str) {
     match period {
         ChartPeriod::Timeline => ("分时", "日涨幅"),
         ChartPeriod::Day => ("日 K", "日涨幅"),
-        ChartPeriod::FiveDay => ("五日分时", "五日涨幅"),
+        ChartPeriod::FiveDay => ("5日", "5日涨幅"),
         ChartPeriod::Week => ("周 K", "周涨幅"),
         ChartPeriod::Month => ("月 K", "月涨幅"),
     }
@@ -525,11 +527,6 @@ fn timeline_data_range(chart: &ChartView) -> (f64, f64) {
 
 fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
     let latest = chart.candles.last();
-    let reference = chart
-        .candles
-        .len()
-        .checked_sub(1)
-        .and_then(|index| candle_reference(chart, index));
     let mut metrics = if chart.period.is_timeline() {
         let (high, low) = timeline_price_extrema(chart);
         let five_day = chart.period == ChartPeriod::FiveDay;
@@ -546,38 +543,13 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
             ),
         ]
     } else {
-        vec![
-            ("周期高", number(latest.map(|bar| bar.high), 3)),
-            ("周期低", number(latest.map(|bar| bar.low), 3)),
-            ("周期成交额", amount(latest.and_then(|bar| bar.amount))),
-            ("周期换手", percent(latest.and_then(|bar| bar.turnover))),
-        ]
+        Vec::new()
     };
-    if !compact {
-        if chart.period.is_timeline() {
-            metrics.push((
-                "最新分钟量",
-                amount(chart.timeline.last().map(|p| p.volume)),
-            ));
-        } else {
-            metrics.extend([
-                ("周期开盘", number(latest.map(|bar| bar.open), 3)),
-                ("周期成交量", amount(latest.map(|bar| bar.volume))),
-                (
-                    "周期振幅",
-                    percent(latest.and_then(|bar| {
-                        mystocks_domain::amplitude_pct(Some(bar.high), Some(bar.low), reference)
-                    })),
-                ),
-                (
-                    "按最新价总市值",
-                    amount(mystocks_domain::market_value(
-                        latest.map(|bar| bar.close),
-                        chart.total_shares,
-                    )),
-                ),
-            ]);
-        }
+    if !compact && chart.period.is_timeline() {
+        metrics.push((
+            "最新分钟量",
+            amount(chart.timeline.last().map(|p| p.volume)),
+        ));
     }
     let latest_price = if chart.period.is_timeline() {
         chart.timeline.last().map(|point| point.price)
@@ -592,7 +564,9 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
         .py_2()
         .gap_1()
         .when(compact, |this| this.px_3().py_1())
-        .child(chart_metrics(metrics))
+        .when(chart.period.is_timeline(), |this| {
+            this.child(chart_metrics(metrics))
+        })
         .when(chart.cost.is_some(), |this| {
             this.child(
                 div()
