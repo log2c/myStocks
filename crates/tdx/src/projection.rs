@@ -67,25 +67,22 @@ pub fn quote(raw: &RawQuote, now: NaiveDateTime) -> Quote {
         updated_at,
     }
 }
-fn timeline_snapshot_extrema(
-    raw: &RawTimeline,
-    selected_date: chrono::NaiveDate,
-) -> (Option<f64>, Option<f64>) {
-    let Some(snapshot) = raw.snapshot.as_ref() else {
-        return (None, None);
-    };
-    let Some(updated_at) = snapshot.updated_at else {
-        return (None, None);
-    };
+fn timeline_snapshot(raw: &RawTimeline, selected_date: chrono::NaiveDate) -> Option<&RawSnapshot> {
+    let snapshot = raw.snapshot.as_ref()?;
+    let updated_at = snapshot.updated_at?;
     let matches_date = if crate::calendar::is_domestic_future(&raw.symbol) {
         crate::calendar::timeline_datetime(&raw.symbol, selected_date, updated_at.time())
             .is_ok_and(|mapped| mapped == updated_at)
     } else {
         updated_at.date() == selected_date
     };
-    if !matches_date {
+    matches_date.then_some(snapshot)
+}
+
+fn timeline_snapshot_extrema(snapshot: Option<&RawSnapshot>) -> (Option<f64>, Option<f64>) {
+    let Some(snapshot) = snapshot else {
         return (None, None);
-    }
+    };
     let high = snapshot
         .high
         .filter(|value| value.is_finite() && *value > 0.0);
@@ -128,10 +125,12 @@ pub fn timeline(raw: &RawTimeline) -> Result<Timeline> {
     } else {
         Vec::new()
     };
-    let (high, low) = timeline_snapshot_extrema(raw, date);
+    let snapshot = timeline_snapshot(raw, date);
+    let (high, low) = timeline_snapshot_extrema(snapshot);
     Ok(Timeline {
         symbol: raw.symbol.clone(),
         date,
+        updated_at: snapshot.and_then(|snapshot| snapshot.updated_at),
         previous_close: day.previous_close.filter(|v| *v > 0.0),
         high,
         low,

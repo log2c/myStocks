@@ -11,6 +11,7 @@ pub use acceptance::render_acceptance;
 mod components;
 mod floating;
 mod market;
+mod quote_age;
 mod settings;
 mod windows;
 
@@ -72,6 +73,7 @@ struct AppView {
     sort_column: usize,
     sort_desc: bool,
     chart_state: charts::ChartState,
+    last_quote_age_second: Option<i64>,
     last_rect: Option<WindowRect>,
 }
 
@@ -138,6 +140,7 @@ impl AppView {
             sort_column: 0,
             sort_desc: true,
             chart_state: charts::ChartState::default(),
+            last_quote_age_second: None,
             last_rect: None,
         };
         cx.spawn(async move |this, cx| {
@@ -172,6 +175,31 @@ impl AppView {
                                 hover: true,
                             });
                         }
+                    }
+                    let chart_visible = match this.kind {
+                        WindowKind::Chart => this.snapshot.visibility.chart,
+                        WindowKind::HoverChart => this.snapshot.visibility.hover_chart,
+                        _ => false,
+                    };
+                    let quote_age_second = if chart_visible {
+                        let chart = this.current_chart();
+                        if chart.period.is_timeline() {
+                            chart
+                                .quote_updated_at_ms
+                                .filter(|timestamp| *timestamp > 0)
+                                .zip(quote_age::now_ms())
+                                .and_then(|(timestamp, now)| now.checked_sub(timestamp))
+                                .filter(|elapsed| *elapsed >= 0)
+                                .map(|elapsed| elapsed / 1000)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if this.last_quote_age_second != quote_age_second {
+                        this.last_quote_age_second = quote_age_second;
+                        cx.notify();
                     }
                 })?;
             }

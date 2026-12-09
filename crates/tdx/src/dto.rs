@@ -338,6 +338,8 @@ pub struct Timeline {
     pub symbol: Symbol,
     /// Server trading date; overnight point times may fall on earlier natural days.
     pub date: NaiveDate,
+    #[serde(default)]
+    pub updated_at: Option<NaiveDateTime>,
     pub previous_close: Option<f64>,
     #[serde(default)]
     pub high: Option<f64>,

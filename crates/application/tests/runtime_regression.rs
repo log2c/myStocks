@@ -2121,7 +2121,8 @@ async fn timeline_extrema_refresh_clear_and_cost_survives_all_kline_periods() {
                 snapshot.chart.clone()
             }
         };
-        let data = |high, low| ChartData {
+        let data = |high, low, quote_updated_at_ms| ChartData {
+            quote_updated_at_ms,
             timeline_high: high,
             timeline_low: low,
             timeline: vec![TimelinePoint {
@@ -2142,7 +2143,9 @@ async fn timeline_extrema_refresh_clear_and_cost_survives_all_kline_periods() {
             .await
             .unwrap();
         wait_for(&bridge, |snapshot| selected(snapshot).loading).await;
-        initial.send(Ok(data(Some(25.), Some(5.)))).unwrap();
+        initial
+            .send(Ok(data(Some(25.), Some(5.), Some(1_796_693_400_000))))
+            .unwrap();
         wait_for(&bridge, |snapshot| {
             let chart = selected(snapshot);
             !chart.loading
@@ -2151,19 +2154,42 @@ async fn timeline_extrema_refresh_clear_and_cost_survives_all_kline_periods() {
                 && chart.cost == Some(15.)
         })
         .await;
+        assert_eq!(
+            selected(&bridge.snapshot()).quote_updated_at_ms,
+            Some(1_796_693_400_000)
+        );
+        let failed = mock.hold_chart();
+        bridge.send_async(UiCommand::Refresh).await.unwrap();
+        wait_for(&bridge, |snapshot| selected(snapshot).loading).await;
+        failed
+            .send(Err(ServiceError::retryable("temporary chart failure")))
+            .unwrap();
+        wait_for(&bridge, |snapshot| {
+            !selected(snapshot).loading && selected(snapshot).error.is_some()
+        })
+        .await;
+        assert_eq!(
+            selected(&bridge.snapshot()).quote_updated_at_ms,
+            Some(1_796_693_400_000)
+        );
         let missing = mock.hold_chart();
         bridge.send_async(UiCommand::Refresh).await.unwrap();
         wait_for(&bridge, |snapshot| selected(snapshot).loading).await;
-        missing.send(Ok(data(None, None))).unwrap();
+        missing.send(Ok(data(None, None, None))).unwrap();
         wait_for(&bridge, |snapshot| {
             let chart = selected(snapshot);
-            !chart.loading && chart.timeline_high.is_none() && chart.timeline_low.is_none()
+            !chart.loading
+                && chart.timeline_high.is_none()
+                && chart.timeline_low.is_none()
+                && chart.quote_updated_at_ms.is_none()
         })
         .await;
         let again = mock.hold_chart();
         bridge.send_async(UiCommand::Refresh).await.unwrap();
         wait_for(&bridge, |snapshot| selected(snapshot).loading).await;
-        again.send(Ok(data(Some(25.), Some(5.)))).unwrap();
+        again
+            .send(Ok(data(Some(25.), Some(5.), Some(1_796_693_400_000))))
+            .unwrap();
         wait_for(&bridge, |snapshot| {
             selected(snapshot).timeline_high == Some(25.)
         })
@@ -2180,6 +2206,7 @@ async fn timeline_extrema_refresh_clear_and_cost_survives_all_kline_periods() {
                     && chart.period == period
                     && chart.timeline_high.is_none()
                     && chart.timeline_low.is_none()
+                    && chart.quote_updated_at_ms.is_none()
                     && chart.cost == Some(15.)
             })
             .await;
@@ -2305,12 +2332,14 @@ async fn switching_chart_period_cancels_loading_request_and_rejects_late_complet
         pre_close: Some(99.0),
         timeline_high: Some(999.0),
         timeline_low: Some(1.0),
+        quote_updated_at_ms: Some(1_796_693_400_000),
         ..ChartData::default()
     }));
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(bridge.snapshot().chart.pre_close, Some(20.0));
     assert_eq!(bridge.snapshot().chart.timeline_high, None);
     assert_eq!(bridge.snapshot().chart.timeline_low, None);
+    assert_eq!(bridge.snapshot().chart.quote_updated_at_ms, None);
     stop(bridge, task).await;
 }
 

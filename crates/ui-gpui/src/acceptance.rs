@@ -220,6 +220,8 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         pre_close: Some(1430.),
         cost: Some(1400.),
         total_shares: Some(125619.78),
+        // 固定的原始 API 行情时间；K 线即使有值也不显示年龄角标。
+        quote_updated_at_ms: Some(1_796_696_940_000),
         candles: (0..100)
             .map(|index| {
                 let open = 1400. + index as f64 * 0.4 + (index as f64 * 0.4).sin() * 16.;
@@ -345,6 +347,12 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             }
             _ => {}
         }
+        let quote_age_expected = matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
+            && if kind == WindowKind::HoverChart {
+                scenario.hover_chart.period.is_timeline()
+            } else {
+                scenario.chart.period.is_timeline()
+            };
         let state = Arc::new(scenario.clone());
         let (bridge, mut commands, _publisher) = UiBridge::channel(scenario, 64);
         let pending = cx.update(|cx| {
@@ -385,6 +393,21 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             image.width(),
             image.height()
         );
+        if matches!(kind, WindowKind::Chart | WindowKind::HoverChart) {
+            cx.update_window(handle, |_, window, _| {
+                if quote_age_expected {
+                    assert!(
+                        window.find("chart-quote-age").visible(),
+                        "{filename}: timeline with API timestamp must show quote age"
+                    );
+                } else {
+                    assert!(
+                        window.try_find("chart-quote-age").is_none(),
+                        "{filename}: K line must omit quote age even with API timestamp"
+                    );
+                }
+            })?;
+        }
         while commands.try_recv().is_ok() {}
         match kind {
             WindowKind::Settings => {

@@ -298,6 +298,8 @@ pub struct ChartView {
     pub timeline_high: Option<f64>,
     #[serde(default)]
     pub timeline_low: Option<f64>,
+    #[serde(default)]
+    pub quote_updated_at_ms: Option<i64>,
     pub candles: Vec<Candle>,
     pub pre_close: Option<f64>,
     pub cost: Option<f64>,

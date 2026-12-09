@@ -149,6 +149,7 @@ pub(super) fn timeline(value: tdx::Timeline) -> ChartData {
         pre_close: value.previous_close,
         timeline_high: value.high,
         timeline_low: value.low,
+        quote_updated_at_ms: value.updated_at.map(tdx::projection::china_timestamp),
         trade_periods,
         timeline: value
             .points
@@ -205,6 +206,7 @@ pub(super) fn timeline_days(mut values: Vec<tdx::Timeline>) -> ChartData {
         for (point, label) in day.timeline.iter_mut().zip(labels) {
             point.label = label;
         }
+        result.quote_updated_at_ms = day.quote_updated_at_ms;
         result.timeline.extend(day.timeline);
         result.trade_periods.extend(day.trade_periods);
     }
@@ -496,6 +498,7 @@ mod tests {
             previous_close: Some(100.0),
             high: Some(110.0),
             low: Some(90.0),
+            updated_at: Some(datetime),
             trade_periods: Vec::new(),
             points: vec![tdx::TimelinePoint {
                 time: datetime,
@@ -506,6 +509,10 @@ mod tests {
         });
         assert_eq!(result.timeline_high, Some(110.0));
         assert_eq!(result.timeline_low, Some(90.0));
+        assert_eq!(
+            result.quote_updated_at_ms,
+            Some(tdx::projection::china_timestamp(datetime))
+        );
         assert_eq!(result.timeline[0].volume, f64::from(u32::MAX));
         assert_eq!(
             result.timeline[0].timestamp,
@@ -521,6 +528,7 @@ mod tests {
             previous_close: Some(previous_close),
             high: Some(price + 10.),
             low: Some(price - 10.),
+            updated_at: Some(date.and_hms_opt(15, 0, 0).unwrap()),
             trade_periods: Vec::new(),
             points: vec![tdx::TimelinePoint {
                 time: date.and_hms_opt(9, 30, 0).unwrap(),
@@ -542,6 +550,16 @@ mod tests {
         assert_eq!(result.timeline_high, None);
         assert_eq!(result.timeline_low, None);
         assert!(result.timeline_sessions[1].begin_ms > result.timeline_sessions[0].end_ms);
+        assert_eq!(
+            result.quote_updated_at_ms,
+            Some(tdx::projection::china_timestamp(
+                monday.and_hms_opt(15, 0, 0).unwrap()
+            ))
+        );
+        let mut latest = day(monday, 110., 115.);
+        latest.updated_at = None;
+        let missing = timeline_days(vec![day(friday, 100., 105.), latest]);
+        assert_eq!(missing.quote_updated_at_ms, None);
     }
 
     #[test]
@@ -571,6 +589,7 @@ mod tests {
             previous_close: Some(100.0),
             high: None,
             low: None,
+            updated_at: None,
             trade_periods: periods.clone(),
             points: [evening, midnight]
                 .into_iter()
@@ -608,6 +627,7 @@ mod tests {
                 previous_close: Some(100.0),
                 high: None,
                 low: None,
+                updated_at: None,
                 points: vec![],
                 trade_periods: vec![],
             });

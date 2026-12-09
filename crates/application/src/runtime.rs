@@ -775,6 +775,7 @@ impl Runtime {
                 chart.timeline_sessions.clear();
                 chart.timeline_high = None;
                 chart.timeline_low = None;
+                chart.quote_updated_at_ms = None;
                 chart.candles.clear();
                 chart.error = None;
                 self.fetch_chart(hover);
@@ -2268,6 +2269,7 @@ impl Runtime {
                         chart.timeline_sessions = data.timeline_sessions;
                         chart.timeline_high = data.timeline_high;
                         chart.timeline_low = data.timeline_low;
+                        chart.quote_updated_at_ms = data.quote_updated_at_ms;
                         chart.trade_periods = data.trade_periods;
                         chart.candles = data.candles;
                         chart.pre_close = data.pre_close;

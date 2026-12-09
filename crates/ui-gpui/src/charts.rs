@@ -1,5 +1,9 @@
 //! 图表只把领域计算的结果投影到画布；网络刷新、金融单位和数据校验由后台完成。
-use crate::{AppView, components::*};
+use crate::{
+    AppView,
+    components::*,
+    quote_age::{now_ms, quote_age_text},
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{button::*, *},
@@ -703,6 +707,11 @@ fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) ->
 }
 
 fn chart_footer(chart: &ChartView, state: &ChartState, compact: bool) -> Stateful<Div> {
+    let quote_age = if chart.period.is_timeline() {
+        now_ms().and_then(|now| quote_age_text(now, chart.quote_updated_at_ms))
+    } else {
+        None
+    };
     let hint = if chart.period == ChartPeriod::FiveDay {
         format!(
             "实际 {} 个交易日 · 价格线 · 均价线 · 分钟量",
@@ -760,6 +769,14 @@ fn chart_footer(chart: &ChartView, state: &ChartState, compact: bool) -> Statefu
                 .when(chart.error.is_some(), |this| this.text_color(rgb(UP)))
                 .child(status),
         )
+        .when_some(quote_age, |this, age| {
+            this.child(
+                div()
+                    .id("chart-quote-age")
+                    .flex_shrink_0()
+                    .child(format!("行情 {age}")),
+            )
+        })
 }
 
 fn chrono_time(timestamp: i64) -> Option<chrono::DateTime<chrono::FixedOffset>> {
