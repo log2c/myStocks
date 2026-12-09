@@ -4,7 +4,7 @@
 
 固定 Rust 1.100.0，edition 2024；界面固定 `gpui-kit = 0.13.0`，默认 GPUI Pre。`rust-toolchain.toml` 与 `Cargo.lock` 随项目提交，不追踪 UI 仓库 main。
 
-macOS 需要 Xcode（含 Metal 编译工具）及 Command Line Tools。Windows 使用 Visual Studio 2022 C++ Build Tools、Windows SDK 和 MSVC Rust target。GPUI 需要可用 GPU/图形驱动，系统框架属于正常原生构建依赖。当前发布构建目标为 macOS arm64 和 Windows x86_64；Rust checks 仍保留 macOS x86_64 编译兼容验证。
+macOS 需要 Xcode（含 Metal 编译工具）及 Command Line Tools。Windows 使用 Visual Studio 2022 C++ Build Tools、Windows SDK 和 MSVC Rust target。GPUI 需要可用 GPU/图形驱动，系统框架属于正常原生构建依赖。当前发布与原生 CI 构建目标为 macOS arm64 和 Windows x86_64。
 
 ## gotdx-rs 依赖
 
