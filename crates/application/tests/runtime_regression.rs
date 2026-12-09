@@ -362,6 +362,937 @@ fn setting(snapshot: &AppSnapshot, key: &str) -> serde_json::Value {
         .value
         .clone()
 }
+async fn set(bridge: &UiBridge, key: &str, value: serde_json::Value) {
+    bridge
+        .send_async(UiCommand::SetSetting {
+            key: key.into(),
+            value,
+        })
+        .await
+        .unwrap();
+}
+async fn mutate(bridge: &UiBridge, mutation: WatchMutation) {
+    bridge
+        .send_async(UiCommand::MutateWatchlist(mutation))
+        .await
+        .unwrap();
+}
+fn saves(mock: &Mock) -> usize {
+    mock.count(|call| matches!(call, Call::SaveConfig(_)))
+}
+fn notice_sequence(bridge: &UiBridge) -> u64 {
+    bridge
+        .snapshot()
+        .settings
+        .notice
+        .as_ref()
+        .map_or(0, |notice| notice.sequence)
+}
+fn group(name: &str, codes: &[&str]) -> GroupView {
+    GroupView {
+        name: name.into(),
+        codes: codes.iter().map(|code| entry(code).code).collect(),
+        is_all: false,
+    }
+}
+fn members(snapshot: &AppSnapshot, name: &str) -> Vec<String> {
+    snapshot
+        .settings
+        .groups
+        .iter()
+        .find(|group| group.name == name)
+        .map(|group| group.codes.clone())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn ordinary_autosave_coalesces_indexes_and_never_saves_manual_watch_or_group_drafts() {
+    for committed_ungrouped_only in [false, true] {
+        let mock = Mock::new();
+        mock.0
+            .disk
+            .lock()
+            .unwrap()
+            .config
+            .watch
+            .all_group_show_ungrouped_only = committed_ungrouped_only;
+        let committed_watch = mock.config().watch;
+        let draft_ungrouped_only = !committed_ungrouped_only;
+        let (bridge, task) = ready(&mock, true).await;
+        mutate(
+            &bridge,
+            WatchMutation::Replace(vec![entry("600519"), entry("300750")]),
+        )
+        .await;
+        mutate(
+            &bridge,
+            WatchMutation::SaveGroups {
+                groups: vec![group("draft", &["300750"])],
+                all_position: 1,
+                ungrouped_only: draft_ungrouped_only,
+            },
+        )
+        .await;
+        let index = bridge.snapshot().settings.available_indexes[0].code.clone();
+        set(&bridge, "appearance.opacity", json!(0.4)).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        set(&bridge, "appearance.opacity", json!(0.6)).await;
+        mutate(&bridge, WatchMutation::SetIndexes(vec![index.clone()])).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            saves(&mock),
+            0,
+            "new changes restart the short merge window"
+        );
+        let snapshot = wait_for(&bridge, |snapshot| {
+            snapshot
+                .settings
+                .notice
+                .as_ref()
+                .is_some_and(|notice| !notice.is_error)
+                && mock.config().appearance.opacity == 0.6
+        })
+        .await;
+        assert_eq!(saves(&mock), 1);
+        assert!(snapshot.visibility.settings);
+        assert!(snapshot.settings.dirty);
+        assert_eq!(snapshot.settings.watchlist.len(), 2);
+        assert_eq!(members(&snapshot, "draft"), vec![entry("300750").code]);
+        assert_eq!(
+            setting(&snapshot, "watch.all_group_show_ungrouped_only"),
+            json!(draft_ungrouped_only)
+        );
+        assert_eq!(setting(&snapshot, "watch.group_all_position"), json!(1));
+        assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+        {
+            let disk = mock.0.disk.lock().unwrap();
+            assert_eq!(disk.watchlist.stocks.len(), 1);
+            assert!(disk.watchlist.groups.is_empty());
+            assert_eq!(disk.config.watch, committed_watch);
+            assert_eq!(disk.watchlist.group_all_position, 0);
+            assert_eq!(disk.indexes[0].security.canonical(), index);
+        }
+        set(&bridge, "appearance.opacity", json!(0.7)).await;
+        bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+        wait_for(&bridge, |_| mock.config().appearance.opacity == 0.7).await;
+        assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+        assert!(bridge.snapshot().visibility.settings);
+        assert!(mock.0.disk.lock().unwrap().watchlist.groups.is_empty());
+        bridge.send_async(UiCommand::CloseSettings).await.unwrap();
+        wait_for(&bridge, |snapshot| !snapshot.visibility.settings).await;
+        assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+        assert_eq!(mock.config().watch, committed_watch);
+        assert!(
+            mock.calls()
+                .iter()
+                .filter_map(|call| match call {
+                    Call::SaveConfig(config) => Some(config),
+                    _ => None,
+                })
+                .all(|config| config.watch == committed_watch),
+            "ordinary save candidates must exclude both manual group flags"
+        );
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn autosave_merges_in_flight_edits_including_reverting_fields_and_indexes() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let first = mock.hold_save();
+    let second = mock.hold_save();
+    let index = bridge.snapshot().settings.available_indexes[0].code.clone();
+    set(&bridge, "appearance.opacity", json!(0.4)).await;
+    mutate(&bridge, WatchMutation::SetIndexes(vec![index])).await;
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    assert!(bridge.snapshot().settings.notice.is_none());
+    set(&bridge, "appearance.opacity", json!(0.5)).await;
+    // Let an intermediate candidate enter the queue while the first write is held.
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    set(&bridge, "appearance.opacity", json!(0.9)).await;
+    set(&bridge, "appearance.show_header", json!(true)).await;
+    mutate(&bridge, WatchMutation::SetIndexes(vec![])).await;
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(saves(&mock), 1, "writes must remain serial");
+    first.send(Ok(())).unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 2).await;
+    let snapshot = bridge.snapshot();
+    assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.9));
+    assert!(snapshot.settings.indexes.is_empty());
+    second.send(Ok(())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty && mock.config().appearance.show_header
+    })
+    .await;
+    assert_eq!(
+        saves(&mock),
+        2,
+        "intermediate queued candidate was replaced"
+    );
+    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert!(mock.0.disk.lock().unwrap().indexes.is_empty());
+    assert!(snapshot.visibility.settings);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn close_flushes_and_waits_for_new_edits_made_while_saving() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let first = mock.hold_save();
+    let second = mock.hold_save();
+    set(&bridge, "appearance.opacity", json!(0.4)).await;
+    bridge.send_async(UiCommand::CloseSettings).await.unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    assert!(bridge.snapshot().visibility.settings);
+    set(&bridge, "appearance.opacity", json!(0.6)).await;
+    wait_for(&bridge, |snapshot| {
+        setting(snapshot, "appearance.opacity") == json!(0.6)
+    })
+    .await;
+    first.send(Ok(())).unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 2).await;
+    assert!(bridge.snapshot().visibility.settings);
+    second.send(Ok(())).unwrap();
+    wait_for(&bridge, |snapshot| !snapshot.visibility.settings).await;
+    assert_eq!(mock.config().appearance.opacity, 0.6);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn failed_close_retains_draft_and_retry_succeeds_without_implicitly_closing() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let fail = mock.hold_save();
+    set(&bridge, "appearance.opacity", json!(0.4)).await;
+    bridge.send_async(UiCommand::CloseSettings).await.unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    fail.send(Err(ServiceError::new("disk full"))).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.is_error)
+    })
+    .await;
+    assert!(snapshot.visibility.settings);
+    assert!(snapshot.settings.dirty);
+    assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
+    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert!(
+        snapshot.error.is_none(),
+        "save failures use the settings notice"
+    );
+    let failed_sequence = snapshot.settings.notice.as_ref().unwrap().sequence;
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| !n.is_error && n.sequence > failed_sequence)
+    })
+    .await;
+    assert!(snapshot.visibility.settings);
+    assert_eq!(mock.config().appearance.opacity, 0.4);
+    let count = saves(&mock);
+    bridge.send_async(UiCommand::CloseSettings).await.unwrap();
+    wait_for(&bridge, |snapshot| !snapshot.visibility.settings).await;
+    assert_eq!(
+        saves(&mock),
+        count,
+        "closing saved settings must be a no-op"
+    );
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn autosave_disk_failure_retains_draft_and_a_later_edit_retries_automatically() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let fail = mock.hold_save();
+    set(&bridge, "appearance.opacity", json!(0.4)).await;
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    fail.send(Err(ServiceError::new("write failed"))).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.is_error)
+    })
+    .await;
+    assert!(snapshot.settings.dirty);
+    assert!(snapshot.visibility.settings);
+    assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
+    assert_eq!(mock.config().appearance.opacity, 0.9);
+    let sequence = notice_sequence(&bridge);
+    set(&bridge, "appearance.show_header", json!(true)).await;
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| !n.is_error && n.sequence > sequence)
+    })
+    .await;
+    assert_eq!(saves(&mock), 2);
+    assert_eq!(mock.config().appearance.opacity, 0.4);
+    assert!(mock.config().appearance.show_header);
+    assert!(!snapshot.settings.dirty);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn incomplete_network_and_invalid_text_stay_editable_and_close_does_not_drop_them() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let original = mock.config();
+    set(&bridge, "network.proxy_type", json!("socks5")).await;
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.is_error)
+    })
+    .await;
+    assert_eq!(setting(&snapshot, "network.proxy_type"), json!("socks5"));
+    assert_eq!(mock.config(), original);
+    assert_eq!(saves(&mock), 0);
+    let sequence = notice_sequence(&bridge);
+    set(&bridge, "network.proxy_host", json!("127.0.0.1")).await;
+    wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.is_error && n.sequence > sequence)
+    })
+    .await;
+    set(&bridge, "network.proxy_port", json!("")).await;
+    bridge.send_async(UiCommand::CloseSettings).await.unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        setting(snapshot, "network.proxy_port") == json!("")
+    })
+    .await;
+    assert!(snapshot.visibility.settings);
+    assert_eq!(mock.config(), original);
+    set(&bridge, "network.proxy_port", json!("1080")).await;
+    let snapshot = wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty && mock.config().network.proxy_port == 1080
+    })
+    .await;
+    assert_eq!(mock.config().network.proxy_type, "socks5");
+    assert_eq!(mock.config().network.proxy_host, "127.0.0.1");
+    assert!(
+        snapshot.visibility.settings,
+        "failure cancels the prior close request"
+    );
+    assert!(!snapshot.settings.notice.as_ref().unwrap().is_error);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn notices_follow_real_success_repeat_identical_messages_and_ignore_geometry_and_noops() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let first = mock.hold_save();
+    set(&bridge, "appearance.opacity", json!(0.4)).await;
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert!(bridge.snapshot().settings.notice.is_none());
+    first.send(Ok(())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| snapshot.settings.notice.is_some()).await;
+    let notice = snapshot.settings.notice.as_ref().unwrap().clone();
+    assert!(!notice.is_error);
+    assert_eq!(mock.config().appearance.opacity, 0.4);
+    set(&bridge, "appearance.opacity", json!(0.5)).await;
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.sequence > notice.sequence)
+    })
+    .await;
+    let repeated = snapshot.settings.notice.as_ref().unwrap();
+    assert_eq!(repeated.message, notice.message);
+    let sequence = repeated.sequence;
+    bridge
+        .send_async(UiCommand::SaveWindowRect {
+            window: WindowKind::Floating,
+            rect: WindowRect {
+                x: 500.,
+                y: 100.,
+                width: 600.,
+                height: 250.,
+            },
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |_| mock.config().appearance.window_rect.x == 500).await;
+    let count = saves(&mock);
+    set(&bridge, "appearance.opacity", json!(0.5)).await;
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(notice_sequence(&bridge), sequence);
+    assert_eq!(saves(&mock), count);
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn regional_watch_notice_waits_for_ini_success_and_ini_failure_can_be_retried() {
+    let mock = Mock::new();
+    let committed_watch = mock.config().watch;
+    let draft_ungrouped_only = !committed_watch.all_group_show_ungrouped_only;
+    let (bridge, task) = ready(&mock, true).await;
+    let watch = mock.hold_watch_save();
+    let ini = mock.hold_save();
+    mutate(
+        &bridge,
+        WatchMutation::SaveGroups {
+            groups: vec![group("group", &["600519"])],
+            all_position: 1,
+            ungrouped_only: draft_ungrouped_only,
+        },
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::SaveWatch(_))) == 1
+    })
+    .await;
+    assert!(bridge.snapshot().settings.notice.is_none());
+    watch.send(Ok(())).unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    assert!(
+        bridge.snapshot().settings.notice.is_none(),
+        "YAML success alone is not a completed regional save"
+    );
+    ini.send(Err(ServiceError::new("ini denied"))).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.is_error)
+    })
+    .await;
+    assert!(snapshot.settings.dirty);
+    assert_eq!(
+        setting(&snapshot, "watch.all_group_show_ungrouped_only"),
+        json!(draft_ungrouped_only)
+    );
+    assert_eq!(mock.config().watch, committed_watch);
+    let failed_sequence = notice_sequence(&bridge);
+    let retry = mock.hold_save();
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 2).await;
+    assert_eq!(notice_sequence(&bridge), failed_sequence);
+    retry.send(Ok(())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| !n.is_error && n.sequence > failed_sequence)
+    })
+    .await;
+    assert!(snapshot.visibility.settings);
+    assert!(!snapshot.settings.dirty);
+    assert_eq!(mock.config().watch.group_all_position, 1);
+    assert_eq!(
+        mock.config().watch.all_group_show_ungrouped_only,
+        draft_ungrouped_only
+    );
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 1);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn regional_watch_failure_preserves_draft_and_reports_only_failure_until_retry() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let fail = mock.hold_watch_save();
+    mutate(
+        &bridge,
+        WatchMutation::Replace(vec![entry("600519"), entry("300750")]),
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::SaveWatch(_))) == 1
+    })
+    .await;
+    fail.send(Err(ServiceError::new("watch denied"))).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.is_error)
+    })
+    .await;
+    assert_eq!(snapshot.settings.watchlist.len(), 2);
+    assert_eq!(snapshot.rows.len(), 1);
+    assert!(snapshot.visibility.settings);
+    let sequence = notice_sequence(&bridge);
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| !n.is_error && n.sequence > sequence)
+    })
+    .await;
+    assert_eq!(snapshot.rows.len(), 2);
+    assert!(!snapshot.settings.dirty);
+    assert_eq!(saves(&mock), 0);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn group_flag_only_save_preserves_reversion_queued_while_first_write_is_in_flight() {
+    let mock = Mock::new();
+    let committed = mock.config().watch.all_group_show_ungrouped_only;
+    let (bridge, task) = ready(&mock, true).await;
+    let first = mock.hold_save();
+    let second = mock.hold_save();
+    mutate(
+        &bridge,
+        WatchMutation::SaveGroups {
+            groups: vec![],
+            all_position: 0,
+            ungrouped_only: !committed,
+        },
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    mutate(
+        &bridge,
+        WatchMutation::SaveGroups {
+            groups: vec![],
+            all_position: 0,
+            ungrouped_only: committed,
+        },
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |snapshot| {
+        setting(snapshot, "watch.all_group_show_ungrouped_only") == json!(committed)
+    })
+    .await;
+    assert_eq!(saves(&mock), 1);
+    first.send(Ok(())).unwrap();
+    wait_for(&bridge, |snapshot| {
+        saves(&mock) == 2
+            && setting(snapshot, "watch.all_group_show_ungrouped_only") == json!(committed)
+    })
+    .await;
+    assert_eq!(
+        mock.config().watch.all_group_show_ungrouped_only,
+        !committed
+    );
+    second.send(Ok(())).unwrap();
+    wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty && mock.config().watch.all_group_show_ungrouped_only == committed
+    })
+    .await;
+    assert_eq!(saves(&mock), 2);
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn close_waits_for_explicit_watch_and_group_saves_and_failure_leaves_settings_open() {
+    for fail_watch in [true, false] {
+        let mock = Mock::new();
+        let committed = mock.config().watch.all_group_show_ungrouped_only;
+        let (bridge, task) = ready(&mock, true).await;
+        let watch = mock.hold_watch_save();
+        let ini = (!fail_watch).then(|| mock.hold_save());
+        mutate(
+            &bridge,
+            WatchMutation::Replace(vec![entry("600519"), entry("300750")]),
+        )
+        .await;
+        mutate(
+            &bridge,
+            WatchMutation::SaveGroups {
+                groups: vec![group("saved", &["600519"])],
+                all_position: 1,
+                ungrouped_only: !committed,
+            },
+        )
+        .await;
+        bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::SaveWatch(_))) == 1
+        })
+        .await;
+        bridge.send_async(UiCommand::CloseSettings).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            bridge.snapshot().visibility.settings,
+            "close must wait for the explicit YAML save"
+        );
+        if fail_watch {
+            watch
+                .send(Err(ServiceError::new("watch close failed")))
+                .unwrap();
+        } else {
+            watch.send(Ok(())).unwrap();
+            wait_for(&bridge, |_| saves(&mock) == 1).await;
+            assert!(
+                bridge.snapshot().visibility.settings,
+                "close must also wait for the regional INI write"
+            );
+            ini.unwrap()
+                .send(Err(ServiceError::new("ini close failed")))
+                .unwrap();
+        }
+        let snapshot = wait_for(&bridge, |snapshot| {
+            snapshot
+                .settings
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.is_error)
+        })
+        .await;
+        assert!(snapshot.visibility.settings);
+        assert!(snapshot.settings.dirty);
+        assert_eq!(snapshot.settings.watchlist.len(), 2);
+        let writes = saves(&mock);
+        let retry = mock.hold_save();
+        bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+        bridge.send_async(UiCommand::CloseSettings).await.unwrap();
+        wait_for(&bridge, |_| saves(&mock) == writes + 1).await;
+        assert!(bridge.snapshot().visibility.settings);
+        retry.send(Ok(())).unwrap();
+        wait_for(&bridge, |snapshot| !snapshot.visibility.settings).await;
+        assert_eq!(mock.0.disk.lock().unwrap().watchlist.stocks.len(), 2);
+        assert_eq!(
+            mock.config().watch.all_group_show_ungrouped_only,
+            !committed
+        );
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn failed_config_write_rebases_existing_successor_without_losing_earlier_draft_edits() {
+    let mock = Mock::new();
+    let committed_watch = mock.config().watch;
+    let (bridge, task) = ready(&mock, true).await;
+    let first = mock.hold_save();
+    let second = mock.hold_save();
+    mutate(
+        &bridge,
+        WatchMutation::Replace(vec![entry("600519"), entry("300750")]),
+    )
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::SaveGroups {
+            groups: vec![group("manual", &["300750"])],
+            all_position: 1,
+            ungrouped_only: !committed_watch.all_group_show_ungrouped_only,
+        },
+    )
+    .await;
+    set(&bridge, "appearance.opacity", json!(0.4)).await;
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    set(&bridge, "appearance.show_header", json!(true)).await;
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    wait_for(&bridge, |snapshot| {
+        setting(snapshot, "appearance.show_header") == json!(true)
+    })
+    .await;
+    first
+        .send(Err(ServiceError::new("first config failed")))
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        saves(&mock) == 2
+            && snapshot
+                .settings
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.is_error)
+    })
+    .await;
+    assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
+    assert_eq!(mock.config().appearance.opacity, 0.9);
+    let failed_sequence = snapshot.settings.notice.as_ref().unwrap().sequence;
+    second.send(Ok(())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|n| !n.is_error && n.sequence > failed_sequence)
+    })
+    .await;
+    assert_eq!(mock.config().appearance.opacity, 0.4);
+    assert!(mock.config().appearance.show_header);
+    assert_eq!(mock.config().watch, committed_watch);
+    assert_eq!(snapshot.settings.watchlist.len(), 2);
+    assert_eq!(members(&snapshot, "manual"), vec![entry("300750").code]);
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+    assert_eq!(saves(&mock), 2);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn failed_watch_write_rebases_existing_successor_without_dropping_earlier_added_members() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let first = mock.hold_watch_save();
+    let second = mock.hold_watch_save();
+    mutate(
+        &bridge,
+        WatchMutation::Replace(vec![entry("600519"), entry("000001")]),
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::SaveWatch(_))) == 1
+    })
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::Replace(vec![entry("600519"), entry("000001"), entry("300750")]),
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |snapshot| snapshot.settings.watchlist.len() == 3).await;
+    first
+        .send(Err(ServiceError::new("first watch failed")))
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        mock.count(|call| matches!(call, Call::SaveWatch(_))) == 2
+            && snapshot
+                .settings
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.is_error)
+    })
+    .await;
+    assert_eq!(snapshot.settings.watchlist.len(), 3);
+    assert_eq!(mock.0.disk.lock().unwrap().watchlist.stocks.len(), 1);
+    let failed_sequence = snapshot.settings.notice.as_ref().unwrap().sequence;
+    second.send(Ok(())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty
+            && snapshot
+                .settings
+                .notice
+                .as_ref()
+                .is_some_and(|n| !n.is_error && n.sequence > failed_sequence)
+    })
+    .await;
+    let expected: Vec<_> = ["600519", "000001", "300750"]
+        .iter()
+        .map(|code| entry(code).code)
+        .collect();
+    assert_eq!(
+        snapshot
+            .settings
+            .watchlist
+            .iter()
+            .map(|item| item.code.clone())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        mock.0
+            .disk
+            .lock()
+            .unwrap()
+            .watchlist
+            .stocks
+            .iter()
+            .map(|item| item.security.canonical())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 2);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn incremental_members_apply_to_latest_draft_keep_candidate_order_and_allow_shared_members() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let codes = ["600519", "000001", "300750"];
+    mutate(
+        &bridge,
+        WatchMutation::Replace(codes.iter().map(|code| entry(code)).collect()),
+    )
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::SaveGroups {
+            groups: vec![group("A", &["600519"]), group("B", &["600519"])],
+            all_position: 0,
+            ungrouped_only: false,
+        },
+    )
+    .await;
+    for (name, code, checked) in [
+        ("A", "000001", true),
+        ("A", "300750", true),
+        ("A", "000001", true),
+        ("B", "000001", true),
+        ("A", "600519", false),
+        ("A", "600519", true),
+    ] {
+        mutate(
+            &bridge,
+            WatchMutation::SetGroupMember {
+                group: name.into(),
+                code: code.into(),
+                checked,
+            },
+        )
+        .await;
+    }
+    mutate(
+        &bridge,
+        WatchMutation::MoveGroupMember {
+            group: "A".into(),
+            code: "600519".into(),
+            delta: -2,
+        },
+    )
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::MoveGroupMember {
+            group: "A".into(),
+            code: "000001".into(),
+            delta: i32::MAX,
+        },
+    )
+    .await;
+    let expected: Vec<_> = ["600519", "300750", "000001"]
+        .iter()
+        .map(|code| entry(code).code)
+        .collect();
+    let snapshot = wait_for(&bridge, |snapshot| members(snapshot, "A") == expected).await;
+    assert_eq!(
+        members(&snapshot, "B"),
+        vec![entry("600519").code, entry("000001").code]
+    );
+    assert_eq!(
+        snapshot
+            .settings
+            .watchlist
+            .iter()
+            .map(|item| item.code.clone())
+            .collect::<Vec<_>>(),
+        codes
+            .iter()
+            .map(|code| entry(code).code)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+    // Persist one candidate, then reverse a group edit while that write is held.
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |snapshot| !snapshot.settings.dirty).await;
+    let held = mock.hold_watch_save();
+    mutate(
+        &bridge,
+        WatchMutation::SetGroupMember {
+            group: "A".into(),
+            code: "300750".into(),
+            checked: false,
+        },
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::SaveWatch(_))) == 2
+    })
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::SetGroupMember {
+            group: "A".into(),
+            code: "300750".into(),
+            checked: true,
+        },
+    )
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::MoveGroupMember {
+            group: "A".into(),
+            code: "300750".into(),
+            delta: -1,
+        },
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    held.send(Ok(())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty && mock.count(|call| matches!(call, Call::SaveWatch(_))) == 3
+    })
+    .await;
+    assert_eq!(members(&snapshot, "A"), expected);
+    assert_eq!(
+        members(&snapshot, "B"),
+        vec![entry("600519").code, entry("000001").code]
+    );
+    for name in ["所有", "All"] {
+        let sequence = notice_sequence(&bridge);
+        mutate(
+            &bridge,
+            WatchMutation::SetGroupMember {
+                group: name.into(),
+                code: "600519".into(),
+                checked: true,
+            },
+        )
+        .await;
+        wait_for(&bridge, |snapshot| {
+            snapshot
+                .settings
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.is_error && n.sequence > sequence)
+        })
+        .await;
+        let sequence = notice_sequence(&bridge);
+        mutate(
+            &bridge,
+            WatchMutation::MoveGroupMember {
+                group: name.into(),
+                code: "600519".into(),
+                delta: -1,
+            },
+        )
+        .await;
+        wait_for(&bridge, |snapshot| {
+            snapshot
+                .settings
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.is_error && n.sequence > sequence)
+        })
+        .await;
+    }
+    assert_eq!(members(&bridge.snapshot(), "A"), expected);
+    stop(bridge, task).await;
+}
+
 #[tokio::test]
 async fn market_loading_results_keep_polling_until_complete_without_manual_refresh() {
     let mock = Mock::new();
@@ -767,6 +1698,15 @@ async fn initial_remote_pull_records_baseline_and_does_not_mark_file_for_upload(
     .await;
     assert!(snapshot.visibility.settings);
     assert_eq!(
+        saves(&mock),
+        1,
+        "the optimistic in-memory baseline still needs a disk write"
+    );
+    assert!(
+        snapshot.settings.notice.is_none(),
+        "sync baseline writes do not produce settings toasts"
+    );
+    assert_eq!(
         setting(&snapshot, "sync.gist_remote_updated_at"),
         json!("remote-v2")
     );
@@ -782,10 +1722,11 @@ async fn initial_remote_pull_records_baseline_and_does_not_mark_file_for_upload(
 }
 
 #[tokio::test]
-async fn probes_use_unsaved_network_and_server_drafts_then_restore_committed_config() {
+async fn probes_use_network_drafts_then_restore_committed_config_before_autosave_completes() {
     for extended in [false, true] {
         let mock = Mock::new();
         let (bridge, task) = ready(&mock, true).await;
+        let autosave = mock.hold_save();
         let committed = mock.config();
         for (key, value) in [
             ("network.proxy_type", json!("socks5")),
@@ -834,7 +1775,12 @@ async fn probes_use_unsaved_network_and_server_drafts_then_restore_committed_con
         })
         .await;
         assert!(bridge.snapshot().settings.dirty);
-        assert_eq!(mock.count(|call| matches!(call, Call::SaveConfig(_))), 0);
+        assert_eq!(mock.config(), committed);
+        autosave.send(Ok(())).unwrap();
+        wait_for(&bridge, |snapshot| {
+            !snapshot.settings.dirty && mock.config().network.proxy_port == 1080
+        })
+        .await;
         stop(bridge, task).await;
     }
 }
@@ -1054,7 +2000,7 @@ async fn manual_sync_uses_draft_credentials_and_save_keeps_remote_baseline() {
     );
     bridge.send_async(UiCommand::SaveSettings).await.unwrap();
     wait_for(&bridge, |snapshot| {
-        !snapshot.visibility.settings && mock.config().sync.gist_id == "draft-gist"
+        snapshot.visibility.settings && mock.config().sync.gist_id == "draft-gist"
     })
     .await;
     assert_eq!(mock.config().sync.gist_remote_updated_at, "uploaded-v3");

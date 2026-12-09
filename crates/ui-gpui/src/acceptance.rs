@@ -89,6 +89,36 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             ],
         },
     ]);
+    settings.watchlist = [("a", "甲"), ("b", "乙"), ("c", "丙")]
+        .into_iter()
+        .map(|(code, name)| WatchEntry {
+            code: code.into(),
+            name: name.into(),
+            cost: None,
+        })
+        .collect();
+    settings.groups = vec![
+        GroupView {
+            name: "关注".into(),
+            codes: vec!["b".into(), "a".into()],
+            is_all: false,
+        },
+        GroupView {
+            name: "长线".into(),
+            codes: vec!["a".into()],
+            is_all: false,
+        },
+        GroupView {
+            name: "所有".into(),
+            codes: vec!["a".into(), "b".into(), "c".into()],
+            is_all: true,
+        },
+    ];
+    settings.available_indexes = vec![WatchEntry {
+        code: "index".into(),
+        name: "测试指数".into(),
+        cost: None,
+    }];
     let mut snapshot = AppSnapshot {
         startup: StartupState::Ready,
         language: "zh_CN".into(),
@@ -228,7 +258,11 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     ..WindowOptions::default()
                 },
                 cx,
-                move |window, cx| cx.new(|cx| AppView::new(kind, bridge, state, window, cx)),
+                move |window, cx| {
+                    let view = cx.new(|cx| AppView::new(kind, bridge, state, window, cx));
+                    crate::windows::bind_window_close(&view, window, cx);
+                    view
+                },
             )
         });
         cx.run_until_parked();
@@ -257,11 +291,20 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     window.click("refresh.debug_ignore_trading_time", cx)
                 })?;
                 assert!(std::iter::from_fn(||commands.try_recv().ok()).any(|command|matches!(command,UiCommand::SetSetting{key,value} if key=="refresh.debug_ignore_trading_time"&&value==serde_json::json!(true))));
-                cx.update_window(handle, |_, window, cx| window.click("settings-save", cx))?;
-                assert!(
-                    std::iter::from_fn(|| commands.try_recv().ok())
-                        .any(|command| matches!(command, UiCommand::SaveSettings))
-                );
+                cx.update_window(handle, |_, window, _| {
+                    for removed in [
+                        "settings-save",
+                        "settings-cancel",
+                        "window-refresh",
+                        "window-settings",
+                    ] {
+                        assert!(
+                            window.try_find(removed).is_none(),
+                            "settings must omit {removed}"
+                        );
+                    }
+                    assert!(window.find("window-close").visible());
+                })?;
                 cx.update_window(handle, |_, window, cx| window.click("nav-network", cx))?;
                 // 直接修改输入实体，刻意不触发 Enter/Blur，以验证按钮自身 flush。
                 cx.update_window(handle, |_, window, cx| {
@@ -326,6 +369,199 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                             matches!(command, UiCommand::SetSetting { key: actual_key, value: actual_value } if actual_key == key && actual_value == &value)
                         }), "{key} must be submitted before {button}");
                     }
+                }
+                // Input events autosave; no global SaveSettings command is involved.
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("nav-network", cx);
+                    view.update(cx, |view, cx| {
+                        let input = &view.inputs["network.proxy_host"];
+                        input.update(cx, |input, cx| input.set_value("enter.example", window, cx));
+                        input.focus_handle(cx).focus(window, cx);
+                    });
+                    window.press("enter", cx);
+                })?;
+                assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(|command|
+                    matches!(command, UiCommand::SetSetting { key, value } if key == "network.proxy_host" && value == serde_json::json!("enter.example"))));
+                cx.update_window(handle, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.inputs["network.proxy_host"]
+                            .update(cx, |input, cx| input.set_value("blur.example", window, cx))
+                    });
+                    window.click("network.proxy_port", cx);
+                })?;
+                assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(|command|
+                    matches!(command, UiCommand::SetSetting { key, value } if key == "network.proxy_host" && value == serde_json::json!("blur.example"))));
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("nav-indexes", cx);
+                })?;
+                while commands.try_recv().is_ok() {}
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(("index-choice", 0usize), cx);
+                })?;
+                assert!(
+                    matches!(commands.try_recv()?, UiCommand::MutateWatchlist(WatchMutation::SetIndexes(codes)) if codes == ["index"])
+                );
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, window, cx| window.click("nav-groups", cx))?;
+                while commands.try_recv().is_ok() {}
+                use crate::settings::group_control_id as group_id;
+                let assert_order = |window: &Window, action, first, second| {
+                    let a = window.find(group_id(action, "关注", first));
+                    let b = window.find(group_id(action, "关注", second));
+                    assert!(a.bounds().origin.y < b.bounds().origin.y);
+                };
+                cx.update_window(handle, |_, window, _| {
+                    assert!(window.find("groups-save").visible());
+                    assert!(
+                        window
+                            .try_find(group_id("group-member", "长线", "a"))
+                            .is_none()
+                    );
+                    assert_order(window, "group-member", "a", "b");
+                    assert_order(window, "member-up", "b", "a");
+                })?;
+                for (checked, expected) in [(false, vec!["b"]), (true, vec!["b", "a"])] {
+                    cx.update_window(handle, |_, window, cx| {
+                        window.click(group_id("group-member", "关注", "a"), cx)
+                    })?;
+                    let emitted: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+                    assert!(
+                        matches!(emitted.as_slice(), [UiCommand::MutateWatchlist(WatchMutation::SetGroupMember { group, code, checked: actual })]
+                        if group == "关注" && code == "a" && *actual == checked),
+                        "checkbox must send only the current group delta"
+                    );
+                    // Apply the expected application reply: recheck appends to the tail.
+                    cx.update_window(handle, |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            let mut next = (*view.snapshot).clone();
+                            next.settings.groups[0].codes =
+                                expected.iter().map(|code| (*code).into()).collect();
+                            view.set_snapshot(Arc::new(next), cx);
+                        });
+                        window.render_frame(cx);
+                        assert_eq!(
+                            window.find(group_id("group-member", "关注", "a")).checked(),
+                            Some(checked)
+                        );
+                        assert_order(window, "group-member", "a", "b");
+                        window.click(group_id("group-select", "长线", ""), cx);
+                        assert_eq!(
+                            window.find(group_id("group-member", "长线", "a")).checked(),
+                            Some(true)
+                        );
+                        window.click(group_id("group-select", "关注", ""), cx);
+                    })?;
+                }
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(group_id("member-up", "关注", "a"), cx)
+                })?;
+                assert!(
+                    matches!(commands.try_recv()?, UiCommand::MutateWatchlist(WatchMutation::MoveGroupMember { group, code, delta: -1 }) if group == "关注" && code == "a")
+                );
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(group_id("group-select", "所有", ""), cx);
+                    assert_eq!(
+                        window
+                            .find(group_id("group-member", "所有", "a"))
+                            .disabled(),
+                        Some(true)
+                    );
+                    window.click(group_id("group-member", "所有", "a"), cx);
+                    assert!(
+                        window
+                            .try_find(group_id("member-up", "所有", "a"))
+                            .is_none()
+                    );
+                    window.click(group_id("group-select", "关注", ""), cx);
+                    view.update(cx, |view, cx| {
+                        view.inputs["network.proxy_port"]
+                            .update(cx, |input, cx| input.set_value("invalid-port", window, cx));
+                        view.ensure_input("cost:a", "invalid-cost", false, window, cx);
+                    });
+                    window.click("groups-save", cx);
+                })?;
+                // Group save is independent of invalid ordinary and cost inputs.
+                assert!(matches!(commands.try_recv()?, UiCommand::SaveWatchlist));
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("nav-watchlist", cx);
+                    assert!(window.find("watch-save").visible());
+                    view.update(cx, |view, cx| {
+                        view.inputs["group-name:关注"]
+                            .update(cx, |input, cx| input.set_value("", window, cx))
+                    });
+                    window.click("window-close", cx);
+                })?;
+                assert!(
+                    commands.try_recv().is_err(),
+                    "invalid ordinary input blocks close without partial commands"
+                );
+                for entry in 0..3 {
+                    cx.update_window(handle, |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            view.inputs["network.proxy_port"]
+                                .update(cx, |input, cx| input.set_value("1080", window, cx));
+                            view.inputs["network.proxy_host"].update(cx, |input, cx| {
+                                input.set_value("close.example", window, cx)
+                            });
+                            let mut next = (*view.snapshot).clone();
+                            next.floating_style.right_click_close = true;
+                            view.set_snapshot(Arc::new(next), cx);
+                        });
+                        match entry {
+                            0 => window.click("window-close", cx),
+                            1 => window.right_click("nav-watchlist", cx),
+                            // The system callback uses this method without a Window context.
+                            _ => view.update(cx, |view, cx| view.request_close(cx)),
+                        }
+                    })?;
+                    let emitted: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+                    assert!(matches!(emitted.last(), Some(UiCommand::CloseSettings)));
+                    assert!(
+                        emitted[..emitted.len() - 1]
+                            .iter()
+                            .all(|command| matches!(command, UiCommand::SetSetting { .. }))
+                    );
+                    assert!(emitted.iter().any(|command| matches!(command, UiCommand::SetSetting { key, value }
+                        if key == "network.proxy_host" && value == &serde_json::json!("close.example"))));
+                }
+                cx.update_window(handle, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        let mut next = (*view.snapshot).clone();
+                        next.settings.status = "几何已保存".into();
+                        view.set_snapshot(Arc::new(next), cx);
+                    });
+                    window.render_frame(cx);
+                    assert!(window.notifications(cx).is_empty());
+                })?;
+                for (sequence, is_error, count) in [(1, false, 1), (1, false, 1), (2, true, 2)] {
+                    cx.update_window(handle, |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            let mut next = (*view.snapshot).clone();
+                            next.settings.notice = Some(SettingsNotice {
+                                sequence,
+                                message: if is_error {
+                                    "保存失败"
+                                } else {
+                                    "已保存"
+                                }
+                                .into(),
+                                is_error,
+                            });
+                            view.set_snapshot(Arc::new(next), cx);
+                        });
+                        window.render_frame(cx);
+                        window.render_frame(cx);
+                        assert_eq!(window.notifications(cx).len(), count);
+                        for toast in window.find_all("notification") {
+                            assert!(
+                                (toast.bounds().center().x - window.bounds().size.width / 2.).abs()
+                                    < px(2.)
+                            );
+                            assert!(toast.bounds().origin.y > window.bounds().size.height / 2.);
+                        }
+                    })?;
                 }
             }
             WindowKind::Market => {

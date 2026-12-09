@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 const MIN_STARTUP_DURATION: Duration = Duration::from_millis(2500);
 const AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+const SETTINGS_SAVE_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Debug, Default)]
 pub struct ApplicationOptions {
@@ -81,11 +82,14 @@ enum ConfigIntent {
     Groups {
         position: usize,
         ungrouped_only: bool,
+        session: u64,
+        notify_if_unchanged: bool,
     },
 }
 struct PendingConfig {
     id: u64,
     intent: ConfigIntent,
+    base_config: Config,
     config: Config,
     indexes: Vec<WatchItem>,
     geometry_revision: u64,
@@ -98,13 +102,13 @@ enum WatchIntent {
         watchlist: Watchlist,
         revision: u64,
         session: u64,
-        after: Option<Box<ConfigIntent>>,
         ungrouped_only: bool,
     },
 }
 struct PendingWatch {
     id: u64,
     intent: WatchIntent,
+    base_watchlist: Watchlist,
     watchlist: Watchlist,
 }
 #[derive(Clone, Copy)]
@@ -260,6 +264,10 @@ struct Runtime {
     draft_revision: u64,
     watch_draft_revision: u64,
     settings_session: u64,
+    settings_save_at: Option<Instant>,
+    closing_settings: bool,
+    invalid_settings: BTreeMap<String, (serde_json::Value, String)>,
+    notice_sequence: u64,
     geometry_revision: u64,
     update_release: Option<UpdateRelease>,
     dirty: bool,
@@ -347,6 +355,10 @@ impl Runtime {
             draft_revision: 0,
             watch_draft_revision: 0,
             settings_session: 0,
+            settings_save_at: None,
+            closing_settings: false,
+            invalid_settings: BTreeMap::new(),
+            notice_sequence: 0,
             geometry_revision: 0,
             update_release: None,
             dirty: true,
@@ -407,6 +419,17 @@ impl Runtime {
         self.state.chart.style = presentation::chart_style(&self.config);
         self.state.hover_chart.style = self.state.chart.style.clone();
         self.state.settings.sections = settings::sections(&self.draft);
+        for field in self
+            .state
+            .settings
+            .sections
+            .iter_mut()
+            .flat_map(|section| &mut section.fields)
+        {
+            if let Some((value, _)) = self.invalid_settings.get(&field.key) {
+                field.value = value.clone();
+            }
+        }
         self.state.settings.watchlist = self
             .draft_watchlist
             .active_items()
@@ -421,7 +444,8 @@ impl Runtime {
             .map(presentation::watch_entry)
             .collect();
         self.state.settings.available_indexes = presentation::available_indexes();
-        self.state.settings.dirty = self.draft != self.config
+        self.state.settings.dirty = !self.invalid_settings.is_empty()
+            || self.draft != self.config
             || self.draft_watchlist != self.watchlist
             || self.draft_indexes != self.indexes;
         self.state.market.indexes = self
@@ -694,32 +718,31 @@ impl Runtime {
             UiCommand::Search(query) => self.search(query),
             UiCommand::MutateWatchlist(mutation) => {
                 if let Err(error) = self.mutate_watchlist(mutation) {
-                    self.state.error = Some(error);
+                    self.settings_failure(error);
                 }
             }
-            UiCommand::SaveWatchlist => self.save_watchlist(None),
+            UiCommand::SaveWatchlist => self.save_watchlist(),
             UiCommand::SetSetting { key, value } => {
-                match settings::set_value(&mut self.draft, &key, value) {
+                match settings::set_value(&mut self.draft, &key, value.clone()) {
                     Ok(()) => {
+                        self.invalid_settings.remove(&key);
                         self.draft_revision = self.draft_revision.wrapping_add(1);
                         self.state.settings.status.clear();
+                        self.schedule_settings_save();
                     }
-                    Err(error) => self.state.settings.status = error,
+                    Err(error) => {
+                        self.invalid_settings.insert(key, (value, error.clone()));
+                        self.settings_save_at = None;
+                        self.remove_queued_settings();
+                        self.settings_failure(error);
+                    }
                 }
             }
-            UiCommand::SaveSettings => {
-                let intent = ConfigIntent::Settings {
-                    base: Box::new(self.config.clone()),
-                    config: Box::new(self.draft.clone().normalized()),
-                    indexes: self.draft_indexes.clone(),
-                    revision: self.draft_revision,
-                    session: self.settings_session,
-                };
-                if self.draft_watchlist != self.watchlist {
-                    self.save_watchlist(Some(Box::new(intent)));
-                } else {
-                    self.enqueue_config(intent);
-                }
+            UiCommand::SaveSettings => self.save_settings(),
+            UiCommand::CloseSettings => {
+                self.closing_settings = true;
+                self.save_settings();
+                self.finish_settings_close();
             }
             UiCommand::CancelSettings => {
                 self.settings_session = self.settings_session.wrapping_add(1);
@@ -761,7 +784,82 @@ impl Runtime {
         }
         self.dirty = true;
     }
+    fn settings_notice(&mut self, message: String, is_error: bool) {
+        self.notice_sequence += 1;
+        self.state.settings.status = message.clone();
+        self.state.settings.notice = Some(SettingsNotice {
+            sequence: self.notice_sequence,
+            message,
+            is_error,
+        });
+        self.dirty = true;
+    }
+    fn settings_failure(&mut self, message: String) {
+        self.closing_settings = false;
+        self.settings_notice(message, true);
+    }
+    fn remove_queued_settings(&mut self) {
+        self.config_queue
+            .retain(|intent| !matches!(intent, ConfigIntent::Settings { .. }));
+    }
+    fn schedule_settings_save(&mut self) {
+        self.remove_queued_settings();
+        self.settings_save_at = Some(Instant::now() + SETTINGS_SAVE_DELAY);
+    }
+    /// 分组的 INI 镜像属于区域保存事务，不能由普通设置提交。
+    fn ordinary_settings(&self) -> Config {
+        let mut candidate = self.draft.clone().normalized();
+        candidate.watch.group_all_position = self.config.watch.group_all_position;
+        candidate.watch.all_group_show_ungrouped_only =
+            self.config.watch.all_group_show_ungrouped_only;
+        candidate
+    }
+    fn save_settings(&mut self) {
+        self.settings_save_at = None;
+        self.remove_queued_settings();
+        if let Some((_, error)) = self.invalid_settings.values().next() {
+            self.settings_failure(error.clone());
+            return;
+        }
+        let mut candidate = self.ordinary_settings();
+        if let Err(error) = candidate.network.validate() {
+            self.settings_failure(error.to_string());
+            return;
+        }
+        // 使用在途候选作为基线，保留保存期间把字段改回旧值的操作。
+        let base = self.config_save.as_ref().and_then(|pending| {
+            matches!(pending.intent, ConfigIntent::Settings { session, .. } if session == self.settings_session)
+                .then(|| pending.config.clone())
+        }).unwrap_or_else(|| self.config.clone());
+        candidate.watch.group_all_position = base.watch.group_all_position;
+        candidate.watch.all_group_show_ungrouped_only = base.watch.all_group_show_ungrouped_only;
+        self.enqueue_config(ConfigIntent::Settings {
+            base: Box::new(base),
+            config: Box::new(candidate),
+            indexes: self.draft_indexes.clone(),
+            revision: self.draft_revision,
+            session: self.settings_session,
+        });
+    }
+    fn finish_settings_close(&mut self) {
+        if self.closing_settings
+            && self.settings_save_at.is_none()
+            && self.invalid_settings.is_empty()
+            && !self.writes_pending()
+            && self.ordinary_settings() == self.config
+            && self.draft_indexes == self.indexes
+        {
+            self.closing_settings = false;
+            self.state.visibility.settings = false;
+            self.dirty = true;
+        }
+    }
     fn reset_draft(&mut self) {
+        self.settings_save_at = None;
+        self.closing_settings = false;
+        self.invalid_settings.clear();
+        self.remove_queued_settings();
+        self.state.settings.notice = None;
         self.draft = self.config.clone();
         self.draft_watchlist = self.watchlist.clone();
         self.draft_indexes = self.indexes.clone();
@@ -800,7 +898,13 @@ impl Runtime {
                     self.settings_session = self.settings_session.wrapping_add(1);
                     self.reset_draft();
                 }
-                self.state.visibility.settings = visible;
+                if !visible && self.state.visibility.settings {
+                    self.closing_settings = true;
+                    self.save_settings();
+                    self.finish_settings_close();
+                } else {
+                    self.state.visibility.settings = visible;
+                }
             }
             WindowKind::Chart => {
                 if !visible {
@@ -834,6 +938,12 @@ impl Runtime {
     fn tick(&mut self) {
         let now = Instant::now();
         self.finish_startup_at(now);
+        if self
+            .settings_save_at
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.save_settings();
+        }
         self.start_queued_work();
         if self.reload_requested
             && !self.writes_pending()
@@ -1362,12 +1472,47 @@ impl Runtime {
             ConfigIntent::Groups {
                 position,
                 ungrouped_only,
+                ..
             } => {
                 config.watch.group_all_position = *position as i32;
                 config.watch.all_group_show_ungrouped_only = *ungrouped_only;
             }
         }
         config.normalize();
+        if matches!(intent, ConfigIntent::Settings { .. }) {
+            if let Err(error) = config.network.validate() {
+                self.settings_failure(error.to_string());
+                self.start_config_save();
+                return;
+            }
+        }
+        // Geometry 和同步基线会先更新内存；它们仍必须执行落盘。
+        if matches!(
+            intent,
+            ConfigIntent::Settings { .. } | ConfigIntent::Groups { .. }
+        ) && config == self.config
+            && indexes == self.indexes
+        {
+            if matches!(
+                intent,
+                ConfigIntent::Groups {
+                    notify_if_unchanged: true,
+                    ..
+                }
+            ) {
+                self.settings_notice(
+                    presentation::message(
+                        &self.config.appearance.language,
+                        "自选与分组已保存",
+                        "Watchlist and groups saved",
+                    )
+                    .into(),
+                    false,
+                );
+            }
+            self.start_config_save();
+            return;
+        }
         self.config_sequence = self.config_sequence.wrapping_add(1);
         let id = self.config_sequence;
         let services = self.services.clone();
@@ -1377,6 +1522,7 @@ impl Runtime {
         self.config_save = Some(PendingConfig {
             id,
             intent,
+            base_config: self.config.clone(),
             config,
             indexes,
             geometry_revision: self.geometry_revision,
@@ -1446,15 +1592,7 @@ impl Runtime {
                 }
                 self.draft_indexes = selected;
                 self.draft_revision = self.draft_revision.wrapping_add(1);
-                if !self.state.visibility.settings {
-                    self.enqueue_config(ConfigIntent::Settings {
-                        base: Box::new(self.config.clone()),
-                        config: Box::new(self.config.clone()),
-                        indexes: self.draft_indexes.clone(),
-                        revision: self.draft_revision,
-                        session: self.settings_session,
-                    });
-                }
+                self.schedule_settings_save();
             }
             WatchMutation::SaveGroups {
                 groups,
@@ -1487,7 +1625,7 @@ impl Runtime {
                 self.draft_revision = self.draft_revision.wrapping_add(1);
                 self.watch_draft_revision = self.watch_draft_revision.wrapping_add(1);
                 if !self.state.visibility.settings {
-                    self.save_watchlist(None);
+                    self.save_watchlist();
                 }
             }
             mutation => {
@@ -1496,19 +1634,22 @@ impl Runtime {
                 self.draft_watchlist = candidate;
                 self.watch_draft_revision = self.watch_draft_revision.wrapping_add(1);
                 if !self.state.visibility.settings {
-                    self.save_watchlist(None);
+                    self.save_watchlist();
                 }
             }
         }
         Ok(())
     }
-    fn save_watchlist(&mut self, after: Option<Box<ConfigIntent>>) {
+    fn save_watchlist(&mut self) {
+        let base = self.watch_save.as_ref().and_then(|pending| {
+            matches!(pending.intent, WatchIntent::Draft { session, .. } if session == self.settings_session)
+                .then(|| pending.watchlist.clone())
+        }).unwrap_or_else(|| self.watchlist.clone());
         self.watch_queue.push_back(WatchIntent::Draft {
-            base: self.watchlist.clone(),
+            base,
             watchlist: self.draft_watchlist.clone(),
             revision: self.watch_draft_revision,
             session: self.settings_session,
-            after,
             ungrouped_only: self.draft.watch.all_group_show_ungrouped_only,
         });
         self.start_watch_save();
@@ -1539,6 +1680,25 @@ impl Runtime {
             } => merge_watchlist_edits(base, watchlist, &self.watchlist),
         };
         watchlist.normalize();
+        if watchlist == self.watchlist {
+            if let WatchIntent::Draft {
+                ungrouped_only,
+                session,
+                ..
+            } = intent
+            {
+                // 即使目标等于当前已存值，也可能是在途分组写入的回改。
+                // 先排队，再由实际执行时的配置去重判断是否需要落盘。
+                self.enqueue_config(ConfigIntent::Groups {
+                    position: watchlist.group_all_position,
+                    ungrouped_only,
+                    session,
+                    notify_if_unchanged: false,
+                });
+            }
+            self.start_watch_save();
+            return;
+        }
         self.watch_sequence = self.watch_sequence.wrapping_add(1);
         let id = self.watch_sequence;
         self.file_epoch = self.file_epoch.wrapping_add(1);
@@ -1549,6 +1709,7 @@ impl Runtime {
         self.watch_save = Some(PendingWatch {
             id,
             intent,
+            base_watchlist: self.watchlist.clone(),
             watchlist,
         });
         tokio::spawn(async move {
@@ -1562,6 +1723,7 @@ impl Runtime {
     fn start_queued_work(&mut self) {
         self.start_watch_save();
         self.start_config_save();
+        self.finish_settings_close();
         if self.reload_requested
             && !self.writes_pending()
             && !self.remote_pending
@@ -1574,6 +1736,18 @@ impl Runtime {
         let old = self.config.clone();
         let old_indexes = self.indexes.clone();
         let previous_draft = self.draft.clone();
+        let draft_base = match &pending.intent {
+            ConfigIntent::Settings {
+                session, revision, ..
+            } if *session == self.settings_session && *revision != self.draft_revision => {
+                &pending.config
+            }
+            ConfigIntent::Groups { session, .. } if *session == self.settings_session => {
+                &pending.config
+            }
+            _ => &old,
+        };
+        let merged_draft = merge_config_edits(draft_base, &previous_draft, &pending.config);
         let mut next = pending.config;
         if pending.geometry_revision != self.geometry_revision {
             next.appearance.window_rect = self.config.appearance.window_rect;
@@ -1582,8 +1756,10 @@ impl Runtime {
         }
         let sync_credentials_changed =
             old.sync.gist_id != next.sync.gist_id || old.sync.gist_token != next.sync.gist_token;
-        self.draft = merge_config_edits(&old, &previous_draft, &next);
-        if self.draft_indexes == old_indexes {
+        self.draft = merged_draft;
+        if self.draft_indexes == old_indexes
+            && !matches!(pending.intent, ConfigIntent::Settings { session, .. } if session == self.settings_session)
+        {
             self.draft_indexes = pending.indexes.clone();
         }
         self.config = next;
@@ -1592,24 +1768,21 @@ impl Runtime {
             self.remote = None;
             self.initial_sync_done = false;
         }
-        if let ConfigIntent::Settings {
-            revision, session, ..
-        } = pending.intent
-        {
-            self.state.settings.status = presentation::message(
+        let notice = match pending.intent {
+            ConfigIntent::Settings { .. } => Some(presentation::message(
                 &self.config.appearance.language,
                 "设置已保存",
                 "Settings saved",
-            )
-            .into();
-            if session == self.settings_session
-                && revision == self.draft_revision
-                && self.draft_watchlist == self.watchlist
-            {
-                self.state.visibility.settings = false;
-                self.draft = self.config.clone();
-                self.draft_indexes = self.indexes.clone();
-            }
+            )),
+            ConfigIntent::Groups { .. } => Some(presentation::message(
+                &self.config.appearance.language,
+                "自选与分组已保存",
+                "Watchlist and groups saved",
+            )),
+            _ => None,
+        };
+        if let Some(message) = notice {
+            self.settings_notice(message.into(), false);
         }
         self.refresh_quote_items();
         if !self.config.chart.timeline_chart_enabled {
@@ -2078,8 +2251,25 @@ impl Runtime {
                 match result {
                     Ok(()) => self.commit_config(pending),
                     Err(error) => {
-                        self.state.settings.status = error.message.clone();
-                        self.state.error = Some(error.message);
+                        // 后继可能以在途候选为基线；失败后该候选从未成为已存配置。
+                        // 只修复已有后继，不因失败凭空增加重试。
+                        for intent in &mut self.config_queue {
+                            if let ConfigIntent::Settings { base, .. } = intent
+                                && **base == pending.config
+                            {
+                                **base = pending.base_config.clone();
+                            }
+                        }
+                        if self.closing_settings
+                            || matches!(
+                                pending.intent,
+                                ConfigIntent::Settings { .. } | ConfigIntent::Groups { .. }
+                            )
+                        {
+                            self.settings_failure(error.message);
+                        } else {
+                            self.state.error = Some(error.message);
+                        }
                     }
                 }
             }
@@ -2101,6 +2291,7 @@ impl Runtime {
                         self.file_baseline_known = true;
                         self.file_epoch = self.file_epoch.wrapping_add(1);
                         self.file_check_pending = false;
+                        let mut notify = true;
                         match pending.intent {
                             WatchIntent::Immediate(mutation) => {
                                 self.draft_watchlist =
@@ -2115,7 +2306,6 @@ impl Runtime {
                             WatchIntent::Draft {
                                 revision,
                                 session,
-                                after,
                                 ungrouped_only,
                                 ..
                             } => {
@@ -2124,29 +2314,45 @@ impl Runtime {
                                 {
                                     self.watchlist.clone()
                                 } else {
-                                    merge_watchlist_edits(&old, &previous_draft, &self.watchlist)
+                                    let base = if session == self.settings_session {
+                                        &self.watchlist
+                                    } else {
+                                        &old
+                                    };
+                                    merge_watchlist_edits(base, &previous_draft, &self.watchlist)
                                 };
-                                if let Some(after) = after {
-                                    self.enqueue_config(*after);
-                                } else if self.config.watch.group_all_position
-                                    != self.watchlist.group_all_position as i32
-                                    || self.config.watch.all_group_show_ungrouped_only
-                                        != ungrouped_only
-                                {
-                                    self.enqueue_config(ConfigIntent::Groups {
-                                        position: self.watchlist.group_all_position,
-                                        ungrouped_only,
-                                    });
-                                }
+                                notify = false;
+                                self.enqueue_config(ConfigIntent::Groups {
+                                    position: self.watchlist.group_all_position,
+                                    ungrouped_only,
+                                    session,
+                                    notify_if_unchanged: true,
+                                });
                             }
                         }
                         self.refresh_quote_items();
                         self.invalidate_reads();
-                        self.state.settings.status = "自选与分组已保存".into();
+                        if notify {
+                            self.settings_notice(
+                                presentation::message(
+                                    &self.config.appearance.language,
+                                    "自选与分组已保存",
+                                    "Watchlist and groups saved",
+                                )
+                                .into(),
+                                false,
+                            );
+                        }
                     }
                     Err(error) => {
-                        self.state.settings.status = error.message.clone();
-                        self.state.error = Some(error.message);
+                        for intent in &mut self.watch_queue {
+                            if let WatchIntent::Draft { base, .. } = intent
+                                && *base == pending.watchlist
+                            {
+                                *base = pending.base_watchlist.clone();
+                            }
+                        }
+                        self.settings_failure(error.message);
                     }
                 }
             }
@@ -2420,6 +2626,54 @@ fn apply_watch_mutation(watchlist: &mut Watchlist, mutation: &WatchMutation) -> 
                 }
             }
             watchlist.stocks = ordered;
+        }
+        WatchMutation::SetGroupMember {
+            group,
+            code,
+            checked,
+        } => {
+            if matches!(group.as_str(), "所有" | "All") {
+                return Err("不能编辑所有分组".into());
+            }
+            let security = SecurityId::parse(code).map_err(|error| error.to_string())?;
+            if *checked && watchlist.get(&security).is_none() {
+                return Err(format!("证券不在自选中：{security}"));
+            }
+            let target = watchlist
+                .groups
+                .iter_mut()
+                .find(|item| item.name == *group)
+                .ok_or_else(|| format!("分组不存在：{group}"))?;
+            if *checked {
+                if !target.stock_codes.contains(&security) {
+                    target.stock_codes.push(security);
+                }
+            } else {
+                target.stock_codes.retain(|item| item != &security);
+            }
+        }
+        WatchMutation::MoveGroupMember { group, code, delta } => {
+            if matches!(group.as_str(), "所有" | "All") {
+                return Err("不能编辑所有分组".into());
+            }
+            let security = SecurityId::parse(code).map_err(|error| error.to_string())?;
+            let target = watchlist
+                .groups
+                .iter_mut()
+                .find(|item| item.name == *group)
+                .ok_or_else(|| format!("分组不存在：{group}"))?;
+            let from = target
+                .stock_codes
+                .iter()
+                .position(|item| item == &security)
+                .ok_or_else(|| format!("证券不在分组中：{security}"))?;
+            let to = (from as i64 + i64::from(*delta))
+                .clamp(0, target.stock_codes.len().saturating_sub(1) as i64)
+                as usize;
+            if from != to {
+                let member = target.stock_codes.remove(from);
+                target.stock_codes.insert(to, member);
+            }
         }
         WatchMutation::Replace(entries) => {
             let previous = watchlist.clone();

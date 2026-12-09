@@ -317,6 +317,13 @@ pub struct SettingsSection {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SettingsNotice {
+    pub sequence: u64,
+    pub message: String,
+    pub is_error: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SettingsView {
     pub sections: Vec<SettingsSection>,
     pub watchlist: Vec<WatchEntry>,
@@ -327,6 +334,8 @@ pub struct SettingsView {
     pub search_loading: bool,
     pub dirty: bool,
     pub status: String,
+    #[serde(default)]
+    pub notice: Option<SettingsNotice>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -425,6 +434,16 @@ pub enum WatchMutation {
     Reorder(Vec<String>),
     Replace(Vec<WatchEntry>),
     SetIndexes(Vec<String>),
+    SetGroupMember {
+        group: String,
+        code: String,
+        checked: bool,
+    },
+    MoveGroupMember {
+        group: String,
+        code: String,
+        delta: i32,
+    },
     SaveGroups {
         groups: Vec<GroupView>,
         all_position: usize,
@@ -482,6 +501,7 @@ pub enum UiCommand {
         value: Value,
     },
     SaveSettings,
+    CloseSettings,
     CancelSettings,
     ProbeServers {
         extended: bool,

@@ -1,8 +1,5 @@
 //! Main-thread window coordinator. Polling uses GPUI timers, never a Tokio block.
-use crate::{
-    AppView,
-    components::{close_command, send},
-};
+use crate::{AppView, components::send};
 use gpui_kit::{
     component::{Theme, ThemeMode},
     *,
@@ -359,12 +356,9 @@ impl UiRuntime {
         let pending = gpui_kit::open_window(options, cx, move |window, cx| {
             apply_native(window, kind, &snapshot, thread.as_ref());
             show_native(window, kind, thread.as_ref());
-            let closing_bridge = bridge.clone();
-            window.on_window_should_close(cx, move |_, _| {
-                send(&closing_bridge, close_command(kind));
-                false
-            });
-            cx.new(|cx| AppView::new(kind, bridge, snapshot, window, cx))
+            let view = cx.new(|cx| AppView::new(kind, bridge, snapshot, window, cx));
+            bind_window_close(&view, window, cx);
+            view
         });
         cx.spawn(async move |this, cx| {
             let result = pending.await;
@@ -483,6 +477,15 @@ impl UiRuntime {
             }
         });
     }
+}
+
+pub(crate) fn bind_window_close(view: &Entity<AppView>, window: &mut Window, cx: &mut App) {
+    let view = view.downgrade();
+    window.on_window_should_close(cx, move |_, cx| {
+        let _ = view.update(cx, |view, cx| view.request_close(cx));
+        // Application visibility owns removal after the ordered input/close commands.
+        false
+    });
 }
 
 fn tray_source(value: &str) -> mystocks_platform::tray::TrayIconSource {

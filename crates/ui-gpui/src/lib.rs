@@ -50,6 +50,8 @@ struct AppView {
     floating_size: Size<Pixels>,
     flashes: BTreeMap<String, Instant>,
     selected_section: String,
+    selected_settings_group: Option<String>,
+    last_settings_notice: Option<u64>,
     confirm_watch_delete: Option<String>,
     inputs: BTreeMap<String, Entity<InputState>>,
     settings_input_baselines: BTreeMap<String, String>,
@@ -82,6 +84,11 @@ impl AppView {
                 );
             }
         });
+        let last_settings_notice = snapshot
+            .settings
+            .notice
+            .as_ref()
+            .map(|notice| notice.sequence);
         let view = Self {
             kind,
             bridge,
@@ -97,6 +104,8 @@ impl AppView {
             floating_size: size(px(1.), px(1.)),
             flashes: BTreeMap::new(),
             selected_section: "refresh".into(),
+            selected_settings_group: None,
+            last_settings_notice,
             confirm_watch_delete: None,
             inputs: BTreeMap::new(),
             settings_input_baselines: BTreeMap::new(),
@@ -181,6 +190,35 @@ impl AppView {
                 }
             }
         }
+        if let Some(selected) = &self.selected_settings_group
+            && !snapshot
+                .settings
+                .groups
+                .iter()
+                .any(|group| &group.name == selected)
+            && let Some(input) = self.inputs.get(&format!("group-name:{selected}"))
+        {
+            let renamed = input.read(cx).value().trim().to_owned();
+            if snapshot
+                .settings
+                .groups
+                .iter()
+                .any(|group| group.name == renamed)
+            {
+                self.selected_settings_group = Some(renamed);
+            }
+        }
+        self.inputs.retain(|key, _| {
+            key.strip_prefix("group-name:").is_none_or(|name| {
+                snapshot
+                    .settings
+                    .groups
+                    .iter()
+                    .any(|group| group.name == name)
+            })
+        });
+        self.settings_input_baselines
+            .retain(|key, _| self.inputs.contains_key(key));
         self.snapshot = snapshot;
         let chart = self.current_chart().clone();
         self.chart_state.update(&chart);
@@ -300,14 +338,14 @@ impl AppView {
             )
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseUpEvent, _, _| {
+                cx.listener(|this, event: &MouseUpEvent, _, cx| {
                     if this.snapshot.floating_style.right_click_close
                         && this.press.is_some_and(|press| {
                             (event.position.x - press.x).abs() + (event.position.y - press.y).abs()
                                 < px(5.)
                         })
                     {
-                        this.command(components::close_command(this.kind));
+                        this.request_close(cx);
                     }
                     this.press = None;
                 }),
@@ -460,7 +498,10 @@ impl Render for AppView {
                 let content = self.render_market(window, cx);
                 self.window_interactions(content, cx).into_any_element()
             }
-            WindowKind::Settings => self.render_settings(window, cx).into_any_element(),
+            WindowKind::Settings => {
+                let content = self.render_settings(window, cx);
+                self.window_interactions(content, cx).into_any_element()
+            }
             WindowKind::Chart | WindowKind::HoverChart => {
                 self.render_chart(window, cx).into_any_element()
             }

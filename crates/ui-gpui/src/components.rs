@@ -1,4 +1,5 @@
 use gpui_kit::component::{StyledExt, button::*, *};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mystocks_application::ui::{Tone, UiBridge, UiCommand, WindowKind};
 
@@ -104,6 +105,24 @@ pub(crate) fn window_header(
     bridge: &UiBridge,
     on_drag: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
+    window_header_with_close(
+        title,
+        subtitle,
+        kind,
+        bridge,
+        on_drag,
+        action_button("window-close", "关闭", bridge, close_command(kind)),
+    )
+}
+
+pub(crate) fn window_header_with_close(
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    kind: WindowKind,
+    bridge: &UiBridge,
+    on_drag: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    close: Button,
+) -> Div {
     div()
         .h_flex()
         .flex_shrink_0()
@@ -137,27 +156,25 @@ pub(crate) fn window_header(
             div()
                 .h_flex()
                 .gap_2()
-                .child(action_button(
-                    "window-refresh",
-                    "刷新",
-                    bridge,
-                    UiCommand::Refresh,
-                ))
-                .child(action_button(
-                    "window-settings",
-                    "设置",
-                    bridge,
-                    UiCommand::SetWindowVisible {
-                        window: WindowKind::Settings,
-                        visible: true,
-                    },
-                ))
-                .child(action_button(
-                    "window-close",
-                    "关闭",
-                    bridge,
-                    close_command(kind),
-                )),
+                .when(kind != WindowKind::Settings, |controls| {
+                    controls
+                        .child(action_button(
+                            "window-refresh",
+                            "刷新",
+                            bridge,
+                            UiCommand::Refresh,
+                        ))
+                        .child(action_button(
+                            "window-settings",
+                            "设置",
+                            bridge,
+                            UiCommand::SetWindowVisible {
+                                window: WindowKind::Settings,
+                                visible: true,
+                            },
+                        ))
+                })
+                .child(close),
         )
 }
 
@@ -165,7 +182,7 @@ pub(crate) fn close_command(kind: WindowKind) -> UiCommand {
     match kind {
         WindowKind::Chart => UiCommand::CloseChart { hover: false },
         WindowKind::HoverChart => UiCommand::CloseChart { hover: true },
-        WindowKind::Settings => UiCommand::CancelSettings,
+        WindowKind::Settings => UiCommand::CloseSettings,
         _ => UiCommand::SetWindowVisible {
             window: kind,
             visible: false,
