@@ -1013,22 +1013,18 @@ fn price_axis_range(
         low = low.min(cost);
         high = high.max(cost);
     }
-    if high <= low {
-        high += 1.;
-        low -= 1.;
+    // 分时轴已由 `timeline_axis` 给出精确的对称区间，不能再追加留白，否则
+    // 顶/底标签会变成 ±20.8% 这类偏离同花顺的值。
+    if period.is_timeline() {
+        return (low, high);
     }
-    let margin = (high - low) * 0.04;
-    let padded = (low - margin, high + margin);
-    if padded.0.is_finite() && padded.1.is_finite() && (padded.1 - padded.0).is_finite() {
-        padded
-    } else {
-        (low, high)
-    }
+    pad_range(low, high)
 }
 
-/// A-share axes use the exact normal daily limit when it is known. Other
-/// instruments keep the Qt-style data-driven range with 8% padding and a 0.5%
-/// minimum span. Invalid/missing pre-close falls back to the raw data range.
+/// 同花顺式分时轴：以昨收为中心的对称百分比区间。半幅取曲线、均价与接口
+/// 高低点的最大偏离，向上取到两位小数，并保留 0.5% 下限；已知涨跌停时半幅
+/// 不超过当日停板幅度（例如科创板 20.00%）。走势温和的主板股票因此只显示
+/// ±1.28% 这样的窄区间，而不是固定的 ±10%。无效昨收回退到留白后的数据范围。
 fn timeline_axis(
     pre_close: Option<f64>,
     low: f64,
@@ -1036,19 +1032,34 @@ fn timeline_axis(
     limit_pct: Option<f64>,
 ) -> (f64, f64) {
     let Some(close) = pre_close.filter(|close| close.is_finite() && *close > 0.) else {
-        return (low, high);
+        return pad_range(low, high);
     };
     if !low.is_finite() || !high.is_finite() {
         return (low, high);
     }
-    if let Some(limit_pct) = limit_pct.filter(|limit| limit.is_finite() && *limit > 0.) {
-        let span = close * limit_pct / 100.;
-        return (close - span, close + span);
-    }
     let deviation = (high - close).abs().max((low - close).abs()) / close * 100.;
-    let half_span_pct = (deviation * 1.08).max(0.5);
-    let span = close * half_span_pct / 100.;
+    let mut half_span = ((deviation * 100. - 1e-9).ceil() / 100.).max(0.5);
+    if let Some(limit) = limit_pct.filter(|limit| limit.is_finite() && *limit > 0.) {
+        half_span = half_span.min(limit);
+    }
+    let span = close * half_span / 100.;
     (close - span, close + span)
+}
+
+/// 通用轴留白：上下各 4%，空区间先扩成 2 个单位，非有限结果原样返回。
+fn pad_range(low: f64, high: f64) -> (f64, f64) {
+    let (low, high) = if high <= low {
+        (low - 1., high + 1.)
+    } else {
+        (low, high)
+    };
+    let margin = (high - low) * 0.04;
+    let padded = (low - margin, high + margin);
+    if padded.0.is_finite() && padded.1.is_finite() && (padded.1 - padded.0).is_finite() {
+        padded
+    } else {
+        (low, high)
+    }
 }
 
 /// Axis label in percent for timelines with a valid baseline, otherwise price.
@@ -1087,9 +1098,14 @@ fn paint_chart(
         .collect();
     let (low, high) = if chart.period.is_timeline() {
         let (low, high) = timeline_data_range(chart);
-        let limit = mystocks_domain::SecurityId::parse(&chart.code)
-            .ok()
-            .and_then(|security| security.price_limit_pct());
+        // 5 日区间可跨越多个停板幅度，单日涨跌停只约束当日分时轴。
+        let limit = if chart.period == ChartPeriod::FiveDay {
+            None
+        } else {
+            mystocks_domain::SecurityId::parse(&chart.code)
+                .ok()
+                .and_then(|security| security.price_limit_pct())
+        };
         timeline_axis(chart.pre_close, low, high, limit)
     } else {
         (
@@ -1980,22 +1996,29 @@ mod tests {
     }
 
     #[test]
-    fn timeline_axis_clamps_known_a_share_limits_and_keeps_other_markets_dynamic() {
-        // Without a known A-share limit, use Qt's 8% data padding and 0.5% floor.
-        let (low, high) = timeline_axis(Some(100.), 99.9, 100.2, None);
-        assert_eq!((low, high), (99.5, 100.5));
-        let (low, high) = timeline_axis(Some(100.), 96.6, 100., None);
-        assert!((low - 96.328).abs() < 1e-9);
-        assert!((high - 103.672).abs() < 1e-9);
-        // Known A-share board limits fix the axis exactly to the limit prices.
-        for (limit, expected) in [(10., (90., 110.)), (20., (80., 120.)), (30., (70., 130.))] {
-            assert_eq!(
-                timeline_axis(Some(100.), 99.9, 100.1, Some(limit)),
-                expected
-            );
+    fn timeline_axis_matches_tonghuashun_symmetric_two_decimal_span() {
+        // 同花顺样例：温和走势只画数据半幅，不受主板 10% 停板影响。
+        let (low, high) = timeline_axis(Some(10.), 9.872, 10.128, Some(10.));
+        assert!((low - 9.872).abs() < 1e-9);
+        assert!((high - 10.128).abs() < 1e-9);
+        // ±14.83% / ±8.50%：数据半幅直接成为上下限。
+        for (high_price, half) in [(114.83, 14.83), (108.5, 8.5)] {
+            let (low, high) = timeline_axis(Some(100.), 100. - half, high_price, Some(20.));
+            assert!((low - (100. - half)).abs() < 1e-9, "{half}");
+            assert!((high - high_price).abs() < 1e-9, "{half}");
         }
-        // Data beyond the board limit is clipped to the exact daily-limit bounds.
-        assert_eq!(timeline_axis(Some(50.), 10., 60., Some(20.)), (40., 60.));
+        // 半幅向上取到两位小数，且不低于 0.5%。
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.2, Some(10.));
+        assert_eq!((low, high), (99.5, 100.5));
+        let (low, high) = timeline_axis(Some(10.), 9.88, 10.1281, Some(10.));
+        assert!((low - 9.871).abs() < 1e-9);
+        assert!((high - 10.129).abs() < 1e-9);
+        // 触及科创板 20% 停板时顶底正好是 ±20.00%，超出部分被收窄。
+        for (low, high) in [(40., 60.), (10., 60.)] {
+            let axis = timeline_axis(Some(50.), low, high, Some(20.));
+            assert!((axis.0 - 40.).abs() < 1e-9, "{low}-{high}");
+            assert!((axis.1 - 60.).abs() < 1e-9, "{low}-{high}");
+        }
         // Actual A-share security classification supplies 10/20/30, but not indices.
         for (code, limit) in [
             ("tdx:main:1:600000", Some(10.)),
@@ -2013,9 +2036,11 @@ mod tests {
                 "{code}"
             );
         }
-        // Missing/invalid baseline or data falls back to the raw range.
+        // Missing/invalid baseline falls back to the padded data range.
         for pre_close in [None, Some(0.), Some(-1.), Some(f64::NAN)] {
-            assert_eq!(timeline_axis(pre_close, 9., 11., Some(10.)), (9., 11.));
+            let (low, high) = timeline_axis(pre_close, 9., 11., Some(10.));
+            assert!((low - 8.92).abs() < 1e-9, "{pre_close:?}");
+            assert!((high - 11.08).abs() < 1e-9, "{pre_close:?}");
         }
         let (low, high) = timeline_axis(Some(100.), f64::NAN, 101., None);
         assert!(low.is_nan() && high == 101.);
@@ -2316,9 +2341,14 @@ mod tests {
         ] {
             assert_eq!(price_axis_range(ChartPeriod::Day, 10., 20., cost), baseline);
         }
+        // 分时轴已带精确对称范围，成本与通用留白都不再改动它。
         assert_eq!(
             price_axis_range(ChartPeriod::Timeline, 10., 20., Some(100.)),
-            baseline
+            (10., 20.)
+        );
+        assert_eq!(
+            price_axis_range(ChartPeriod::FiveDay, 10., 20., Some(100.)),
+            (10., 20.)
         );
         let range = price_axis_range(ChartPeriod::Month, 10., 20., Some(f64::MAX));
         assert!(range.0.is_finite() && range.1.is_finite());
