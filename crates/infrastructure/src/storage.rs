@@ -355,10 +355,7 @@ fn parse_data_yaml(bytes: &[u8]) -> Result<ParsedData> {
                 ));
                 continue;
             };
-            let name = get(map, "name")
-                .and_then(scalar)
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| security.canonical());
+            let name = get(map, "name").and_then(scalar).unwrap_or_default();
             let cost = get(map, "cost")
                 .and_then(number)
                 .filter(|n| n.is_finite() && *n > 0.0);
@@ -664,6 +661,119 @@ mod tests {
         let before = fs::read(&path).unwrap();
         assert!(store.save_text("bad: [").is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    #[test]
+    fn missing_blank_and_legacy_canonical_yaml_names_stay_empty() {
+        for yaml in [
+            "ver: 1\nstocks:\n  - code: tdx:main:1:688256\n",
+            "ver: 1\nstocks: [{code: 'tdx:main:1:688256', name: ''}]\n",
+            "ver: 1\nstocks: [{code: 'tdx:main:1:688256', name: '   '}]\n",
+            "ver: 1\nstocks: [{code: 'tdx:main:1:688256', name: ' tdx:main:1:688256 '}]\n",
+        ] {
+            let parsed = parse_data_yaml(yaml.as_bytes()).unwrap();
+            let item = &parsed.loaded.watchlist.stocks[0];
+            assert_eq!(item.security, security("tdx:main:1:688256"));
+            assert!(item.name.is_empty(), "{yaml}");
+            assert_eq!(item.custom_name(), None);
+            assert_eq!(item.display_name(Some(" 合成市场名 ")), "合成市场名");
+            assert_eq!(item.display_name(None), "688256");
+            let emitted = emit_document(&parsed.loaded.watchlist, &parsed).unwrap();
+            assert!(!emitted.contains("name:"), "{emitted}");
+            assert_eq!(
+                parse_data_yaml(emitted.as_bytes())
+                    .unwrap()
+                    .loaded
+                    .watchlist,
+                parsed.loaded.watchlist
+            );
+        }
+    }
+    #[test]
+    fn duplicate_yaml_rows_fill_missing_names_without_overwriting_custom_names() {
+        for (first_name, later_name, expected) in [
+            ("", ", name: ' 合成自选名 '", "合成自选名"),
+            (", name: '   '", ", name: '合成自选名'", "合成自选名"),
+            (
+                ", name: 'tdx:main:1:688256'",
+                ", name: '合成自选名'",
+                "合成自选名",
+            ),
+            ("", "", ""),
+            (", name: '合成首选名'", ", name: '合成后续名'", "合成首选名"),
+            (", name: '688256'", ", name: '合成后续名'", "688256"),
+        ] {
+            let yaml = format!(
+                "ver: 1\nstocks:\n  - {{code: 'tdx:main:1:688256'{first_name}}}\n  - {{code: 'tdx:main:1:688256'{later_name}, cost: 12.5}}\n"
+            );
+            let parsed = parse_data_yaml(yaml.as_bytes()).unwrap();
+            let list = &parsed.loaded.watchlist;
+            assert_eq!(list.stocks.len(), 1, "{yaml}");
+            assert_eq!(list.stocks[0].name, expected, "{yaml}");
+            assert_eq!(list.stocks[0].cost, Some(12.5));
+            let emitted = emit_document(list, &parsed).unwrap();
+            assert_eq!(
+                parse_data_yaml(emitted.as_bytes())
+                    .unwrap()
+                    .loaded
+                    .watchlist,
+                *list
+            );
+        }
+    }
+    #[test]
+    fn data_store_round_trips_do_not_persist_display_fallback_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.yaml");
+        let store = DataStore::new(&path);
+        let yaml = "ver: 1\nstocks:\n  - code: tdx:main:1:688256\n";
+        fs::write(&path, yaml).unwrap();
+        let list = store.load_watchlist().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), yaml);
+        assert!(list.stocks[0].name.is_empty());
+        assert_eq!(list.stocks[0].display_name(None), "688256");
+        assert_eq!(
+            list.stocks[0].display_name(Some("合成市场名")),
+            "合成市场名"
+        );
+
+        let canonical = DataStore::canonicalize_text(yaml).unwrap();
+        assert!(!canonical.contains("name:"), "{canonical}");
+        store.save_text(&canonical).unwrap();
+        store.save(&list).unwrap();
+        store.save_stocks(&list.stocks).unwrap();
+        store.save_groups(&[], 0).unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("name:"), "{saved}");
+        let synced = store.load_text().unwrap();
+        assert!(!synced.contains("name:"), "{synced}");
+        store.save_text(&synced).unwrap();
+        assert_eq!(store.load_watchlist().unwrap(), list);
+    }
+    #[test]
+    fn custom_yaml_names_including_explicit_symbols_survive_market_display_and_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DataStore::new(dir.path().join("data.yaml"));
+        for (raw_name, expected) in [
+            (" 合成自选名 ", "合成自选名"),
+            (" 688256 ", "688256"),
+            (" tdx:main:1:600519 ", "tdx:main:1:600519"),
+        ] {
+            store
+                .save_text(&format!(
+                    "ver: 1\nstocks: [{{code: 'tdx:main:1:688256', name: '{raw_name}'}}]\n"
+                ))
+                .unwrap();
+            let list = store.load_watchlist().unwrap();
+            let item = &list.stocks[0];
+            assert_eq!(item.name, expected);
+            assert_eq!(item.custom_name(), Some(expected));
+            assert_eq!(item.display_name(Some("合成市场名")), expected);
+            store.save(&list).unwrap();
+            let saved = store.load_text().unwrap();
+            assert!(saved.contains("name:"), "{saved}");
+            assert_eq!(store.load_watchlist().unwrap(), list);
+        }
     }
     #[test]
     fn empty_unknown_and_unparseable_entries_are_retained() {

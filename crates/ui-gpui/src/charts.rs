@@ -56,6 +56,7 @@ impl ChartState {
 impl AppView {
     pub(crate) fn render_chart(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Div {
         let chart = self.current_chart().clone();
+        let (display_name, display_code) = chart_identity(&chart);
         self.chart_state.update(&chart);
         let hover = self.kind == WindowKind::HoverChart;
         let latest_index = chart.candles.len().checked_sub(1);
@@ -120,7 +121,7 @@ impl AppView {
                                             .when(hover, |this| this.text_sm())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
-                                            .child(chart_text(&chart.name)),
+                                            .child(display_name),
                                     )
                                     .child(
                                         div()
@@ -128,7 +129,7 @@ impl AppView {
                                             .text_xs()
                                             .text_color(rgb(MUTED))
                                             .truncate()
-                                            .child(chart_text(&chart.code)),
+                                            .child(display_code),
                                     ),
                             )
                             .child(
@@ -387,6 +388,27 @@ impl AppView {
         );
         root.child(chart_footer(&chart, &self.chart_state, hover))
     }
+}
+
+fn chart_identity(chart: &ChartView) -> (String, String) {
+    let code = mystocks_domain::SecurityId::parse(chart.code.trim())
+        .map(|security| security.symbol().to_owned())
+        .unwrap_or_else(|_| {
+            chart
+                .code
+                .trim()
+                .rsplit(':')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        });
+    let name = chart.name.trim();
+    let name = if name.is_empty() || name == chart.code.trim() {
+        code.clone()
+    } else {
+        name.to_owned()
+    };
+    (chart_text(&name), chart_text(&code))
 }
 
 fn chart_text(value: &str) -> String {
@@ -1520,10 +1542,32 @@ fn text(window: &mut Window, cx: &mut App, position: Point<Pixels>, value: Strin
 mod tests {
     use super::{
         Candle, ChartPeriod, ChartView, breadth_count_label, breadth_count_step,
-        candle_change_to_latest, candle_reference, chart_change, chart_period_labels,
-        price_axis_range, timeline_data_range, timeline_price_extrema,
+        candle_change_to_latest, candle_reference, chart_change, chart_identity,
+        chart_period_labels, price_axis_range, timeline_data_range, timeline_price_extrema,
     };
     use mystocks_application::ui::TimelinePoint;
+
+    #[test]
+    fn chart_identity_never_uses_internal_ids_as_name_or_display_code() {
+        let mut chart = ChartView {
+            code: "tdx:main:1:688256".into(),
+            ..Default::default()
+        };
+        assert_eq!(chart_identity(&chart), ("688256".into(), "688256".into()));
+        chart.name = chart.code.clone();
+        assert_eq!(chart_identity(&chart), ("688256".into(), "688256".into()));
+        chart.name = "合成证券名称".into();
+        assert_eq!(
+            chart_identity(&chart),
+            ("合成证券名称".into(), "688256".into())
+        );
+        chart.name = "tdx:我的芯片".into();
+        assert_eq!(
+            chart_identity(&chart),
+            ("tdx:我的芯片".into(), "688256".into())
+        );
+        assert_eq!(chart.code, "tdx:main:1:688256");
+    }
 
     #[test]
     fn period_change_uses_the_correct_close_and_label() {

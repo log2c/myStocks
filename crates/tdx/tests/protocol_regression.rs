@@ -70,6 +70,118 @@ fn timeline_snapshot(updated_at: Option<&str>, high: Option<f64>, low: Option<f6
     }
 }
 
+fn raw_klines(symbol: Symbol) -> RawKlines {
+    RawKlines {
+        symbol,
+        period: KlinePeriod::Daily as u8,
+        start: 0,
+        snapshot: None,
+        bars: vec![RawBar {
+            date: 20260824,
+            seconds: 0,
+            time: Some(datetime("2026-08-24 00:00:00")),
+            open: Some(100.0),
+            high: Some(102.0),
+            low: Some(99.0),
+            close: Some(101.0),
+            amount: Some(1000.0),
+            volume: Some(100.0),
+            float_shares: None,
+            previous_close: Some(100.0),
+        }],
+    }
+}
+
+#[test]
+fn chart_names_are_snapshot_identity_independent_of_dates_timestamps_and_extrema() {
+    for symbol in [
+        symbol("600519"),
+        Symbol::extended(31, "00700").unwrap(),
+        Symbol::extended(30, "AGL8").unwrap(),
+        Symbol::extended(30, "UNKNOWNL8").unwrap(),
+    ] {
+        let mut raw = timeline("600519", 20260824, [(570, 101.0, 100.0, 7)]);
+        raw.symbol = symbol.clone();
+        raw.days
+            .extend(timeline("600519", 20260821, [(570, 99.0, 98.0, 3)]).days);
+        let mut expected = projection::timeline_days(&raw, 5).unwrap();
+        for day in &mut expected {
+            day.name = Some("测试快照名称".into());
+        }
+        let mut bars = raw_klines(symbol);
+        let mut expected_bars =
+            projection::klines(bars.clone(), KlinePeriod::Daily, ShareCounts::default()).unwrap();
+        expected_bars.name = Some("测试快照名称".into());
+        for stamp in [None, Some("2026-08-18 21:00:00")] {
+            // Neither a timestamp nor usable/coherent extrema are required for identity.
+            let mut snapshot = timeline_snapshot(stamp, Some(80.0), Some(90.0));
+            snapshot.name = " \t测试快照名称\u{3000}".into();
+            raw.snapshot = Some(snapshot.clone());
+            bars.snapshot = Some(snapshot);
+            assert_eq!(projection::timeline(&raw).unwrap(), expected[1]);
+            assert_eq!(projection::timeline_days(&raw, 5).unwrap(), expected);
+            assert_eq!(
+                projection::klines(bars.clone(), KlinePeriod::Daily, ShareCounts::default())
+                    .unwrap(),
+                expected_bars
+            );
+        }
+    }
+}
+
+#[test]
+fn chart_names_trim_api_names_and_reject_code_or_tdx_placeholders() {
+    for symbol in [
+        symbol("600519"),
+        Symbol::extended(31, "00700").unwrap(),
+        Symbol::extended(30, "AGL8").unwrap(),
+    ] {
+        let mut raw = timeline("600519", 20260824, [(570, 101.0, 100.0, 7)]);
+        raw.symbol = symbol.clone();
+        let mut bars = raw_klines(symbol.clone());
+        for (name, expected) in [
+            (String::new(), None),
+            (" \t\u{3000}".into(), None),
+            (format!(" {} ", symbol.code), None),
+            (symbol.code.to_ascii_lowercase(), None),
+            (symbol.canonical(), None),
+            (
+                format!(" {} ", symbol.canonical().to_ascii_uppercase()),
+                None,
+            ),
+            ("tdx:unknown-placeholder".into(), None),
+            ("  测试API名称  ".into(), Some("测试API名称")),
+        ] {
+            let mut snapshot = timeline_snapshot(None, None, None);
+            snapshot.name = name.clone();
+            raw.snapshot = Some(snapshot.clone());
+            bars.snapshot = Some(snapshot);
+            assert_eq!(
+                projection::timeline(&raw).unwrap().name.as_deref(),
+                expected,
+                "{symbol}: {name:?}"
+            );
+            assert_eq!(
+                projection::klines(bars.clone(), KlinePeriod::Daily, ShareCounts::default())
+                    .unwrap()
+                    .name
+                    .as_deref(),
+                expected,
+                "{symbol}: {name:?}"
+            );
+        }
+        raw.snapshot = None;
+        bars.snapshot = None;
+        assert_eq!(projection::timeline(&raw).unwrap().name, None);
+        assert_eq!(
+            projection::klines(bars, KlinePeriod::Daily, ShareCounts::default())
+                .unwrap()
+                .name,
+            None
+        );
+    }
+}
+
 #[test]
 fn timeline_extrema_follow_latest_populated_server_date_for_stocks_and_hk() {
     for symbol in [symbol("600519"), Symbol::extended(31, "00700").unwrap()] {
@@ -351,7 +463,44 @@ fn legacy_timeline_json_defaults_missing_extrema_and_updated_at_to_unknown() {
     let result: Timeline = serde_json::from_value(old_json).unwrap();
     assert_eq!((result.high, result.low), (None, None));
     assert_eq!(result.updated_at, None);
+    assert_eq!(result.name, None);
     assert!(result.trade_periods.is_empty());
+}
+
+#[test]
+fn chart_dto_names_default_to_unknown_and_round_trip_when_present() {
+    let timeline_json = serde_json::json!({
+        "symbol": symbol("600519"),
+        "date": "2026-08-21",
+        "previous_close": 100.0,
+        "points": []
+    });
+    let klines_json = serde_json::json!({
+        "symbol": symbol("600519"),
+        "period": KlinePeriod::Daily,
+        "bars": [],
+        "shares": ShareCounts::default()
+    });
+    let old_bars: KlineSeries = serde_json::from_value(klines_json.clone()).unwrap();
+    assert_eq!(old_bars.name, None);
+    for name in [None, Some("测试DTO名称")] {
+        let mut timeline_json = timeline_json.clone();
+        let mut klines_json = klines_json.clone();
+        timeline_json["name"] = serde_json::json!(name);
+        klines_json["name"] = serde_json::json!(name);
+        let timeline: Timeline = serde_json::from_value(timeline_json).unwrap();
+        let bars: KlineSeries = serde_json::from_value(klines_json).unwrap();
+        assert_eq!(timeline.name.as_deref(), name);
+        assert_eq!(bars.name.as_deref(), name);
+        assert_eq!(
+            serde_json::from_value::<Timeline>(serde_json::to_value(&timeline).unwrap()).unwrap(),
+            timeline
+        );
+        assert_eq!(
+            serde_json::from_value::<KlineSeries>(serde_json::to_value(&bars).unwrap()).unwrap(),
+            bars
+        );
+    }
 }
 
 #[test]

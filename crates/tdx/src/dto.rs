@@ -336,6 +336,8 @@ pub struct TradePeriod {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
     pub symbol: Symbol,
+    #[serde(default)]
+    pub name: Option<String>,
     /// Server trading date; overnight point times may fall on earlier natural days.
     pub date: NaiveDate,
     #[serde(default)]
@@ -425,6 +427,8 @@ pub struct ShareCounts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KlineSeries {
     pub symbol: Symbol,
+    #[serde(default)]
+    pub name: Option<String>,
     pub period: KlinePeriod,
     pub bars: Vec<Bar>,
     pub shares: ShareCounts,

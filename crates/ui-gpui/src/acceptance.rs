@@ -255,6 +255,8 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Market, "market-narrow.png", 960., 760.),
         (WindowKind::Settings, "settings.png", 960., 680.),
         (WindowKind::Chart, "chart.png", 860., 580.),
+        (WindowKind::Chart, "chart-code-only.png", 860., 580.),
+        (WindowKind::HoverChart, "hover-code-only.png", 540., 340.),
         (WindowKind::Chart, "chart-five-day.png", 860., 580.),
         (WindowKind::Chart, "chart-narrow.png", 800., 620.),
         (WindowKind::Chart, "chart-day-cost-above.png", 1060., 720.),
@@ -280,6 +282,14 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         });
         let mut scenario = snapshot.clone();
         match filename {
+            "chart-code-only.png" => {
+                scenario.chart.code = "tdx:main:1:688256".into();
+                scenario.chart.name = scenario.chart.code.clone();
+            }
+            "hover-code-only.png" => {
+                scenario.hover_chart.code = "tdx:main:1:688256".into();
+                scenario.hover_chart.name.clear();
+            }
             "chart-day-cost-above.png" => scenario.chart.cost = Some(2000.),
             "chart-week-cost-below.png" => {
                 scenario.chart.period = ChartPeriod::Week;

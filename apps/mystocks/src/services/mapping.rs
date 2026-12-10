@@ -75,11 +75,7 @@ pub(super) fn quote_patch(raw: &tdx::RawQuote, item: &WatchItem) -> QuotePatch {
     let quote = tdx::projection::quote(raw, tdx::projection::china_now());
     QuotePatch {
         security: item.security.clone(),
-        name: Some(if quote.name.trim().is_empty() {
-            item.name.clone()
-        } else {
-            quote.name
-        }),
+        name: tdx::projection::instrument_name(&raw.symbol, &quote.name),
         price: mystocks_domain::finite(quote.price),
         pct: mystocks_domain::finite(quote.percent),
         change: mystocks_domain::finite(quote.change),
@@ -146,6 +142,10 @@ pub(super) fn timeline(value: tdx::Timeline) -> ChartData {
         .iter()
         .any(|point| point.time.date() != value.date);
     ChartData {
+        instrument_name: value
+            .name
+            .as_deref()
+            .and_then(|name| tdx::projection::instrument_name(&value.symbol, name)),
         pre_close: value.previous_close,
         timeline_high: value.high,
         timeline_low: value.low,
@@ -182,6 +182,9 @@ pub(super) fn timeline_days(mut values: Vec<tdx::Timeline>) -> ChartData {
             .map(|point| point.time.format("%m-%d %H:%M").to_string())
             .collect();
         let mut day = timeline(value);
+        if day.instrument_name.is_some() {
+            result.instrument_name = day.instrument_name.take();
+        }
         if index == 0 {
             result.pre_close = day.pre_close;
         }
@@ -250,6 +253,10 @@ pub(super) fn klines(value: tdx::KlineSeries) -> ServiceResult<ChartData> {
         return Err(ServiceError::new("通达信未返回有效的 K 线 OHLC 数据"));
     }
     Ok(ChartData {
+        instrument_name: value
+            .name
+            .as_deref()
+            .and_then(|name| tdx::projection::instrument_name(&value.symbol, name)),
         pre_close: candles.last().and_then(|bar| bar.pre_close),
         candles,
         total_shares: value.shares.total,
@@ -463,6 +470,50 @@ mod tests {
     }
 
     #[test]
+    fn quote_patch_uses_only_real_api_names_without_watch_item_fallback() {
+        for api_symbol in [
+            tdx::Symbol::main(1, "600519").unwrap(),
+            tdx::Symbol::extended(31, "00700").unwrap(),
+            tdx::Symbol::extended(30, "AGL8").unwrap(),
+        ] {
+            let item = WatchItem {
+                security: security(&api_symbol).unwrap(),
+                name: "我的自选别名".into(),
+                cost: Some(80.0),
+            };
+            let mut raw = tdx::RawQuote {
+                symbol: api_symbol.clone(),
+                name: String::new(),
+                fields: BTreeMap::from([
+                    (Field::Close as u8, tdx::RawValue::Float(Some(101.0))),
+                    (Field::PreClose as u8, tdx::RawValue::Float(Some(100.0))),
+                ]),
+            };
+            for name in [
+                String::new(),
+                " \t\u{3000}".into(),
+                format!(" {} ", api_symbol.code),
+                api_symbol.code.to_ascii_lowercase(),
+                api_symbol.canonical(),
+                format!(" {} ", api_symbol.canonical().to_ascii_uppercase()),
+                "tdx:unknown-placeholder".into(),
+            ] {
+                raw.name = name;
+                let patch = quote_patch(&raw, &item);
+                assert_eq!(patch.name, None, "{api_symbol}: {:?}", raw.name);
+                assert_eq!(patch.price, Some(101.0));
+                assert_eq!(patch.pre_close, Some(100.0));
+                assert_eq!(patch.cost, item.cost);
+            }
+            raw.name = " \t测试API名称\u{3000}".into();
+            assert_eq!(
+                quote_patch(&raw, &item).name.as_deref(),
+                Some("测试API名称")
+            );
+        }
+    }
+
+    #[test]
     fn price_push_preserves_name_speed_and_cost_in_domain_merge() {
         let id = SecurityId::parse("sh600519").unwrap();
         let mut snapshot = QuoteSnapshot::from_watch_item(&WatchItem {
@@ -494,6 +545,7 @@ mod tests {
         let datetime = date.and_hms_opt(9, 30, 0).unwrap();
         let result = timeline(tdx::Timeline {
             symbol: tdx::Symbol::main(1, "600519").unwrap(),
+            name: Some("  分时测试名称  ".into()),
             date,
             previous_close: Some(100.0),
             high: Some(110.0),
@@ -507,6 +559,7 @@ mod tests {
                 volume: u32::MAX,
             }],
         });
+        assert_eq!(result.instrument_name.as_deref(), Some("分时测试名称"));
         assert_eq!(result.timeline_high, Some(110.0));
         assert_eq!(result.timeline_low, Some(90.0));
         assert_eq!(
@@ -524,6 +577,7 @@ mod tests {
     fn five_day_mapping_preserves_sessions_and_first_previous_close() {
         let day = |date: chrono::NaiveDate, previous_close, price| tdx::Timeline {
             symbol: tdx::Symbol::main(1, "600519").unwrap(),
+            name: Some("  分时测试名称  ".into()),
             date,
             previous_close: Some(previous_close),
             high: Some(price + 10.),
@@ -560,6 +614,36 @@ mod tests {
         latest.updated_at = None;
         let missing = timeline_days(vec![day(friday, 100., 105.), latest]);
         assert_eq!(missing.quote_updated_at_ms, None);
+
+        let mut older = day(friday, 100., 105.);
+        older.name = Some("较早API名称".into());
+        let mut newer = day(monday, 110., 115.);
+        newer.name = Some("  最新API名称  ".into());
+        newer.updated_at = None;
+        let tuesday = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        for missing_name in [
+            None,
+            Some(" \t"),
+            Some(" 600519 "),
+            Some(" TDX:main:1:600519 "),
+        ] {
+            let mut latest = day(tuesday, 115., 116.);
+            latest.name = missing_name.map(str::to_owned);
+            assert_eq!(timeline(latest.clone()).instrument_name, None);
+            let result = timeline_days(vec![latest, newer.clone(), older.clone()]);
+            assert_eq!(result.instrument_name.as_deref(), Some("最新API名称"));
+            assert_eq!(result.pre_close, Some(100.));
+            assert_eq!(result.timeline_sessions.len(), 3);
+        }
+        newer.name = None;
+        assert_eq!(
+            timeline_days(vec![newer.clone(), older])
+                .instrument_name
+                .as_deref(),
+            Some("较早API名称")
+        );
+        assert_eq!(timeline_days(vec![newer]).instrument_name, None);
+        assert_eq!(timeline_days(vec![]).instrument_name, None);
     }
 
     #[test]
@@ -585,6 +669,7 @@ mod tests {
         ];
         let result = timeline(tdx::Timeline {
             symbol: tdx::Symbol::extended(30, "AGL8").unwrap(),
+            name: Some("期货测试名称".into()),
             date: trade_date,
             previous_close: Some(100.0),
             high: None,
@@ -601,6 +686,7 @@ mod tests {
                 })
                 .collect(),
         });
+        assert_eq!(result.instrument_name.as_deref(), Some("期货测试名称"));
         assert_eq!(result.trade_periods.len(), 2);
         assert_eq!(
             result.trade_periods[0].begin_ms,
@@ -623,6 +709,7 @@ mod tests {
         ] {
             let result = timeline(tdx::Timeline {
                 symbol,
+                name: None,
                 date,
                 previous_close: Some(100.0),
                 high: None,
@@ -640,7 +727,63 @@ mod tests {
     }
 
     #[test]
+    fn klines_map_api_identity_alongside_existing_candle_and_share_fields() {
+        let time = chrono::NaiveDate::from_ymd_opt(2026, 8, 24)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let mut series = tdx::KlineSeries {
+            symbol: tdx::Symbol::main(1, "600519").unwrap(),
+            name: None,
+            period: tdx::KlinePeriod::Daily,
+            bars: vec![tdx::Bar {
+                time,
+                open: Some(100.0),
+                high: Some(110.0),
+                low: Some(90.0),
+                close: Some(105.0),
+                volume: Some(1000.0),
+                amount: Some(100_000.0),
+                turnover: Some(1.5),
+                previous_close: Some(99.0),
+            }],
+            shares: tdx::ShareCounts {
+                total: Some(200.0),
+                float: Some(100.0),
+                market_cap: None,
+            },
+        };
+        for (name, expected) in [
+            (None, None),
+            (Some(" \t"), None),
+            (Some(" 600519 "), None),
+            (Some(" TDX:main:1:600519 "), None),
+            (Some("  K线测试名称  "), Some("K线测试名称")),
+        ] {
+            series.name = name.map(str::to_owned);
+            let result = klines(series.clone()).unwrap();
+            assert_eq!(result.instrument_name.as_deref(), expected);
+            assert_eq!(result.candles.len(), 1);
+            assert_eq!(
+                result.candles[0].timestamp,
+                tdx::projection::china_timestamp(time)
+            );
+            assert_eq!(result.candles[0].close, 105.0);
+            assert_eq!(result.candles[0].volume, 1000.0);
+            assert_eq!(result.candles[0].turnover, Some(1.5));
+            assert_eq!(result.pre_close, Some(99.0));
+            assert_eq!(result.total_shares, Some(200.0));
+            assert_eq!(result.float_shares, Some(100.0));
+        }
+    }
+
+    #[test]
     fn batch_bitmap_includes_reset_metadata_precision_and_breadth() {
+        // The MAC name is a fixed response header, not an extra request field bit.
+        assert_eq!(
+            quote_bitmap(false).bits().collect::<Vec<_>>(),
+            vec![0, 1, 4, 5, 19, 20, 31, 37]
+        );
         let bitmap = quote_bitmap(true);
         for field in [
             Field::Close,

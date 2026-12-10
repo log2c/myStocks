@@ -215,6 +215,87 @@ fn watchlist_normalizes_duplicates_costs_groups_and_ungrouped_selection() {
 }
 
 #[test]
+fn watch_item_normalizes_only_whitespace_and_its_own_canonical_placeholder() {
+    let security = SecurityId::parse("tdx:main:1:688256").unwrap();
+    for (raw, expected) in [
+        ("", ""),
+        (" \t\n ", ""),
+        ("tdx:main:1:688256", ""),
+        (" \ttdx:main:1:688256\n ", ""),
+        ("  合成自选名  ", "合成自选名"),
+        ("  688256  ", "688256"),
+        (" tdx:main:1:600519 ", "tdx:main:1:600519"),
+    ] {
+        let mut item = WatchItem::new(security.clone(), raw);
+        let custom = (!expected.is_empty()).then_some(expected);
+        assert_eq!(item.custom_name(), custom, "{raw:?}");
+        item.normalize();
+        assert_eq!(item.name, expected, "{raw:?}");
+        assert_eq!(item.custom_name(), custom, "{raw:?}");
+        item.normalize();
+        assert_eq!(item.name, expected, "normalization must be idempotent");
+    }
+}
+
+#[test]
+fn watch_item_display_uses_custom_then_market_then_symbol_without_changing_name() {
+    let security = SecurityId::parse("tdx:main:1:688256").unwrap();
+    for raw in ["", " \t ", " tdx:main:1:688256 "] {
+        let item = WatchItem::new(security.clone(), raw);
+        for (market_name, expected) in [
+            (None, "688256"),
+            (Some(""), "688256"),
+            (Some(" \t\n "), "688256"),
+            (Some("tdx:main:1:688256"), "688256"),
+            (Some(" tdx:main:1:688256 "), "688256"),
+            (Some("688256"), "688256"),
+            (Some(" 688256 "), "688256"),
+            (Some(" 合成市场名 "), "合成市场名"),
+        ] {
+            assert_eq!(item.display_name(market_name), expected, "{raw:?}");
+            assert_eq!(item.name, raw);
+        }
+    }
+    for (raw, expected) in [
+        (" 合成自选名 ", "合成自选名"),
+        (" 688256 ", "688256"),
+        (" tdx:main:1:600519 ", "tdx:main:1:600519"),
+    ] {
+        let item = WatchItem::new(security.clone(), raw);
+        assert_eq!(item.display_name(Some(" 合成市场名 ")), expected);
+        assert_eq!(item.display_name(None), expected);
+        assert_eq!(item.name, raw);
+    }
+    let hk = WatchItem::new(SecurityId::parse("tdx:ex:31:00700").unwrap(), "");
+    assert_eq!(hk.display_name(None), "00700");
+}
+
+#[test]
+fn watchlist_duplicate_names_fill_missing_values_and_protect_first_custom_name() {
+    let security = SecurityId::parse("tdx:main:1:688256").unwrap();
+    for (names, expected) in [
+        (vec!["", " \t ", "tdx:main:1:688256"], ""),
+        (vec!["", " 合成自选名 "], "合成自选名"),
+        (vec![" tdx:main:1:688256 ", " 合成自选名 "], "合成自选名"),
+        (vec!["", " 688256 ", "合成后续名"], "688256"),
+        (
+            vec!["合成首选名", "", "tdx:main:1:688256", "合成后续名"],
+            "合成首选名",
+        ),
+    ] {
+        let list = Watchlist::new(
+            names
+                .iter()
+                .map(|name| WatchItem::new(security.clone(), *name))
+                .collect(),
+            vec![],
+        );
+        assert_eq!(list.stocks.len(), 1, "{names:?}");
+        assert_eq!(list.stocks[0].name, expected, "{names:?}");
+    }
+}
+
+#[test]
 fn public_values_are_send_and_sync() {
     fn check<T: Send + Sync>() {}
     check::<SecurityId>();

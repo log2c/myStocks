@@ -51,6 +51,8 @@ pub struct QuoteBatch {
 
 #[derive(Clone, Debug, Default)]
 pub struct ChartData {
+    /// API 返回的证券真实名称；不携带自选别名，缺失时保留已知名称。
+    pub instrument_name: Option<String>,
     pub timeline: Vec<TimelinePoint>,
     pub trade_periods: Vec<crate::ui::ChartTradePeriod>,
     pub timeline_sessions: Vec<crate::ui::TimelineSession>,

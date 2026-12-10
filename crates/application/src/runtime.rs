@@ -270,6 +270,7 @@ struct Runtime {
     draft_watchlist: Watchlist,
     indexes: Vec<WatchItem>,
     draft_indexes: Vec<WatchItem>,
+    // name 仅存 API 元数据；自选别名在展示时应用，绝不写入此缓存。
     quotes: BTreeMap<SecurityId, QuoteSnapshot>,
     generation: u64,
     search_generation: u64,
@@ -486,6 +487,7 @@ impl Runtime {
         self.state.chart_rect = presentation::rect(self.config.appearance.chart_window_rect);
         self.state.chart.style = presentation::chart_style(&self.config);
         self.state.hover_chart.style = self.state.chart.style.clone();
+        self.refresh_chart_names();
         self.state.settings.sections = settings::sections(&self.draft);
         for field in self
             .state
@@ -520,9 +522,12 @@ impl Runtime {
             .indexes
             .iter()
             .filter_map(|item| {
-                self.quotes
-                    .get(&item.security)
-                    .map(|quote| presentation::quote_row(quote, true, false))
+                self.quotes.get(&item.security).map(|quote| {
+                    let mut quote = quote.clone();
+                    quote.name =
+                        item.display_name(presentation::market_name(&item.security, &quote.name));
+                    presentation::quote_row(&quote, true, false)
+                })
             })
             .collect();
         let watched: BTreeSet<_> = self
@@ -1260,17 +1265,19 @@ impl Runtime {
     }
     fn refresh_quote_items(&mut self) {
         let items = self.merged_items();
-        let active: BTreeSet<_> = items.iter().map(|item| item.security.clone()).collect();
+        let mut active: BTreeSet<_> = items.iter().map(|item| item.security.clone()).collect();
+        active.extend(
+            [&self.state.chart, &self.state.hover_chart]
+                .into_iter()
+                .filter_map(|chart| SecurityId::parse(&chart.code).ok()),
+        );
         self.quotes.retain(|security, _| active.contains(security));
         for item in items {
             let quote = self
                 .quotes
                 .entry(item.security.clone())
-                .or_insert_with(|| QuoteSnapshot::from_watch_item(&item));
+                .or_insert_with(|| QuoteSnapshot::new(item.security.clone()));
             quote.cost = item.cost;
-            if !item.name.is_empty() {
-                quote.name = item.name;
-            }
         }
         for chart in [&mut self.state.chart, &mut self.state.hover_chart] {
             chart.cost = SecurityId::parse(&chart.code)
@@ -1340,17 +1347,69 @@ impl Runtime {
                 .await;
         });
     }
+    fn display_name(&self, security: &SecurityId) -> String {
+        let market_name = self
+            .quotes
+            .get(security)
+            .and_then(|quote| presentation::market_name(security, &quote.name));
+        self.watchlist
+            .get(security)
+            .or_else(|| self.indexes.iter().find(|item| &item.security == security))
+            .map(|item| item.display_name(market_name))
+            .unwrap_or_else(|| market_name.unwrap_or_else(|| security.symbol()).to_string())
+    }
+    fn refresh_chart_names(&mut self) {
+        for hover in [false, true] {
+            let chart = if hover {
+                &self.state.hover_chart
+            } else {
+                &self.state.chart
+            };
+            if let Ok(security) = SecurityId::parse(&chart.code) {
+                let name = self.display_name(&security);
+                let chart = if hover {
+                    &mut self.state.hover_chart
+                } else {
+                    &mut self.state.chart
+                };
+                chart.name = name;
+            }
+        }
+    }
     fn open_chart(&mut self, code: String, name: String, period: ChartPeriod, hover: bool) {
         if !self.config.chart.timeline_chart_enabled {
             return;
         }
+        let security = match SecurityId::parse(&code).and_then(|id| {
+            id.require_supported()?;
+            Ok(id)
+        }) {
+            Ok(security) => security,
+            Err(error) => {
+                self.state.error = Some(error.to_string());
+                return;
+            }
+        };
+        // 自选命令可能携带过时别名，只从当前自选和 API 缓存解析。
+        // 非自选的市场列表名称可作为第一次打开时的元数据，无需请求全量目录。
+        if self.watchlist.get(&security).is_none()
+            && !self.indexes.iter().any(|item| item.security == security)
+        {
+            let quote = self
+                .quotes
+                .entry(security.clone())
+                .or_insert_with(|| QuoteSnapshot::new(security.clone()));
+            if presentation::market_name(&security, &quote.name).is_none()
+                && let Some(name) = presentation::market_name(&security, &name)
+            {
+                quote.name = name.to_string();
+            }
+        }
         self.cancel_chart(hover);
-        let cost = SecurityId::parse(&code)
-            .ok()
-            .and_then(|id| self.watchlist.get(&id).and_then(|item| item.cost));
+        let cost = self.watchlist.get(&security).and_then(|item| item.cost);
         let chart = ChartView {
-            code,
-            name,
+            code: security.canonical(),
+            name: self.display_name(&security),
             period,
             cost,
             style: presentation::chart_style(&self.config),
@@ -2227,7 +2286,12 @@ impl Runtime {
                 self.quote_pending = false;
                 match result {
                     Ok(batch) => {
-                        for patch in batch.patches {
+                        for mut patch in batch.patches {
+                            patch.name = patch
+                                .name
+                                .as_deref()
+                                .and_then(|name| presentation::market_name(&patch.security, name))
+                                .map(str::to_string);
                             if let Some(quote) = self.quotes.get_mut(&patch.security) {
                                 quote.apply_patch(&patch);
                             }
@@ -2257,6 +2321,24 @@ impl Runtime {
                     self.chart_generation
                 } =>
             {
+                // 必须先经过 generation 检查，再把该窗口请求的名称写入对应证券。
+                let code = if hover {
+                    &self.state.hover_chart.code
+                } else {
+                    &self.state.chart.code
+                };
+                if let Ok(data) = &result
+                    && let Ok(security) = SecurityId::parse(code)
+                    && let Some(name) = data
+                        .instrument_name
+                        .as_deref()
+                        .and_then(|name| presentation::market_name(&security, name))
+                {
+                    self.quotes
+                        .entry(security.clone())
+                        .or_insert_with(|| QuoteSnapshot::new(security))
+                        .name = name.to_string();
+                }
                 let chart = if hover {
                     &mut self.state.hover_chart
                 } else {

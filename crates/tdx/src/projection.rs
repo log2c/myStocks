@@ -67,6 +67,22 @@ pub fn quote(raw: &RawQuote, now: NaiveDateTime) -> Quote {
         updated_at,
     }
 }
+/// Keep API instrument identities separate from code/canonical-ID placeholders.
+/// Names do not depend on snapshot trading dates, timestamps, or price validity.
+pub fn instrument_name(symbol: &Symbol, name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.eq_ignore_ascii_case(&symbol.code)
+        || name
+            .split_once(':')
+            .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case("tdx"))
+    {
+        None
+    } else {
+        Some(name.to_owned())
+    }
+}
+
 fn timeline_snapshot(raw: &RawTimeline, selected_date: chrono::NaiveDate) -> Option<&RawSnapshot> {
     let snapshot = raw.snapshot.as_ref()?;
     let updated_at = snapshot.updated_at?;
@@ -129,6 +145,10 @@ pub fn timeline(raw: &RawTimeline) -> Result<Timeline> {
     let (high, low) = timeline_snapshot_extrema(snapshot);
     Ok(Timeline {
         symbol: raw.symbol.clone(),
+        name: raw
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| instrument_name(&raw.symbol, &snapshot.name)),
         date,
         updated_at: snapshot.and_then(|snapshot| snapshot.updated_at),
         previous_close: day.previous_close.filter(|v| *v > 0.0),
@@ -264,8 +284,13 @@ pub fn klines(
             });
         shares.float = None;
     }
+    let name = raw
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| instrument_name(&raw.symbol, &snapshot.name));
     Ok(KlineSeries {
         symbol: raw.symbol,
+        name,
         period,
         bars,
         shares,

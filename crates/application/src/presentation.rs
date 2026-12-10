@@ -4,11 +4,19 @@ use crate::ui::*;
 use mystocks_domain::{Config, QuoteSnapshot, SecurityId, WatchItem, Watchlist};
 use std::collections::BTreeMap;
 
+/// 占位代码不是市场名称，不能覆盖已知的 API 元数据。
+pub(crate) fn market_name<'a>(security: &SecurityId, name: &'a str) -> Option<&'a str> {
+    let name = name.trim();
+    (!name.is_empty() && name != security.canonical() && name != security.symbol()).then_some(name)
+}
+
 pub(crate) fn quote_row(quote: &QuoteSnapshot, is_index: bool, flash: bool) -> QuoteRow {
-    let mut name = quote.name.clone();
+    let mut name = market_name(&quote.security, &quote.name)
+        .unwrap_or_else(|| quote.security.symbol())
+        .to_string();
     if quote.security.is_hong_kong()
         && !is_index
-        && !name.trim().is_empty()
+        && name != quote.security.symbol()
         && !name.starts_with('H')
     {
         name = format!("H{}", name.trim());
@@ -158,12 +166,13 @@ pub(crate) fn rows(
 ) -> Vec<QuoteRow> {
     let mut rows = Vec::new();
     for index in indexes.iter().filter(|item| item.security.is_supported()) {
-        let fallback = QuoteSnapshot::from_watch_item(index);
-        rows.push(quote_row(
-            quotes.get(&index.security).unwrap_or(&fallback),
-            true,
-            false,
-        ));
+        let mut quote = quotes
+            .get(&index.security)
+            .cloned()
+            .unwrap_or_else(|| QuoteSnapshot::new(index.security.clone()));
+        quote.name = index.display_name(market_name(&index.security, &quote.name));
+        quote.cost = index.cost;
+        rows.push(quote_row(&quote, true, false));
     }
     let selected = if active_group == "所有" || active_group == "All" {
         None
@@ -176,12 +185,13 @@ pub(crate) fn rows(
         {
             continue;
         }
-        let fallback = QuoteSnapshot::from_watch_item(item);
-        rows.push(quote_row(
-            quotes.get(&item.security).unwrap_or(&fallback),
-            false,
-            false,
-        ));
+        let mut quote = quotes
+            .get(&item.security)
+            .cloned()
+            .unwrap_or_else(|| QuoteSnapshot::new(item.security.clone()));
+        quote.name = item.display_name(market_name(&item.security, &quote.name));
+        quote.cost = item.cost;
+        rows.push(quote_row(&quote, false, false));
     }
     if config.appearance.simple_mode_enabled {
         for row in &mut rows {
@@ -386,4 +396,23 @@ pub(crate) fn available_indexes() -> Vec<WatchEntry> {
         cost: None,
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_row_sanitizes_placeholder_names_and_keeps_canonical_identity() {
+        let security = SecurityId::parse("688256").unwrap();
+        for name in ["", "  ", "tdx:main:1:688256"] {
+            let mut quote = QuoteSnapshot::new(security.clone());
+            quote.name = name.into();
+            let row = quote_row(&quote, false, false);
+            assert_eq!(row.code, security.canonical());
+            assert_eq!(row.name, "688256");
+            assert_eq!(row.cells[0].text, "688256");
+            assert_eq!(row.cells[1].text, "688256");
+        }
+    }
 }

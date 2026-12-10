@@ -73,6 +73,8 @@ pwsh -File scripts/package-windows.ps1
 
 自选固定保存在 `~/.myStocks/data.yaml`。常用指数独立存于 settings 的 `watch/indexes`。程序兼容原平台 QSettings 路径、旧配置键、颜色/矩形/列表编码，以及科创50和科创综指迁移。
 
+证券的 `name` 可以省略。界面优先使用自定义名称，否则显示行情或图表接口返回的名称；暂未取得名称时显示短代号（如 `688256`）。接口名称和显示兜底不会自动写成用户名称，内部证券 ID 仍保留完整 `tdx:...` 格式用于请求和持久化。
+
 ```yaml
 ver: 1
 stocks:

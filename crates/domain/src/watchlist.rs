@@ -21,10 +21,28 @@ impl WatchItem {
             cost: None,
         }
     }
+    /// 用户自定义名称；空白和本证券 canonical 旧占位不算名称，显式短码保留。
+    pub fn custom_name(&self) -> Option<&str> {
+        let name = self.name.trim();
+        (!name.is_empty() && name != self.security.canonical()).then_some(name)
+    }
+    /// 自定义名优先，其次有效市场名，最后回退短码；不会修改用户名称。
+    pub fn display_name(&self, market_name: Option<&str>) -> String {
+        self.custom_name()
+            .or_else(|| {
+                market_name.map(str::trim).filter(|name| {
+                    !name.is_empty()
+                        && *name != self.security.canonical()
+                        && *name != self.security.symbol()
+                })
+            })
+            .unwrap_or_else(|| self.security.symbol())
+            .to_owned()
+    }
     pub fn normalize(&mut self) {
         self.name = self.name.trim().into();
-        if self.name.is_empty() {
-            self.name = self.security.canonical();
+        if self.name == self.security.canonical() {
+            self.name.clear();
         }
         self.cost = positive(self.cost);
     }
@@ -93,9 +111,7 @@ impl Watchlist {
             item.normalize();
             if let Some(&index) = positions.get(&item.security) {
                 let prior: &mut WatchItem = &mut stocks[index];
-                if prior.name == prior.security.canonical()
-                    && item.name != item.security.canonical()
-                {
+                if prior.name.is_empty() && !item.name.is_empty() {
                     prior.name = item.name;
                 }
                 if prior.cost.is_none() {

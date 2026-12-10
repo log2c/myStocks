@@ -226,7 +226,7 @@ impl AppServices for Mock {
                 .iter()
                 .map(|item| {
                     let mut patch = QuotePatch::new(item.security.clone());
-                    patch.name = Some(item.name.clone());
+                    // API 元数据独立于自选别名；需要名称的场景显式注入响应。
                     patch.price = Some(10.0);
                     patch.pct = Some(1.0);
                     patch
@@ -2105,6 +2105,295 @@ async fn watch_failure_retains_committed_rows_and_immediate_add_does_not_save_dr
     bridge.send_async(UiCommand::CancelSettings).await.unwrap();
     wait_for(&bridge, |snapshot| !snapshot.visibility.settings).await;
     assert_eq!(bridge.snapshot().rows.len(), 2);
+    stop(bridge, task).await;
+}
+
+fn name_mock() -> Mock {
+    let mock = Mock::new();
+    {
+        let mut disk = mock.0.disk.lock().unwrap();
+        let security = SecurityId::parse("688256").unwrap();
+        disk.watchlist = Watchlist::new(
+            vec![WatchItem::new(security.clone(), security.canonical())],
+            vec![],
+        );
+        disk.config.refresh.poll_ms = i32::MAX;
+        disk.config.refresh.timeline_chart_refresh_secs = 3600;
+        disk.config.refresh.daily_kline_refresh_secs = 300;
+    }
+    mock
+}
+
+fn named_quotes(code: &str, name: &str, price: f64) -> QuoteBatch {
+    let mut patch = QuotePatch::new(SecurityId::parse(code).unwrap());
+    patch.name = Some(name.into());
+    patch.price = Some(price);
+    QuoteBatch {
+        patches: vec![patch],
+        ..QuoteBatch::default()
+    }
+}
+
+async fn open_named_chart(bridge: &UiBridge, code: &str, name: &str, hover: bool) {
+    let generation = if hover {
+        bridge.snapshot().hover_chart.generation
+    } else {
+        bridge.snapshot().chart.generation
+    };
+    bridge
+        .send_async(UiCommand::OpenChart {
+            code: code.into(),
+            name: name.into(),
+            period: ChartPeriod::Timeline,
+            hover,
+        })
+        .await
+        .unwrap();
+    let canonical = SecurityId::parse(code).unwrap().canonical();
+    wait_for(bridge, |snapshot| {
+        let chart = if hover {
+            &snapshot.hover_chart
+        } else {
+            &snapshot.chart
+        };
+        chart.code == canonical && chart.generation != generation && !chart.loading
+    })
+    .await;
+}
+
+fn names_match(snapshot: &AppSnapshot, name: &str) -> bool {
+    snapshot.rows.first().is_some_and(|row| {
+        row.code == "tdx:main:1:688256" && row.name == name && row.cells[1].text == name
+    }) && snapshot.chart.name == name
+        && snapshot.hover_chart.name == name
+}
+
+#[tokio::test]
+async fn api_names_survive_refresh_and_alias_removal_and_update_both_open_charts() {
+    let mock = name_mock();
+    let initial_quotes = mock.hold_quotes();
+    let (bridge, task) = ready(&mock, true).await;
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::Quotes)) == 1
+    })
+    .await;
+    open_named_chart(&bridge, "688256", "过时命令名称", false).await;
+    open_named_chart(&bridge, "tdx:main:1:688256", "过时命令名称", true).await;
+    assert!(names_match(&bridge.snapshot(), "688256"));
+    assert_eq!(bridge.snapshot().rows[0].cells[0].text, "688256");
+    assert_eq!(bridge.snapshot().chart.code, "tdx:main:1:688256");
+    assert_eq!(bridge.snapshot().hover_chart.code, "tdx:main:1:688256");
+    initial_quotes
+        .send(Ok(named_quotes("688256", "寒武纪", 88.)))
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| names_match(snapshot, "寒武纪")).await;
+    assert!(snapshot.visibility.chart && snapshot.visibility.hover_chart);
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+    // 旧菜单命令中的占位名不能盖过按完整标识查到的最新 API 名。
+    open_named_chart(&bridge, "688256", "tdx:main:1:688256", false).await;
+    open_named_chart(&bridge, "688256", "688256", true).await;
+    assert!(names_match(&bridge.snapshot(), "寒武纪"));
+
+    let mut stock = entry("688256");
+    stock.name = "我的芯片".into();
+    mutate(&bridge, WatchMutation::Replace(vec![stock])).await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |snapshot| names_match(snapshot, "我的芯片")).await;
+    // 自定义名称显示优先，但新的 API 元数据仍需独立保留。
+    let quote = mock.hold_quotes();
+    bridge.send_async(UiCommand::Refresh).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::Quotes)) == 2
+    })
+    .await;
+    quote
+        .send(Ok(named_quotes("688256", "寒武纪-U", 89.)))
+        .unwrap();
+    wait_for(&bridge, |snapshot| {
+        names_match(snapshot, "我的芯片") && snapshot.rows[0].cells[2].value == Some(89.)
+    })
+    .await;
+    assert_eq!(
+        mock.0.disk.lock().unwrap().watchlist.stocks[0].name,
+        "我的芯片"
+    );
+
+    let mut stock = entry("688256");
+    stock.name = stock.code.clone();
+    mutate(&bridge, WatchMutation::Replace(vec![stock.clone()])).await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    wait_for(&bridge, |snapshot| names_match(snapshot, "寒武纪-U")).await;
+    assert!(
+        mock.0.disk.lock().unwrap().watchlist.stocks[0]
+            .name
+            .is_empty()
+    );
+    // refresh_quote_items 与后续占位/空名称响应都不能使名称退回。
+    for (index, placeholder) in ["tdx:main:1:688256", "688256", "  "]
+        .into_iter()
+        .enumerate()
+    {
+        let quote = mock.hold_quotes();
+        bridge.send_async(UiCommand::Refresh).await.unwrap();
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Quotes)) == index + 3
+        })
+        .await;
+        let price = 90. + index as f64;
+        quote
+            .send(Ok(named_quotes("688256", placeholder, price)))
+            .unwrap();
+        wait_for(&bridge, |snapshot| {
+            names_match(snapshot, "寒武纪-U")
+                && snapshot.rows[0].cells[2].value == Some(price)
+                && !snapshot.chart.loading
+                && !snapshot.hover_chart.loading
+        })
+        .await;
+    }
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn chart_only_names_fill_rows_and_both_titles_without_crossing_market_ids() {
+    let mock = name_mock();
+    let (bridge, task) = ready(&mock, false).await;
+    open_named_chart(&bridge, "688256", "688256", false).await;
+    let response = mock.hold_chart();
+    bridge
+        .send_async(UiCommand::OpenChart {
+            code: "688256".into(),
+            name: "688256".into(),
+            period: ChartPeriod::Timeline,
+            hover: true,
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| snapshot.hover_chart.loading).await;
+    response
+        .send(Ok(ChartData {
+            instrument_name: Some("寒武纪".into()),
+            ..ChartData::default()
+        }))
+        .unwrap();
+    wait_for(&bridge, |snapshot| {
+        names_match(snapshot, "寒武纪") && !snapshot.hover_chart.loading
+    })
+    .await;
+    // 普通窗口返回的名称也回填 hover 与浮窗；另一响应缺失名称不能清空缓存。
+    let response = mock.hold_chart();
+    bridge.send_async(UiCommand::Refresh).await.unwrap();
+    wait_for(&bridge, |snapshot| snapshot.chart.loading).await;
+    response
+        .send(Ok(ChartData {
+            instrument_name: Some("寒武纪-U".into()),
+            ..ChartData::default()
+        }))
+        .unwrap();
+    wait_for(&bridge, |snapshot| {
+        names_match(snapshot, "寒武纪-U")
+            && !snapshot.chart.loading
+            && !snapshot.hover_chart.loading
+    })
+    .await;
+    for instrument_name in [None, Some(String::new()), Some("tdx:main:1:688256".into())] {
+        let response = mock.hold_chart();
+        bridge.send_async(UiCommand::Refresh).await.unwrap();
+        wait_for(&bridge, |snapshot| snapshot.chart.loading).await;
+        response
+            .send(Ok(ChartData {
+                instrument_name,
+                ..ChartData::default()
+            }))
+            .unwrap();
+        wait_for(&bridge, |snapshot| {
+            names_match(snapshot, "寒武纪-U")
+                && !snapshot.chart.loading
+                && !snapshot.hover_chart.loading
+        })
+        .await;
+    }
+    // 相同 symbol、不同市场的非自选证券接受市场列表名称，不能借用自选名称。
+    open_named_chart(&bridge, "tdx:main:0:688256", "另一市场证券", false).await;
+    open_named_chart(&bridge, "688256", "旧名称", true).await;
+    assert_eq!(bridge.snapshot().chart.code, "tdx:main:0:688256");
+    assert_eq!(bridge.snapshot().chart.name, "另一市场证券");
+    assert_eq!(bridge.snapshot().hover_chart.name, "寒武纪-U");
+    let response = mock.hold_chart();
+    bridge.send_async(UiCommand::Refresh).await.unwrap();
+    wait_for(&bridge, |snapshot| snapshot.chart.loading).await;
+    response
+        .send(Ok(ChartData {
+            instrument_name: Some("另一市场 API 名".into()),
+            ..ChartData::default()
+        }))
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot.chart.name == "另一市场 API 名" && !snapshot.chart.loading
+    })
+    .await;
+    assert_eq!(snapshot.rows[0].name, "寒武纪-U");
+    assert_eq!(snapshot.hover_chart.name, "寒武纪-U");
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+    assert!(
+        mock.0.disk.lock().unwrap().watchlist.stocks[0]
+            .name
+            .is_empty()
+    );
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn late_chart_and_quote_names_cannot_pollute_new_security_or_generation() {
+    let mock = name_mock();
+    let (bridge, task) = ready(&mock, false).await;
+    wait_for(&bridge, |snapshot| {
+        snapshot.rows[0].cells[2].value == Some(10.)
+    })
+    .await;
+    let old_chart = mock.hold_chart();
+    bridge
+        .send_async(UiCommand::OpenChart {
+            code: "688256".into(),
+            name: "688256".into(),
+            period: ChartPeriod::Timeline,
+            hover: false,
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| snapshot.chart.loading).await;
+    // 切换到 symbol 相同、市场不同的证券后，旧请求不能写入任何名称缓存。
+    open_named_chart(&bridge, "tdx:main:0:688256", "另一市场证券", false).await;
+    open_named_chart(&bridge, "688256", "旧别名", true).await;
+    let _ = old_chart.send(Ok(ChartData {
+        instrument_name: Some("过期图表名称".into()),
+        ..ChartData::default()
+    }));
+    let old_quotes = mock.hold_quotes();
+    bridge.send_async(UiCommand::Refresh).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::Quotes)) == 2
+    })
+    .await;
+    bridge.send_async(UiCommand::Reload).await.unwrap();
+    wait_for(&bridge, |snapshot| {
+        matches!(snapshot.startup, StartupState::Ready)
+            && mock.count(|call| matches!(call, Call::Load)) == 2
+            && mock.count(|call| matches!(call, Call::Quotes)) == 3
+            && snapshot.rows[0].cells[2].value == Some(10.)
+    })
+    .await;
+    old_quotes
+        .send(Ok(named_quotes("688256", "过期报价名称", 99.)))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let snapshot = bridge.snapshot();
+    assert_eq!(snapshot.chart.code, "tdx:main:0:688256");
+    assert_eq!(snapshot.chart.name, "另一市场证券");
+    assert_eq!(snapshot.hover_chart.code, "tdx:main:1:688256");
+    assert_eq!(snapshot.hover_chart.name, "688256");
+    assert_eq!(snapshot.rows[0].name, "688256");
+    assert_eq!(snapshot.rows[0].cells[2].value, Some(10.));
     stop(bridge, task).await;
 }
 
