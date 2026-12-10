@@ -186,37 +186,55 @@ impl AppView {
                                     ),
                             )
                             .child(
-                                div().v_flex().flex_shrink_0().child(
-                                    div()
-                                        .h_flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .text_color(chart_change_color(&chart, change))
-                                        .child(
-                                            div()
-                                                .id("chart-latest-price")
-                                                .text_2xl()
-                                                .when(compact, |this| this.text_lg())
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(number(latest_price, 3)),
-                                        )
-                                        .child(
-                                            div().id("chart-period-change").text_xs().child(
-                                                format!("{change_label} {}", percent(change)),
+                                div()
+                                    .v_flex()
+                                    .flex_shrink_0()
+                                    .items_end()
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .text_color(chart_change_color(&chart, change))
+                                            .child(
+                                                div()
+                                                    .id("chart-latest-price")
+                                                    .text_2xl()
+                                                    .when(compact, |this| this.text_lg())
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(number(latest_price, 3)),
+                                            )
+                                            .child(
+                                                div().id("chart-period-change").text_xs().child(
+                                                    // 分时右上角只保留涨跌幅数值，不再重复“日涨幅”。
+                                                    if chart.period.is_timeline() {
+                                                        percent(change)
+                                                    } else {
+                                                        format!(
+                                                            "{change_label} {}",
+                                                            percent(change)
+                                                        )
+                                                    },
+                                                ),
                                             ),
-                                        ),
-                                ),
+                                    )
+                                    .when(
+                                        chart.period.is_timeline() && chart.cost.is_some(),
+                                        |this| this.child(chart_cost_summary(&chart, latest_price)),
+                                    ),
                             ),
                     )
-                    .child(
-                        action_button(
-                            "chart-close",
-                            "关闭",
-                            &self.bridge,
-                            UiCommand::CloseChart { hover },
+                    .when(!hover, |this| {
+                        this.child(
+                            action_button(
+                                "chart-close",
+                                "关闭",
+                                &self.bridge,
+                                UiCommand::CloseChart { hover },
+                            )
+                            .ghost(),
                         )
-                        .ghost(),
-                    ),
+                    }),
             )
             .child(
                 div()
@@ -657,8 +675,42 @@ fn chart_ma_legend(chart: &ChartView, selected: Option<usize>, compact: bool) ->
         )
 }
 
+/// Timeline header cost block: cost, then either the profit rate (rising color)
+/// or the gain still needed to break even. Never both, and never the removed
+/// "持仓成本 / 按最新价收益" summary row.
+fn chart_cost_summary(chart: &ChartView, price: Option<f64>) -> Stateful<Div> {
+    let cost = chart.cost.filter(|cost| cost.is_finite() && *cost > 0.);
+    let profit = mystocks_domain::cost_return_pct(price, cost);
+    let breakeven = mystocks_domain::breakeven_gain_pct(price, cost);
+    let (label, value) = match (profit, breakeven) {
+        (Some(profit), _) if profit >= 0. => ("收益率", percent(Some(profit))),
+        (_, Some(breakeven)) => ("回本涨幅", percent(Some(breakeven))),
+        (Some(profit), None) => ("收益率", percent(Some(profit))),
+        _ => ("收益率", percent(None)),
+    };
+    let tone = match (profit, breakeven) {
+        (Some(profit), _) if profit >= 0. => rgb(UP),
+        (_, Some(_)) => rgb(DOWN),
+        _ => rgb(MUTED),
+    };
+    div()
+        .id("chart-cost-summary")
+        .h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .text_xs()
+        .text_color(rgb(MUTED))
+        .child(format!("持仓成本 {}", number(cost, 3)))
+        .child(
+            div()
+                .id("chart-cost-tone")
+                .text_color(tone)
+                .child(format!("{label} {value}")),
+        )
+}
+
 fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
-    let latest = chart.candles.last();
     let mut metrics = if chart.period.is_timeline() {
         let (high, low) = timeline_price_extrema(chart);
         let five_day = chart.period == ChartPeriod::FiveDay;
@@ -683,11 +735,6 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
             amount(chart.timeline.last().map(|p| p.volume)),
         ));
     }
-    let latest_price = if chart.period.is_timeline() {
-        chart.timeline.last().map(|point| point.price)
-    } else {
-        latest.map(|bar| bar.close)
-    };
     div()
         .id("chart-summary")
         .v_flex()
@@ -698,20 +745,6 @@ fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
         .when(compact, |this| this.px_3().py_1())
         .when(chart.period.is_timeline(), |this| {
             this.child(chart_metrics(metrics))
-        })
-        .when(chart.cost.is_some(), |this| {
-            this.child(
-                div()
-                    .h_flex()
-                    .gap_4()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(format!("持仓成本 {}", number(chart.cost, 3)))
-                    .child(format!(
-                        "按最新价收益 {}",
-                        percent(mystocks_domain::cost_return_pct(latest_price, chart.cost))
-                    )),
-            )
         })
 }
 
@@ -976,6 +1009,53 @@ fn price_axis_range(
     }
 }
 
+/// Readable percent steps for the timeline axis. Mainstream terminals keep 0%
+/// centered and grow symmetrically, so the curve's height tracks the session
+/// amplitude instead of a fixed price window.
+const TIMELINE_PERCENT_STEPS: [f64; 9] = [0.5, 1., 2., 3., 5., 10., 20., 30., 50.];
+
+/// Symmetric timeline axis around the previous close. The span is the larger of
+/// the observed deviation and a readable minimum (the price limit when fixed),
+/// rounded up to the next step so tick labels stay clean. Without a valid
+/// baseline the raw data range is returned unchanged.
+fn timeline_axis(
+    pre_close: Option<f64>,
+    low: f64,
+    high: f64,
+    fixed_range: bool,
+    limit_pct: f64,
+) -> (f64, f64) {
+    let Some(close) = pre_close.filter(|close| close.is_finite() && *close > 0.) else {
+        return (low, high);
+    };
+    if !low.is_finite() || !high.is_finite() {
+        return (low, high);
+    }
+    let deviation = ((high - close).abs().max((low - close).abs()) / close * 100.).clamp(0., 100.);
+    let minimum = if fixed_range {
+        limit_pct.clamp(0.5, 100.)
+    } else {
+        1.
+    };
+    let needed = deviation.max(minimum);
+    let step = TIMELINE_PERCENT_STEPS
+        .into_iter()
+        .find(|step| *step >= needed)
+        .unwrap_or(needed);
+    let span = close * step / 100.;
+    (close - span, close + span)
+}
+
+/// Axis label in percent for timelines with a valid baseline, otherwise price.
+fn axis_label(period: ChartPeriod, value: f64, pre_close: Option<f64>) -> String {
+    if period.is_timeline()
+        && let Some(close) = pre_close.filter(|close| close.is_finite() && *close > 0.)
+    {
+        return format!("{:+.2}%", (value - close) / close * 100.);
+    }
+    format!("{value:.2}")
+}
+
 fn paint_chart(
     bounds: Bounds<Pixels>,
     chart: &ChartView,
@@ -1002,22 +1082,17 @@ fn paint_chart(
         .collect();
     let (low, high) = if chart.period.is_timeline() {
         let (low, high) = timeline_data_range(chart);
-        if let Some(close) = chart.pre_close.filter(|close| *close > 0.) {
-            let mut range = (high - close)
-                .abs()
-                .max((low - close).abs())
-                .max(close * 0.002);
-            if chart.style.fixed_range {
-                let limit = mystocks_domain::SecurityId::parse(&chart.code)
-                    .ok()
-                    .and_then(|security| security.price_limit_pct())
-                    .unwrap_or(10.);
-                range = range.max(close * limit / 100.);
-            }
-            (close - range, close + range)
-        } else {
-            (low, high)
-        }
+        let limit = mystocks_domain::SecurityId::parse(&chart.code)
+            .ok()
+            .and_then(|security| security.price_limit_pct())
+            .unwrap_or(10.);
+        timeline_axis(
+            chart.pre_close,
+            low,
+            high,
+            chart.style.fixed_range,
+            f64::from(limit),
+        )
     } else {
         (
             bars.iter()
@@ -1152,11 +1227,11 @@ fn paint_chart(
                 .map(|(index, _)| index)
                 .unwrap_or(0);
             if let Some(value) = chart.timeline.get(index) {
-                let px = x(index);
+                let cross_x = x(index);
                 line(
                     window,
-                    point(px, y0),
-                    point(px, vol_bottom),
+                    point(cross_x, y0),
+                    point(cross_x, vol_bottom),
                     rgb(0x8291a8).into(),
                     1.,
                 );
@@ -1167,23 +1242,33 @@ fn paint_chart(
                     rgb(0x8291a8).into(),
                     1.,
                 );
-                text(
+                let change = percent(
+                    chart
+                        .pre_close
+                        .filter(|p| *p > 0.)
+                        .map(|p| (value.price - p) / p * 100.),
+                );
+                // 十字线信息行：时间、价格、涨幅，均价与均价线同色。字号比
+                // 坐标轴标注大 2 号（13px）。
+                let line = format!("{}  {:.3}  {}", value.label, value.price, change);
+                let width = text_sized(
                     window,
                     cx,
                     point(x0 + gpui_kit::px(5.), y0),
-                    format!(
-                        "{}  {:.3}  {}",
-                        value.label,
-                        value.price,
-                        percent(
-                            chart
-                                .pre_close
-                                .filter(|p| *p > 0.)
-                                .map(|p| (value.price - p) / p * 100.)
-                        )
-                    ),
+                    line,
+                    13.,
                     rgba(chart.style.foreground).into(),
                 );
+                if let Some(average) = value.average.filter(|average| average.is_finite()) {
+                    text_sized(
+                        window,
+                        cx,
+                        point(x0 + gpui_kit::px(5.) + px(width + 14.), y0),
+                        format!("均价 {average:.3}"),
+                        13.,
+                        rgba(chart.style.average).into(),
+                    );
+                }
             }
         }
     } else {
@@ -1417,13 +1502,42 @@ fn paint_chart(
             rgba(chart.style.cost).into(),
         );
     }
+    // K 线当前价参考线：与成本线同粗细、同虚线节奏，仅颜色为白色。
+    if !chart.period.is_timeline()
+        && let Some(current) = chart
+            .candles
+            .last()
+            .map(|bar| bar.close)
+            .filter(|value| value.is_finite() && *value >= low && *value <= high)
+    {
+        let current_y = y(current);
+        crate::cost_line::paint_cost_line(
+            window,
+            point(x0, current_y),
+            point(x1, current_y),
+            rgba(0xffffffff).into(),
+        );
+        // 与成本标签错开，避免两条参考线接近时文字重叠。
+        let cost_near = chart
+            .cost
+            .is_some_and(|cost| (y(cost) - current_y).abs() < px(18.));
+        if !cost_near {
+            text(
+                window,
+                cx,
+                point(x1 - px(64.), current_y - px(16.)),
+                format!("当前 {current:.3}"),
+                rgba(0xffffffff).into(),
+            );
+        }
+    }
     for step in 0..=4 {
         let value = high - (high - low) * step as f64 / 4.;
         text(
             window,
             cx,
             point(origin.x + px(3.), y(value) - px(6.)),
-            format!("{value:.2}"),
+            axis_label(chart.period, value, chart.pre_close),
             rgba(chart.style.foreground).into(),
         );
     }
@@ -1636,6 +1750,19 @@ fn quad(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
     window.paint_quad(fill(bounds, color));
 }
 fn text(window: &mut Window, cx: &mut App, position: Point<Pixels>, value: String, color: Hsla) {
+    text_sized(window, cx, position, value, 11., color);
+}
+
+/// Paint one line and return its shaped width so the caller can place a second
+/// label directly after it without guessing glyph metrics.
+fn text_sized(
+    window: &mut Window,
+    cx: &mut App,
+    position: Point<Pixels>,
+    value: String,
+    size: f32,
+    color: Hsla,
+) -> f32 {
     let run = TextRun {
         len: value.len(),
         font: Font::default(),
@@ -1646,19 +1773,64 @@ fn text(window: &mut Window, cx: &mut App, position: Point<Pixels>, value: Strin
     };
     let shaped = window
         .text_system()
-        .shape_line(value.into(), px(11.), &[run], None);
-    let _ = shaped.paint(position, px(14.), TextAlign::Left, None, window, cx);
+        .shape_line(value.into(), px(size), &[run], None);
+    let width = f32::from(shaped.width);
+    let _ = shaped.paint(position, px(size + 3.), TextAlign::Left, None, window, cx);
+    width
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Candle, ChartPeriod, ChartView, breadth_count_label, breadth_count_step,
+        Candle, ChartPeriod, ChartView, axis_label, breadth_count_label, breadth_count_step,
         candle_change_to_latest, candle_reference, chart_change, chart_identity,
-        chart_period_labels, ma_legend_rows, price_axis_range, timeline_data_range,
+        chart_period_labels, ma_legend_rows, price_axis_range, timeline_axis, timeline_data_range,
         timeline_price_extrema,
     };
     use mystocks_application::ui::{TimelinePoint, WindowKind};
+
+    #[test]
+    fn timeline_axis_stays_centered_and_scales_with_the_session_amplitude() {
+        // Quiet session: a readable 1% floor, still symmetric around pre-close.
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.2, false, 10.);
+        assert_eq!((low, high), (99., 101.));
+        // A 3.4% deviation snaps to the next readable 5% step.
+        let (low, high) = timeline_axis(Some(100.), 96.6, 100., false, 10.);
+        assert_eq!((low, high), (95., 105.));
+        // Fixed range never shrinks below the price limit.
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, 10.);
+        assert_eq!((low, high), (90., 110.));
+        // 20% boards and extreme moves stay finite and symmetric.
+        let (low, high) = timeline_axis(Some(50.), 10., 60., true, 20.);
+        assert_eq!((low, high), (10., 90.));
+        let (low, high) = timeline_axis(Some(50.), 45., 53., true, 20.);
+        assert_eq!((low, high), (40., 60.));
+        let (low, high) = timeline_axis(Some(1.), 0.01, 1.02, false, 10.);
+        assert!(low.is_finite() && high.is_finite() && low < high);
+        assert!(((low + high) / 2. - 1.).abs() < 1e-9);
+        // Missing or invalid baselines fall back to the data range unchanged.
+        for pre_close in [None, Some(0.), Some(-1.), Some(f64::NAN)] {
+            assert_eq!(timeline_axis(pre_close, 9., 11., true, 10.), (9., 11.));
+        }
+        let (low, high) = timeline_axis(Some(100.), f64::NAN, 101., false, 10.);
+        assert!(low.is_nan() && high == 101.);
+    }
+
+    #[test]
+    fn timeline_axis_labels_use_percent_only_with_a_valid_baseline() {
+        assert_eq!(
+            axis_label(ChartPeriod::Timeline, 101., Some(100.)),
+            "+1.00%"
+        );
+        assert_eq!(axis_label(ChartPeriod::Timeline, 99., Some(100.)), "-1.00%");
+        assert_eq!(
+            axis_label(ChartPeriod::Timeline, 100., Some(100.)),
+            "+0.00%"
+        );
+        assert_eq!(axis_label(ChartPeriod::Timeline, 101., None), "101.00");
+        assert_eq!(axis_label(ChartPeriod::Timeline, 101., Some(0.)), "101.00");
+        assert_eq!(axis_label(ChartPeriod::Day, 101., Some(100.)), "101.00");
+    }
 
     #[test]
     fn ma_legend_follows_the_selected_candle_and_matches_painted_series() {
