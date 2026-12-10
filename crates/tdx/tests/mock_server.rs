@@ -749,6 +749,24 @@ async fn assert_proxy_failure_without_direct_fallback(
     );
     assert!(!error.contains("no usable server"));
 
+    let preparation = timeout(
+        operation_budget + Duration::from_secs(1),
+        client.prepare_servers(MarketFamily::Main),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    let preparation_text = preparation.to_string();
+    assert_eq!(preparation.class(), ErrorClass::Transport);
+    assert!(preparation_text.contains(&format!("127.0.0.1:{}", target.port())));
+    assert!(preparation_text.contains("connect:"));
+    assert!(
+        expected
+            .iter()
+            .any(|reason| preparation_text.contains(*reason))
+    );
+    assert!(!matches!(preparation, Error::NoServers(_)));
+
     let batch = timeout(
         operation_budget + Duration::from_secs(1),
         client.quotes(&[symbol("600519")]),
@@ -763,7 +781,10 @@ async fn assert_proxy_failure_without_direct_fallback(
             .iter()
             .any(|reason| batch.failures[0].message.contains(*reason))
     );
-    let diagnostics = format!("{:?}\n{probes:?}\n{batch:?}", client.config());
+    let diagnostics = format!(
+        "{:?}\n{probes:?}\n{batch:?}\n{preparation:?}\n{preparation_text}",
+        client.config()
+    );
     let encoded = STANDARD.encode("proxy-regression-user:proxy-regression-password");
     for secret in [
         "proxy-regression-user",
@@ -930,6 +951,54 @@ async fn server_probes_never_try_implicit_vendor_candidates() {
             vec!["CONNECT requested-probe.invalid:7709 HTTP/1.1".to_owned(); 2]
         );
     }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn prepare_servers_preserves_each_failed_node_and_protocol_stage() {
+    const RAW_BODY: &[u8] = b"raw-response-body-must-not-appear-in-diagnostics";
+    let empty_quote = Peer::new(|mut stream| async move {
+        while let Ok(request) = read_request(&mut stream).await {
+            let bytes = response(&request, &quotes_body(&request, 0.0));
+            if stream.write_all(&bytes).await.is_err() {
+                return;
+            }
+        }
+    })
+    .await;
+    let invalid_quote = Peer::new(|mut stream| async move {
+        while let Ok(request) = read_request(&mut stream).await {
+            if stream
+                .write_all(&response(&request, RAW_BODY))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    let mut settings = config(&empty_quote.server);
+    settings.main = ServerPool::custom(vec![
+        empty_quote.server.clone(),
+        invalid_quote.server.clone(),
+    ]);
+    let client = TdxClient::new(settings).unwrap();
+    let error = timeout(
+        Duration::from_secs(9),
+        client.prepare_servers(MarketFamily::Main),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(error.class(), ErrorClass::Transport);
+    let text = error.to_string();
+    assert!(text.contains(&empty_quote.server.address()));
+    assert!(text.contains(&invalid_quote.server.address()));
+    assert!(text.contains("protocol verification:"));
+    assert!(text.contains("protocol validation quote"));
+    assert!(!text.contains(std::str::from_utf8(RAW_BODY).unwrap()));
+    assert!(text.chars().count() < 1200);
     client.shutdown().await;
 }
 

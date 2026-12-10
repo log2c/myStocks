@@ -155,7 +155,7 @@ enum Event {
         result: ServiceResult<Box<LoadedState>>,
         modified: ServiceResult<Option<SystemTime>>,
     },
-    Prepared(u64, ServiceResult<()>),
+    Prepared(CancellationToken, ServiceResult<()>),
     Configured(u64, ServiceResult<()>),
     Quotes(u64, ServiceResult<QuoteBatch>),
     Chart {
@@ -308,7 +308,9 @@ struct Runtime {
     last_file_check: Instant,
     started_at: Instant,
     last_revision_push: Instant,
-    startup_pending: Option<(u64, StartupState)>,
+    // 启动终态由 prepare token 与显式清除管理，不随行情读取代次失效。
+    startup_pending: Option<StartupState>,
+    startup_retry_pending: bool,
     remote_pending: bool,
     remote_applying: bool,
     initial_sync_done: bool,
@@ -401,6 +403,7 @@ impl Runtime {
             started_at: now,
             last_revision_push: now,
             startup_pending: None,
+            startup_retry_pending: false,
             remote_pending: false,
             remote_applying: false,
             initial_sync_done: false,
@@ -601,6 +604,7 @@ impl Runtime {
             self.reload_requested = true;
             return;
         }
+        self.startup_retry_pending = false;
         self.reload_requested = false;
         self.load_cancel.cancel();
         self.load_cancel = CancellationToken::new();
@@ -633,17 +637,68 @@ impl Runtime {
         });
         self.dirty = true;
     }
+    fn startup_network_editable(&self) -> bool {
+        self.ever_loaded
+            && !self.loaded
+            && !self.offline
+            && matches!(
+                self.state.startup,
+                StartupState::Connecting { .. } | StartupState::Failed { .. }
+            )
+    }
+    fn request_startup_prepare(&mut self) {
+        self.prepare_cancel.cancel();
+        self.configure_cancel.cancel();
+        self.configure_generation = self.configure_generation.wrapping_add(1);
+        self.configuring = false;
+        self.invalidate_reads();
+        self.startup_pending = None;
+        // Loaded 已完成；解除 Connecting 的写入屏障，让当前草稿先落盘。
+        self.reload_pending = false;
+        self.startup_retry_pending = true;
+        self.state.error = None;
+        self.state.startup = StartupState::Connecting {
+            extended: false,
+            message: "等待保存并应用所选网络配置".into(),
+        };
+        self.dirty = true;
+    }
+    fn retry_startup(&mut self) {
+        self.offline = self.options.offline;
+        if self.startup_network_editable() {
+            self.request_startup_prepare();
+            // Retry 不等 debounce，也不重新加载尚未保存的旧配置。
+            self.save_settings();
+            self.start_queued_work();
+        } else {
+            self.begin_load();
+        }
+    }
+    fn needs_extended(&self) -> bool {
+        self.watchlist
+            .stocks
+            .iter()
+            .chain(&self.indexes)
+            .any(|item| item.security.is_extended())
+    }
     fn begin_prepare(&mut self) {
         self.prepare_cancel.cancel();
         self.prepare_cancel = CancellationToken::new();
+        self.startup_pending = None;
+        self.state.error = None;
+        let needs_extended = self.needs_extended();
         self.state.startup = StartupState::Connecting {
-            extended: false,
-            message: "正在验证主行情与扩展行情线路".into(),
+            extended: needs_extended,
+            message: if needs_extended {
+                "正在验证主行情与扩展行情线路"
+            } else {
+                "正在验证主行情线路"
+            }
+            .into(),
         };
         let config = self.config.clone();
         let services = self.services.clone();
         let events = self.events.clone();
-        let generation = self.generation;
         let cancel = self.prepare_cancel.clone();
         let gate = self.service_gate.clone();
         tokio::spawn(async move {
@@ -651,30 +706,30 @@ impl Runtime {
                 let guard = tokio::select! { biased; _ = cancel.cancelled() => return Err(ServiceError::new("已取消连接")), guard = gate.lock() => guard };
                 if cancel.is_cancelled() { return Err(ServiceError::new("已取消连接")); }
                 services.configure(&config).await?; drop(guard);
+                if cancel.is_cancelled() { return Err(ServiceError::new("已取消连接")); }
                 tokio::select! { biased; _ = cancel.cancelled() => return Err(ServiceError::new("已取消连接")), result = services.prepare(false) => { result?; } }
-                tokio::select! { biased; _ = cancel.cancelled() => return Err(ServiceError::new("已取消连接")), result = services.prepare(true) => { result?; } }
+                if needs_extended {
+                    tokio::select! { biased; _ = cancel.cancelled() => return Err(ServiceError::new("已取消连接")), result = services.prepare(true) => { result?; } }
+                }
                 Ok(())
             }.await;
             if !cancel.is_cancelled() {
-                let _ = events.send(Event::Prepared(generation, result)).await;
+                let _ = events.send(Event::Prepared(cancel, result)).await;
             }
         });
         self.dirty = true;
     }
     fn finish_startup(&mut self, state: StartupState) {
-        self.startup_pending = Some((self.generation, state));
+        self.startup_pending = Some(state);
         self.finish_startup_at(Instant::now());
     }
     fn finish_startup_at(&mut self, now: Instant) {
         if now.saturating_duration_since(self.started_at) < MIN_STARTUP_DURATION {
             return;
         }
-        let Some((generation, state)) = self.startup_pending.take() else {
+        let Some(state) = self.startup_pending.take() else {
             return;
         };
-        if generation != self.generation {
-            return;
-        }
         self.reload_pending = false;
         self.loaded = matches!(state, StartupState::Ready | StartupState::Offline);
         self.state.startup = state;
@@ -688,6 +743,7 @@ impl Runtime {
         }
     }
     fn work_offline(&mut self) {
+        self.startup_retry_pending = false;
         self.offline = true;
         if !self.ever_loaded {
             self.begin_load();
@@ -708,10 +764,7 @@ impl Runtime {
 
     async fn command(&mut self, command: UiCommand) {
         match command {
-            UiCommand::RetryStartup => {
-                self.offline = self.options.offline;
-                self.begin_load();
-            }
+            UiCommand::RetryStartup => self.retry_startup(),
             UiCommand::Reload => self.begin_load(),
             UiCommand::WorkOffline => self.work_offline(),
             UiCommand::Refresh => {
@@ -802,14 +855,30 @@ impl Runtime {
             }
             UiCommand::SaveWatchlist => self.save_watchlist(),
             UiCommand::SetSetting { key, value } => {
+                let previous_network = self.draft.network.clone();
+                let previous_tdx = self.draft.tdx.clone();
+                let corrected_network = self.invalid_settings.contains_key(&key)
+                    && (key.starts_with("network.") || key.starts_with("tdx."));
                 match settings::set_value(&mut self.draft, &key, value.clone()) {
                     Ok(()) => {
                         self.invalid_settings.remove(&key);
                         self.draft_revision = self.draft_revision.wrapping_add(1);
                         self.state.settings.status.clear();
+                        if self.startup_network_editable()
+                            && (corrected_network
+                                || previous_network != self.draft.network
+                                || previous_tdx != self.draft.tdx)
+                        {
+                            self.request_startup_prepare();
+                        }
                         self.schedule_settings_save();
                     }
                     Err(error) => {
+                        if self.startup_network_editable()
+                            && (key.starts_with("network.") || key.starts_with("tdx."))
+                        {
+                            self.request_startup_prepare();
+                        }
                         self.invalid_settings.insert(key, (value, error.clone()));
                         self.settings_save_at = None;
                         self.remove_queued_settings();
@@ -894,6 +963,13 @@ impl Runtime {
     }
     fn settings_failure(&mut self, message: String) {
         self.closing_settings = false;
+        if self.startup_retry_pending {
+            self.startup_retry_pending = false;
+            self.state.error = Some(message.clone());
+            self.finish_startup(StartupState::Failed {
+                message: message.clone(),
+            });
+        }
         self.settings_notice(message, true);
     }
     fn remove_queued_settings(&mut self) {
@@ -1893,8 +1969,23 @@ impl Runtime {
         {
             self.begin_load();
         }
+        if self.startup_retry_pending
+            && !self.offline
+            && self.settings_save_at.is_none()
+            && !self.writes_pending()
+            && !self.configuring
+            && !self.remote_pending
+            && !self.probe_pending
+            && self.invalid_settings.is_empty()
+            && self.draft.network == self.config.network
+            && self.draft.tdx == self.config.tdx
+        {
+            self.startup_retry_pending = false;
+            self.begin_prepare();
+        }
     }
     fn commit_config(&mut self, pending: PendingConfig) {
+        let needed_extended = self.needs_extended();
         let old = self.config.clone();
         let old_indexes = self.indexes.clone();
         let previous_draft = self.draft.clone();
@@ -1932,6 +2023,9 @@ impl Runtime {
         }
         self.config = next;
         self.indexes = pending.indexes;
+        if self.startup_network_editable() && needed_extended != self.needs_extended() {
+            self.request_startup_prepare();
+        }
         if sync_credentials_changed {
             self.remote = None;
             self.initial_sync_done = false;
@@ -1967,7 +2061,8 @@ impl Runtime {
             || old.log != self.config.log
             || old.chart != self.config.chart
             || old_indexes != self.indexes;
-        if reconfigure {
+        // 启动网络编辑的完整 configure + prepare 在队列排空后统一执行。
+        if reconfigure && !self.startup_retry_pending {
             self.begin_reconfigure();
         }
         self.last_poll = Instant::now() - Duration::from_secs(60);
@@ -2264,14 +2359,16 @@ impl Runtime {
                     });
                 }
             },
-            Event::Prepared(generation, result)
-                if generation == self.generation && !self.offline =>
-            {
+            // 读取代次也用于普通设置；prepare 的 token 独立拒绝取消后已入队的结果。
+            Event::Prepared(cancel, result) if !cancel.is_cancelled() && !self.offline => {
                 match result {
                     Ok(()) => self.finish_startup(StartupState::Ready),
-                    Err(error) => self.finish_startup(StartupState::Failed {
-                        message: error.message,
-                    }),
+                    Err(error) => {
+                        self.state.error = Some(error.message.clone());
+                        self.finish_startup(StartupState::Failed {
+                            message: error.message,
+                        });
+                    }
                 }
             }
             Event::Configured(generation, result) if generation == self.configure_generation => {
@@ -2483,8 +2580,14 @@ impl Runtime {
                     Ok(modified) => {
                         tracing::info!(operation = "save_watchlist", "application save completed");
                         let old = self.watchlist.clone();
+                        let needed_extended = self.needs_extended();
                         let previous_draft = self.draft_watchlist.clone();
                         self.watchlist = pending.watchlist;
+                        if self.startup_network_editable()
+                            && needed_extended != self.needs_extended()
+                        {
+                            self.request_startup_prepare();
+                        }
                         self.local_watch_revision = self.local_watch_revision.wrapping_add(1);
                         self.sync_pending = true;
                         self.file_modified = modified;

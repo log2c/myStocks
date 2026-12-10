@@ -98,6 +98,15 @@ impl Mock {
     fn count(&self, predicate: impl Fn(&Call) -> bool) -> usize {
         self.calls().iter().filter(|call| predicate(call)).count()
     }
+    fn configured_configs(&self) -> Vec<Config> {
+        self.calls()
+            .iter()
+            .filter_map(|call| match call {
+                Call::Configure(config) => Some(serde_json::from_str(config).unwrap()),
+                _ => None,
+            })
+            .collect()
+    }
     fn config(&self) -> Config {
         self.0.disk.lock().unwrap().config.clone()
     }
@@ -176,7 +185,7 @@ impl AppServices for Mock {
             .calls
             .lock()
             .unwrap()
-            .push(Call::Configure(config.sync.gist_id.clone()));
+            .push(Call::Configure(serde_json::to_string(config).unwrap()));
         if let Some(result) = gated(&self.0.configurations).await {
             result?;
         }
@@ -355,8 +364,8 @@ async fn wait_for(bridge: &UiBridge, predicate: impl Fn(&AppSnapshot) -> bool) -
     .await
     .expect("application snapshot timed out")
 }
-async fn ready(mock: &Mock, settings: bool) -> (UiBridge, tokio::task::JoinHandle<()>) {
-    let (bridge, task) = Application::new(
+fn start(mock: &Mock, settings: bool) -> (UiBridge, tokio::task::JoinHandle<()>) {
+    Application::new(
         Arc::new(mock.clone()),
         ApplicationOptions {
             disable_cloud_sync: true,
@@ -364,7 +373,10 @@ async fn ready(mock: &Mock, settings: bool) -> (UiBridge, tokio::task::JoinHandl
             ..ApplicationOptions::default()
         },
     )
-    .start();
+    .start()
+}
+async fn ready(mock: &Mock, settings: bool) -> (UiBridge, tokio::task::JoinHandle<()>) {
+    let (bridge, task) = start(mock, settings);
     wait_for(&bridge, |snapshot| {
         matches!(snapshot.startup, StartupState::Ready)
     })
@@ -2709,7 +2721,7 @@ async fn startup_waits_at_least_2500ms_and_still_handles_commands() {
     )
     .start();
     wait_for(&bridge, |_| {
-        mock.count(|call| matches!(call, Call::Prepare(true))) == 1
+        mock.count(|call| matches!(call, Call::Prepare(false))) == 1
     })
     .await;
     assert!(!matches!(bridge.snapshot().startup, StartupState::Ready));
@@ -2727,6 +2739,11 @@ async fn startup_waits_at_least_2500ms_and_still_handles_commands() {
     })
     .await;
     assert!(started.elapsed() >= Duration::from_millis(2500));
+    assert_eq!(
+        mock.count(|call| matches!(call, Call::Prepare(true))),
+        0,
+        "A-share-only startup must not depend on Extended"
+    );
     stop(bridge, task).await;
 }
 
@@ -3072,9 +3089,9 @@ async fn manual_sync_uses_draft_credentials_and_save_keeps_remote_baseline() {
     assert_eq!(mock.config().sync.gist_remote_updated_at, "uploaded-v3");
     assert_eq!(mock.config().appearance.opacity, 0.55);
     assert!(
-        mock.calls()
+        mock.configured_configs()
             .iter()
-            .any(|call| matches!(call, Call::Configure(id) if id == "draft-gist"))
+            .any(|config| config.sync.gist_id == "draft-gist")
     );
     stop(bridge, task).await;
 }
@@ -3143,6 +3160,427 @@ async fn auto_update_uses_future_deadline_instead_of_future_elapsed() {
         mock.count(|call| matches!(call, Call::CheckUpdate)) == 2
     })
     .await;
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn pending_startup_ready_survives_watch_save_and_offline_still_wins() {
+    for offline in [false, true] {
+        let mock = Mock::new();
+        let old = mock.hold_prepare();
+        let started = tokio::time::Instant::now();
+        let (bridge, task) = start(&mock, true);
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Prepare(false))) == 1
+        })
+        .await;
+        set(
+            &bridge,
+            "network.network_interface",
+            json!("synthetic-wifi"),
+        )
+        .await;
+        bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Prepare(false))) == 2
+        })
+        .await;
+        // 默认 mock prepare 已成功；让 Prepared 进入最短启动时长内的暂存终态。
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(matches!(
+            bridge.snapshot().startup,
+            StartupState::Connecting { .. }
+        ));
+        mutate(&bridge, WatchMutation::Add(entry("300750"))).await;
+        wait_for(&bridge, |snapshot| snapshot.rows.len() == 2).await;
+        assert!(
+            started.elapsed() < Duration::from_millis(2500),
+            "watch save must invalidate reads before the pending startup terminal is displayed"
+        );
+        if offline {
+            bridge.send_async(UiCommand::WorkOffline).await.unwrap();
+        }
+        let _ = old.send(Ok("obsolete success".into()));
+        wait_for(&bridge, |snapshot| {
+            if offline {
+                matches!(snapshot.startup, StartupState::Offline)
+            } else {
+                matches!(snapshot.startup, StartupState::Ready)
+            }
+        })
+        .await;
+        assert_eq!(mock.count(|call| matches!(call, Call::Prepare(false))), 2);
+        if offline {
+            assert_eq!(mock.count(|call| matches!(call, Call::Quotes)), 0);
+        }
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn committed_extended_requirement_changes_restart_unfinished_startup() {
+    for indexes in [false, true] {
+        for adding in [false, true] {
+            let mock = Mock::new();
+            let extended = WatchItem::new(SecurityId::parse("HSI").unwrap(), "HSI");
+            if !adding {
+                let mut disk = mock.0.disk.lock().unwrap();
+                if indexes {
+                    disk.indexes.push(extended);
+                } else {
+                    disk.watchlist.stocks.push(extended);
+                }
+            }
+            let old = mock.hold_prepare();
+            let (bridge, task) = start(&mock, true);
+            wait_for(&bridge, |_| {
+                mock.count(|call| matches!(call, Call::Prepare(false))) == 1
+            })
+            .await;
+            let before_change = mock.hold_prepare();
+            // 解除 startup 写入屏障，并将旧需求下的主行情验证保持在途。
+            set(
+                &bridge,
+                "network.network_interface",
+                json!("synthetic-wifi"),
+            )
+            .await;
+            bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+            wait_for(&bridge, |_| {
+                mock.count(|call| matches!(call, Call::Prepare(false))) == 2
+            })
+            .await;
+            let after_change = mock.hold_prepare();
+            if indexes {
+                mutate(
+                    &bridge,
+                    WatchMutation::SetIndexes(if adding { vec!["HSI".into()] } else { vec![] }),
+                )
+                .await;
+                bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+            } else if adding {
+                mutate(&bridge, WatchMutation::Add(entry("HSI"))).await;
+            } else {
+                mutate(&bridge, WatchMutation::Remove(entry("HSI").code)).await;
+            }
+            wait_for(&bridge, |_| {
+                mock.count(|call| matches!(call, Call::Prepare(false))) == 3
+            })
+            .await;
+            let _ = old.send(Ok("obsolete route".into()));
+            let _ = before_change.send(Ok("obsolete requirement".into()));
+            if adding {
+                mock.hold_prepare()
+                    .send(Err(ServiceError::new("new required Extended failed")))
+                    .unwrap();
+            }
+            after_change.send(Ok("current main".into())).unwrap();
+            let snapshot = wait_for(&bridge, |snapshot| if adding {
+                matches!(&snapshot.startup, StartupState::Failed { message } if message == "new required Extended failed")
+            } else {
+                matches!(snapshot.startup, StartupState::Ready)
+            }).await;
+            assert_eq!(
+                mock.count(|call| matches!(call, Call::Prepare(true))),
+                usize::from(adding)
+            );
+            if adding {
+                assert_eq!(
+                    snapshot.error.as_deref(),
+                    Some("new required Extended failed")
+                );
+            }
+            assert_eq!(mock.count(|call| matches!(call, Call::Prepare(false))), 3);
+            stop(bridge, task).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn hk_startup_requires_extended_for_both_stocks_and_indexes() {
+    for in_indexes in [false, true] {
+        let mock = Mock::new();
+        let hk = WatchItem::new(SecurityId::parse("HK00700").unwrap(), "Tencent");
+        {
+            let mut disk = mock.0.disk.lock().unwrap();
+            if in_indexes {
+                disk.indexes.push(hk);
+            } else {
+                disk.watchlist.stocks.push(hk);
+            }
+        }
+        mock.hold_prepare().send(Ok("main".into())).unwrap();
+        mock.hold_prepare()
+            .send(Err(ServiceError::new("required Extended failed")))
+            .unwrap();
+        let (bridge, task) = start(&mock, true);
+        let snapshot = wait_for(&bridge, |snapshot| {
+            matches!(&snapshot.startup, StartupState::Failed { message } if message == "required Extended failed")
+        }).await;
+        assert_eq!(snapshot.error.as_deref(), Some("required Extended failed"));
+        assert_eq!(mock.count(|call| matches!(call, Call::Prepare(false))), 1);
+        assert_eq!(mock.count(|call| matches!(call, Call::Prepare(true))), 1);
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn failed_startup_retries_saved_interface_automatically_but_not_unrelated_settings() {
+    let mock = Mock::new();
+    mock.hold_prepare()
+        .send(Err(ServiceError::new("old route failed")))
+        .unwrap();
+    let (bridge, task) = start(&mock, true);
+    wait_for(&bridge, |snapshot| {
+        matches!(snapshot.startup, StartupState::Failed { .. })
+    })
+    .await;
+    set(&bridge, "refresh.poll_ms", json!(1500)).await;
+    wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty && mock.config().refresh.poll_ms == 1500
+    })
+    .await;
+    assert_eq!(mock.count(|call| matches!(call, Call::Prepare(_))), 1);
+    assert!(matches!(
+        bridge.snapshot().startup,
+        StartupState::Failed { .. }
+    ));
+    let save = mock.hold_save();
+    set(
+        &bridge,
+        "network.network_interface",
+        json!("synthetic-wifi"),
+    )
+    .await;
+    wait_for(&bridge, |_| saves(&mock) == 2).await;
+    assert_eq!(mock.count(|call| matches!(call, Call::Prepare(_))), 1);
+    save.send(Ok(())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        matches!(snapshot.startup, StartupState::Ready)
+    })
+    .await;
+    assert!(snapshot.error.is_none());
+    assert_eq!(mock.config().network.network_interface, "synthetic-wifi");
+    assert_eq!(
+        mock.configured_configs()
+            .last()
+            .unwrap()
+            .network
+            .network_interface,
+        "synthetic-wifi"
+    );
+    assert_eq!(mock.count(|call| matches!(call, Call::Load)), 1);
+    assert_eq!(mock.count(|call| matches!(call, Call::Prepare(false))), 2);
+    // Ready 后的设置队列仍只 configure，不重跑 startup。
+    set(
+        &bridge,
+        "network.network_interface",
+        json!("synthetic-ready"),
+    )
+    .await;
+    wait_for(&bridge, |_| {
+        mock.0.configured.lock().unwrap().network.network_interface == "synthetic-ready"
+    })
+    .await;
+    assert_eq!(mock.count(|call| matches!(call, Call::Prepare(_))), 2);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn connecting_interface_edit_and_immediate_retry_reject_old_prepare() {
+    for retry in [false, true] {
+        let mock = Mock::new();
+        let old = mock.hold_prepare();
+        let (bridge, task) = start(&mock, true);
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Prepare(false))) == 1
+        })
+        .await;
+        let save = mock.hold_save();
+        let selected = mock.hold_prepare();
+        set(
+            &bridge,
+            "network.network_interface",
+            json!("synthetic-wifi"),
+        )
+        .await;
+        if retry {
+            // 同一命令队列中紧接选择，尚未到 300ms autosave。
+            bridge.send_async(UiCommand::RetryStartup).await.unwrap();
+        }
+        wait_for(&bridge, |_| saves(&mock) == 1).await;
+        let newer_save = if retry {
+            let newer_save = mock.hold_save();
+            set(
+                &bridge,
+                "network.network_interface",
+                json!("synthetic-wifi-latest"),
+            )
+            .await;
+            bridge.send_async(UiCommand::RetryStartup).await.unwrap();
+            // mock 的保存调用可能早于首次 publish；等待 schema 与最新草稿值一起可见。
+            wait_for(&bridge, |snapshot| {
+                snapshot
+                    .settings
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.fields)
+                    .any(|field| {
+                        field.key == "network.network_interface"
+                            && field.value == json!("synthetic-wifi-latest")
+                    })
+            })
+            .await;
+            Some(newer_save)
+        } else {
+            None
+        };
+        let expected_interface = if retry {
+            "synthetic-wifi-latest"
+        } else {
+            "synthetic-wifi"
+        };
+        let _ = old.send(Ok("obsolete success".into()));
+        // 跨过 splash 最短时长，旧成功也不能进入 Ready。
+        tokio::time::sleep(Duration::from_millis(2600)).await;
+        assert!(matches!(
+            bridge.snapshot().startup,
+            StartupState::Connecting { .. }
+        ));
+        assert_eq!(mock.count(|call| matches!(call, Call::Prepare(_))), 1);
+        assert_eq!(mock.count(|call| matches!(call, Call::Load)), 1);
+        save.send(Ok(())).unwrap();
+        if let Some(newer_save) = newer_save {
+            wait_for(&bridge, |_| saves(&mock) == 2).await;
+            assert_eq!(
+                mock.count(|call| matches!(call, Call::Prepare(_))),
+                1,
+                "an older saved selection cannot start validation while its successor is pending"
+            );
+            newer_save.send(Ok(())).unwrap();
+        }
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Prepare(false))) == 2
+        })
+        .await;
+        assert_eq!(
+            mock.configured_configs()
+                .last()
+                .unwrap()
+                .network
+                .network_interface,
+            expected_interface
+        );
+        assert_eq!(
+            mock.0.configured.lock().unwrap().network.network_interface,
+            expected_interface
+        );
+        assert!(matches!(
+            bridge.snapshot().startup,
+            StartupState::Connecting { .. }
+        ));
+        selected.send(Ok("selected route".into())).unwrap();
+        wait_for(&bridge, |snapshot| {
+            matches!(snapshot.startup, StartupState::Ready)
+        })
+        .await;
+        assert_eq!(mock.count(|call| matches!(call, Call::Prepare(true))), 0);
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn startup_retry_save_failure_and_invalid_drafts_do_not_validate_old_config() {
+    for invalid in [
+        None,
+        Some(("network.proxy_port", json!(""))),
+        Some(("network.proxy_type", json!("socks5"))),
+    ] {
+        let mock = Mock::new();
+        mock.hold_prepare()
+            .send(Err(ServiceError::new("old route failed")))
+            .unwrap();
+        let (bridge, task) = start(&mock, true);
+        wait_for(&bridge, |snapshot| {
+            matches!(snapshot.startup, StartupState::Failed { .. })
+        })
+        .await;
+        let expected_error;
+        if let Some((key, value)) = invalid {
+            set(&bridge, key, value).await;
+            bridge.send_async(UiCommand::RetryStartup).await.unwrap();
+            let snapshot = wait_for(&bridge, |snapshot| {
+                snapshot
+                    .settings
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.is_error)
+            })
+            .await;
+            expected_error = snapshot.settings.status.clone();
+            assert_eq!(saves(&mock), 0);
+        } else {
+            let save = mock.hold_save();
+            set(
+                &bridge,
+                "network.network_interface",
+                json!("synthetic-wifi"),
+            )
+            .await;
+            bridge.send_async(UiCommand::RetryStartup).await.unwrap();
+            wait_for(&bridge, |_| saves(&mock) == 1).await;
+            save.send(Err(ServiceError::new("network settings write failed")))
+                .unwrap();
+            expected_error = "network settings write failed".to_string();
+        }
+        let snapshot = wait_for(&bridge, |snapshot| {
+            matches!(&snapshot.startup, StartupState::Failed { message } if message == &expected_error)
+        }).await;
+        assert_eq!(snapshot.error.as_deref(), Some(expected_error.as_str()));
+        assert!(snapshot.settings.dirty);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(mock.count(|call| matches!(call, Call::Prepare(_))), 1);
+        assert_eq!(mock.count(|call| matches!(call, Call::Configure(_))), 1);
+        assert_eq!(mock.count(|call| matches!(call, Call::Load)), 1);
+        assert!(mock.config().network.network_interface.is_empty());
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn offline_wins_over_pending_startup_network_save_and_old_configure() {
+    let mock = Mock::new();
+    let old_configure = mock.hold_configure();
+    let (bridge, task) = start(&mock, true);
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::Configure(_))) == 1
+    })
+    .await;
+    let save = mock.hold_save();
+    set(
+        &bridge,
+        "network.network_interface",
+        json!("synthetic-wifi"),
+    )
+    .await;
+    bridge.send_async(UiCommand::RetryStartup).await.unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    bridge.send_async(UiCommand::WorkOffline).await.unwrap();
+    wait_for(&bridge, |snapshot| {
+        matches!(snapshot.startup, StartupState::Offline)
+    })
+    .await;
+    save.send(Ok(())).unwrap();
+    old_configure.send(Ok(())).unwrap();
+    wait_for(&bridge, |_| {
+        mock.0.configured.lock().unwrap().network.network_interface == "synthetic-wifi"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(matches!(bridge.snapshot().startup, StartupState::Offline));
+    assert!(bridge.snapshot().error.is_none());
+    assert_eq!(mock.count(|call| matches!(call, Call::Prepare(_))), 0);
+    assert_eq!(mock.count(|call| matches!(call, Call::Quotes)), 0);
     stop(bridge, task).await;
 }
 

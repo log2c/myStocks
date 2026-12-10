@@ -126,6 +126,84 @@ fn pool_servers(config: &Config, family: MarketFamily) -> Vec<Server> {
     }
 }
 
+/// Diagnostics contain only bounded local errors, never protocol bodies or
+/// proxy credentials. Redact before truncation so a cut cannot expose a secret prefix.
+fn bounded_probe_text(text: &str, network: &NetworkConfig, limit: usize) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut text = text.to_owned();
+    let credentials = match &network.proxy {
+        Proxy::Direct => None,
+        Proxy::HttpConnect { credentials, .. } | Proxy::Socks5 { credentials, .. } => {
+            credentials.as_ref()
+        }
+    };
+    if let Some(credentials) = credentials {
+        let username = credentials.username.expose_secret();
+        let password = credentials.password.expose_secret();
+        let encoded = STANDARD.encode(format!("{username}:{password}"));
+        // Replace the combined form first, then longest plaintext first.
+        text = text.replace(&encoded, "[REDACTED]");
+        let mut secrets = [username, password];
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        for secret in secrets {
+            if !secret.is_empty() {
+                text = text.replace(secret, "[REDACTED]");
+            }
+        }
+    }
+    let mut chars = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch });
+    let mut bounded: String = chars.by_ref().take(limit.saturating_sub(1)).collect();
+    if chars.next().is_some() {
+        bounded.push('…');
+    }
+    bounded
+}
+
+fn probe_failure(stage: &str, error: &Error, network: &NetworkConfig) -> String {
+    let detail = match error {
+        Error::Protocol { method, offset, .. } => {
+            format!("protocol 0x{method:04x} at byte {offset}: invalid response")
+        }
+        Error::Data(_) => "invalid market data".into(),
+        _ => error.to_string(),
+    };
+    bounded_probe_text(&format!("{stage}: {detail}"), network, 384)
+}
+
+fn failed_probes_error(
+    family: MarketFamily,
+    probes: &[ServerProbe],
+    network: &NetworkConfig,
+) -> Error {
+    if probes.is_empty() {
+        return Error::NoServers(family.label());
+    }
+    // Configured pools contain at most 64 nodes. Cap defensively as well as
+    // bounding each endpoint and stage error, while preserving every pool node.
+    let mut summary = format!("no usable server in the {} pool", family.label());
+    for (index, probe) in probes.iter().take(64).enumerate() {
+        let endpoint = bounded_probe_text(&probe.server.address(), network, 128);
+        let detail = bounded_probe_text(
+            probe
+                .error
+                .as_deref()
+                .unwrap_or("probe: no verified response"),
+            network,
+            384,
+        );
+        summary.push_str(&format!("; node {} {endpoint}: {detail}", index + 1));
+    }
+    if probes.len() > 64 {
+        summary.push_str(&format!("; {} additional nodes omitted", probes.len() - 64));
+    }
+    Error::Transport {
+        operation: "prepare servers",
+        source: io::Error::other(summary),
+    }
+}
+
 pub(crate) struct Inner {
     config: RwLock<Config>,
     clients: RwLock<Clients>,
@@ -421,7 +499,7 @@ impl TdxClient {
                         latency_ms: None,
                         protocol_verified: false,
                         error_class: Some(error.class()),
-                        error: Some(error.to_string()),
+                        error: Some(probe_failure("wait server probe", &error, &config.network)),
                     };
                 }
                 let _permit = permit.unwrap();
@@ -454,10 +532,12 @@ impl TdxClient {
     ) -> ServerProbe {
         let started = Instant::now();
         let client = single_client(config, family, &server);
+        let mut stage = "connect";
         let result = context
             .run("server probe", async {
                 client.connect().await.map_err(map_gotdx_error)?;
                 if verify {
+                    stage = "protocol verification";
                     let (market, code) = if family == MarketFamily::Main {
                         (1u8, "000001")
                     } else {
@@ -502,7 +582,7 @@ impl TdxClient {
                 latency_ms: None,
                 protocol_verified: false,
                 error_class: Some(error.class()),
-                error: Some(error.to_string()),
+                error: Some(probe_failure(stage, &error, &config.network)),
             },
         }
     }
@@ -558,7 +638,7 @@ impl TdxClient {
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.unwrap_or(Error::NoServers(family.label())))
+        Err(last_error.unwrap_or_else(|| failed_probes_error(family, &probes, &config.network)))
     }
 
     /// Raw pages are grouped by family, deduplicated, and capped at 80 symbols.
@@ -972,5 +1052,91 @@ pub(crate) fn map_gotdx_error(error: gotdx::Error) -> Error {
         }
         Gotdx::InvalidInput(message) => Error::InvalidRequest(message),
         _ => Error::Data("unexpected TDX client error".into()),
+    }
+}
+
+#[cfg(test)]
+mod probe_diagnostic_tests {
+    use super::*;
+
+    fn failed_probe(index: usize, error: String) -> ServerProbe {
+        ServerProbe {
+            server: Server::new(format!("node-{index}.invalid"), 7709),
+            reachable: false,
+            latency_ms: None,
+            protocol_verified: false,
+            error_class: Some(crate::ErrorClass::Configuration),
+            error: Some(error),
+        }
+    }
+
+    #[test]
+    fn all_failed_summary_preserves_nodes_and_transport_class_but_empty_pool_stays_no_servers() {
+        let network = NetworkConfig::default();
+        let probes = vec![
+            failed_probe(1, "connect: bind local address: permission denied".into()),
+            failed_probe(
+                2,
+                "connect: find route on selected interface: no route".into(),
+            ),
+        ];
+        let error = failed_probes_error(MarketFamily::Main, &probes, &network);
+        assert_eq!(error.class(), crate::ErrorClass::Transport);
+        let summary = error.to_string();
+        assert!(summary.contains("node-1.invalid:7709: connect: bind local address"));
+        assert!(summary.contains("node-2.invalid:7709: connect: find route on selected interface"));
+        assert!(matches!(
+            failed_probes_error(MarketFamily::Main, &[], &network),
+            Error::NoServers(_)
+        ));
+    }
+
+    #[test]
+    fn diagnostic_limits_redact_credentials_before_unicode_truncation_and_drop_raw_bodies() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let username = "diagnostic-user";
+        let password = "diagnostic-password";
+        let encoded = STANDARD.encode(format!("{username}:{password}"));
+        let network = NetworkConfig {
+            proxy: Proxy::HttpConnect {
+                host: "127.0.0.1".into(),
+                port: 1,
+                credentials: Some(Credentials {
+                    username: SecretString::new(username),
+                    password: SecretString::new(password),
+                }),
+            },
+            ..Default::default()
+        };
+        let raw = format!("{username}\r\n{password} {encoded} {}", "路由".repeat(2000));
+        let detail = probe_failure("connect", &Error::Config(raw), &network);
+        assert!(detail.chars().count() <= 384);
+        assert!(!detail.chars().any(char::is_control));
+        for secret in [username, password, encoded.as_str()] {
+            assert!(!detail.contains(secret));
+        }
+        for error in [
+            Error::Protocol {
+                method: 0x122b,
+                offset: 6,
+                message: "raw-body-marker".into(),
+            },
+            Error::Data("raw-body-marker".into()),
+        ] {
+            let text = probe_failure("protocol verification", &error, &network);
+            assert!(text.contains("protocol verification:"));
+            assert!(!text.contains("raw-body-marker"));
+        }
+        let probes = (0..64)
+            .map(|index| failed_probe(index, detail.clone()))
+            .collect::<Vec<_>>();
+        let summary = failed_probes_error(MarketFamily::Main, &probes, &network).to_string();
+        for index in 0..64 {
+            assert!(summary.contains(&format!("node-{index}.invalid:7709")));
+        }
+        assert!(summary.chars().count() < 35_000);
+        for secret in [username, password, encoded.as_str()] {
+            assert!(!summary.contains(secret));
+        }
     }
 }

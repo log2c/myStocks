@@ -2,7 +2,7 @@
 use crate::{Error, Result};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// Windows 的 name 为 FriendlyName，与旧版 Go net.Interface.Name 一致；
 /// stable_id 为不可变 adapter GUID。macOS 二者均为 en0/utunN 等系统接口名。
@@ -132,6 +132,39 @@ pub fn interfaces() -> Result<Vec<NetworkInterface>> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     Err(Error::unsupported("network interface enumeration"))
+}
+
+/// 为目标选择所选接口上的源地址，不按枚举/排序顺序挑选地址。
+/// Windows 使用限定 family 接口索引的 GetBestRoute2，成功时总是 Some；
+/// 其他平台返回 None，保留原生 bind_device 行为。显式源必须属于该接口。
+/// 仅 operation 为 "find route on selected interface" 的 NetworkUnreachable
+/// 表示本目标无路由，可在同一接口上继续尝试其他目标；其他错误必须终止。
+pub fn select_source_address(
+    interface: &NetworkInterface,
+    destination: SocketAddr,
+    explicit_source: Option<IpAddr>,
+) -> Result<Option<SocketAddr>> {
+    let index = interface.binding_index(destination.is_ipv6())?;
+    if let Some(source) = explicit_source
+        && (source.is_unspecified()
+            || source.is_multicast()
+            || source.is_ipv6() != destination.is_ipv6()
+            || !interface.addresses.contains(&source))
+    {
+        return Err(Error::invalid(
+            "bind_address",
+            "source address must belong to the selected interface and destination family",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        sys::select_source(interface, index, destination, explicit_source).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = index;
+        Ok(None)
+    }
 }
 
 /// 接受 macOS 接口名、Windows FriendlyName 或永久 adapter GUID；拒绝空字符串。
@@ -279,6 +312,149 @@ mod sys {
         IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, SOCKET_ERROR, WSAGetLastError,
         getsockopt, setsockopt,
     };
+    pub(super) fn select_source(
+        interface: &NetworkInterface,
+        index: u32,
+        destination: SocketAddr,
+        explicit_source: Option<IpAddr>,
+    ) -> Result<SocketAddr> {
+        use windows_sys::Win32::{
+            Foundation::{ERROR_HOST_UNREACHABLE, ERROR_NETWORK_UNREACHABLE, ERROR_NOT_FOUND},
+            NetworkManagement::IpHelper::{GetBestRoute2, MIB_IPFORWARD_ROW2},
+            Networking::WinSock::SOCKADDR_INET,
+        };
+        let ipv6 = destination.is_ipv6();
+        let destination = native_address(destination);
+        let explicit = explicit_source.map(|ip| {
+            let mut source = SocketAddr::new(ip, 0);
+            if let SocketAddr::V6(address) = &mut source
+                && address.ip().is_unicast_link_local()
+            {
+                address.set_scope_id(index);
+            }
+            native_address(source)
+        });
+        let mut route = MIB_IPFORWARD_ROW2::default();
+        let mut source = SOCKADDR_INET::default();
+        // SAFETY: 所有结构在同步调用期间有效；非零 index 限定到选定族的接口，
+        // null LUID 不覆盖 index。没有在失败时重试 index=0/default route。
+        let status = unsafe {
+            GetBestRoute2(
+                std::ptr::null(),
+                index,
+                explicit
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
+                &destination,
+                0,
+                &mut route,
+                &mut source,
+            )
+        };
+        if status != 0 {
+            let native = std::io::Error::from_raw_os_error(status as i32);
+            let error = if matches!(
+                status,
+                ERROR_NOT_FOUND | ERROR_NETWORK_UNREACHABLE | ERROR_HOST_UNREACHABLE
+            ) {
+                std::io::Error::new(std::io::ErrorKind::NetworkUnreachable, native)
+            } else {
+                native
+            };
+            return Err(Error::io("find route on selected interface", error));
+        }
+        let source = socket_address(source)?;
+        validate_route_source(
+            interface,
+            index,
+            route.InterfaceIndex,
+            ipv6,
+            source,
+            explicit_source,
+        )?;
+        Ok(source)
+    }
+
+    fn native_address(
+        address: SocketAddr,
+    ) -> windows_sys::Win32::Networking::WinSock::SOCKADDR_INET {
+        use windows_sys::Win32::Networking::WinSock::{SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_INET};
+        let native = socket2::SockAddr::from(address);
+        // SAFETY: SockAddr::from 初始化对应族的完整 Winsock 结构，按真实族读取，
+        // read_unaligned 不依赖 socket2 内部 storage 的对齐。
+        unsafe {
+            match address {
+                SocketAddr::V4(_) => SOCKADDR_INET {
+                    Ipv4: std::ptr::read_unaligned(native.as_ptr().cast::<SOCKADDR_IN>()),
+                },
+                SocketAddr::V6(_) => SOCKADDR_INET {
+                    Ipv6: std::ptr::read_unaligned(native.as_ptr().cast::<SOCKADDR_IN6>()),
+                },
+            }
+        }
+    }
+
+    fn socket_address(
+        source: windows_sys::Win32::Networking::WinSock::SOCKADDR_INET,
+    ) -> Result<SocketAddr> {
+        use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+        // SAFETY: GetBestRoute2 成功后结构已初始化；先检查公共 family 再读取对应 union。
+        // 源端口固定为 0，IPv6 scope/flowinfo 原样保留。
+        unsafe {
+            match source.si_family {
+                AF_INET => Ok(SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::from(
+                        source.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes(),
+                    )),
+                    0,
+                )),
+                AF_INET6 => Ok(SocketAddr::V6(std::net::SocketAddrV6::new(
+                    Ipv6Addr::from(source.Ipv6.sin6_addr.u.Byte),
+                    0,
+                    source.Ipv6.sin6_flowinfo,
+                    source.Ipv6.Anonymous.sin6_scope_id,
+                ))),
+                _ => Err(Error::native(
+                    "validate selected interface route",
+                    "GetBestRoute2 returned an unsupported source family",
+                )),
+            }
+        }
+    }
+
+    fn validate_route_source(
+        interface: &NetworkInterface,
+        index: u32,
+        route_index: u32,
+        ipv6: bool,
+        source: SocketAddr,
+        explicit_source: Option<IpAddr>,
+    ) -> Result<()> {
+        let family_index = if source.is_ipv6() {
+            interface.ipv6_index
+        } else {
+            interface.index
+        };
+        if route_index != index
+            || source.is_ipv6() != ipv6
+            || family_index != index
+            || source.ip().is_unspecified()
+            || source.ip().is_multicast()
+            || !interface.addresses.contains(&source.ip())
+            || explicit_source.is_some_and(|ip| ip != source.ip())
+            || matches!(source, SocketAddr::V6(address)
+                if address.scope_id() != 0 && address.scope_id() != index)
+            || matches!(source, SocketAddr::V6(address)
+                if address.ip().is_unicast_link_local() && address.scope_id() != index)
+        {
+            return Err(Error::native(
+                "validate selected interface route",
+                "route index or source address does not match the selected interface/source",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn bind(socket: usize, index: u32, ipv6: bool) -> Result<()> {
         let level = if ipv6 { IPPROTO_IPV6 } else { IPPROTO_IP };
         let option = if ipv6 { IPV6_UNICAST_IF } else { IP_UNICAST_IF };
@@ -363,6 +539,83 @@ mod sys {
             std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }),
         )
     }
+
+    #[cfg(test)]
+    mod route_tests {
+        use super::*;
+
+        #[test]
+        fn sockaddr_conversion_preserves_ipv6_scope_and_ipv4_octets() {
+            for address in ["192.0.2.15:7709", "[fe80::1234%7]:7709", "[::1]:7709"] {
+                let mut expected: SocketAddr = address.parse().unwrap();
+                expected.set_port(0);
+                assert_eq!(
+                    socket_address(native_address(address.parse().unwrap())).unwrap(),
+                    expected
+                );
+            }
+        }
+
+        #[test]
+        fn route_index_family_membership_and_explicit_source_are_checked() {
+            let interface = NetworkInterface {
+                name: "route-test".into(),
+                stable_id: "route-test".into(),
+                index: 7,
+                ipv6_index: 7,
+                is_up: true,
+                is_loopback: false,
+                addresses: vec![
+                    "192.0.2.1".parse().unwrap(),
+                    "192.0.2.2".parse().unwrap(),
+                    "fe80::1".parse().unwrap(),
+                ],
+            };
+            let source = "192.0.2.2:0".parse().unwrap();
+            assert!(validate_route_source(&interface, 7, 7, false, source, None).is_ok());
+            assert!(validate_route_source(&interface, 7, 8, false, source, None).is_err());
+            assert!(validate_route_source(&interface, 7, 7, true, source, None).is_err());
+            assert!(
+                validate_route_source(
+                    &interface,
+                    7,
+                    7,
+                    false,
+                    "192.0.2.3:0".parse().unwrap(),
+                    None
+                )
+                .is_err()
+            );
+            assert!(
+                validate_route_source(
+                    &interface,
+                    7,
+                    7,
+                    false,
+                    source,
+                    Some("192.0.2.1".parse().unwrap())
+                )
+                .is_err()
+            );
+            for source in ["[fe80::1]:0", "[fe80::1%8]:0"] {
+                assert!(
+                    validate_route_source(&interface, 7, 7, true, source.parse().unwrap(), None)
+                        .is_err()
+                );
+            }
+            assert!(
+                validate_route_source(
+                    &interface,
+                    7,
+                    7,
+                    true,
+                    "[fe80::1%7]:0".parse().unwrap(),
+                    None
+                )
+                .is_ok()
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -435,6 +688,96 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0, "Windows has an enabled IP interface");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_best_route_selects_owned_sources_on_real_interfaces() {
+        let available = interfaces().unwrap();
+        let mut checked = 0;
+        let mut loopback_checked = false;
+        for interface in available.iter().filter(|iface| iface.is_up) {
+            for ipv6 in [false, true] {
+                let Ok(ip) = interface.local_address(ipv6) else {
+                    continue;
+                };
+                // Query only local destinations: no external service or traffic.
+                let mut target = SocketAddr::new(ip, 7709);
+                if let SocketAddr::V6(target) = &mut target
+                    && target.ip().is_unicast_link_local()
+                {
+                    target.set_scope_id(interface.ipv6_index);
+                }
+                let source = select_source_address(interface, target, None)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(source.port(), 0);
+                assert_eq!(source.is_ipv6(), ipv6);
+                assert!(interface.addresses.contains(&source.ip()));
+                let explicit = select_source_address(interface, target, Some(source.ip()))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(explicit.ip(), source.ip());
+                assert_eq!(explicit.port(), 0);
+                assert!(
+                    select_source_address(
+                        interface,
+                        target,
+                        Some(if ipv6 {
+                            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+                        } else {
+                            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+                        })
+                    )
+                    .is_err()
+                );
+                checked += 1;
+                loopback_checked |= interface.is_loopback;
+            }
+        }
+        assert!(checked > 0, "Windows has an operational IP interface");
+        assert!(loopback_checked, "Windows exposes its operational loopback");
+    }
+
+    #[test]
+    fn source_selection_rejects_missing_family_down_and_explicit_conflicts() {
+        let mut interface = iface();
+        assert!(select_source_address(&interface, "[::1]:1".parse().unwrap(), None).is_err());
+        for ip in ["0.0.0.0", "192.0.2.2", "::1"] {
+            assert!(
+                select_source_address(
+                    &interface,
+                    "192.0.2.1:1".parse().unwrap(),
+                    Some(ip.parse().unwrap())
+                )
+                .is_err()
+            );
+        }
+        interface.index = 0;
+        assert!(select_source_address(&interface, "192.0.2.1:1".parse().unwrap(), None).is_err());
+        interface.index = 4;
+        interface.is_up = false;
+        assert!(matches!(
+            select_source_address(&interface, "192.0.2.1:1".parse().unwrap(), None),
+            Err(Error::InterfaceDown(_))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_stale_interface_index_never_queries_default_route() {
+        let interface = NetworkInterface {
+            name: "stale-interface".into(),
+            stable_id: "stale-interface".into(),
+            index: u32::MAX,
+            ipv6_index: u32::MAX,
+            addresses: vec!["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()],
+            is_up: true,
+            is_loopback: true,
+        };
+        for target in ["127.0.0.1:1", "[::1]:1"] {
+            assert!(select_source_address(&interface, target.parse().unwrap(), None).is_err());
+        }
     }
 
     #[test]
