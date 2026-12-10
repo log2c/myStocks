@@ -6,7 +6,8 @@
 
 **常驻桌面的轻量看盘悬浮窗**
 
-<img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-0f766e" alt="platform" />
+<img src="https://img.shields.io/badge/version-1.0.0--beta.1-609bff" alt="1.0.0-beta.1" />
+<img src="https://img.shields.io/badge/platform-macOS%20ARM64%20%7C%20Windows%20x64-0f766e" alt="macOS ARM64 and Windows x64" />
 <img src="https://img.shields.io/badge/Rust-1.100-CE422B" alt="Rust" />
 <img src="https://img.shields.io/badge/UI-GPUI%20Kit-609bff" alt="GPUI Kit" />
 <img src="https://img.shields.io/badge/license-Non--Commercial-orange" alt="license" />
@@ -19,16 +20,24 @@
 
 myStocks 使用 **Rust + [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)**，业务与界面分离。行情协议、计算、配置、同步和调度独立于 GPUI，可复用到其他界面。悬浮窗沿用现有布局与操作，其他页面重新设计。
 
+## 1.0.0 Beta
+
+当前版本为 **1.0.0-beta.1**，发布包面向 **macOS Apple Silicon（ARM64）** 和 **Windows x64**。前往 [GitHub Releases](https://github.com/log2c/myStocks/releases) 选择带有 Beta 标识、与系统和架构匹配的安装包；测试版可能继续调整交互和配置，升级前建议备份 `data.yaml` 与 `settings.ini`。
+
+本次 Beta 包含设置自动保存、两栏分组与批量成员管理、可见滚动条、大盘和行情详情新布局、5日分时、日/周/月 K 成本线与至今涨幅、图表窗口尺寸记忆，以及本地崩溃日志和诊断导出。Windows 指定网卡连接同时约束接口与源地址，网络改选后会重新验证启动线路。
+
 ## 功能
 
-- 自选、常用指数、成本和分组，保留稳定列编号及顺序，支持旧证券代码迁移。
+- 自选、常用指数、成本和分组；支持名称自动回填、两栏分组管理、批量加入/移出和旧证券代码迁移。
 - 通达信快照与独立价格推送；主/扩展行情使用 gotdx-rs 连接池，目录扫描不阻塞行情。
-- 分时、日/周/月 K 线、MA、成交量、成本线、十字线和可视范围交互。
-- 大盘涨平跌、涨跌停、分布与全天时间线、成交额、行业/概念和人气榜、成分与涨跌停池。
+- 单日/5日分时、日/周/月 K 线、MA、成交量、成本线、选中柱至今涨幅、十字线及缩放平移；图表窗口大小与位置自动记忆。
+- 分时最高/最低价优先使用有效接口快照；有可信 API 时间时显示行情年龄，缺失时不伪造。
+- 大盘涨平跌、涨跌停、分布与全天时间线、成交额与量能预测、行业/概念和人气榜、成分与涨跌停池。
 - 原生托盘、全局快捷键、透明浮窗、置顶/置底、鼠标穿透和阅读增强。
-- HTTP CONNECT/SOCKS5 代理或指定网卡，两者互斥；失效网卡显式报错。
-- 兼容原 Qt INI 和 YAML，写入备份与原子替换；Gist 仅同步 data.yaml。
+- HTTP CONNECT/SOCKS5 代理或指定网卡，两者互斥；失效网卡显式报错，启动错误保留节点与失败阶段。
+- 兼容原 Qt INI 和 YAML，写入备份与原子替换；普通设置自动保存，自选和分组手动确认；Gist 仅同步 data.yaml。
 - 版本检查、稳定/测试版选择、普通及国内加速下载、进度和取消。
+- 按日期/大小滚动的普通日志、Rust panic 和 Windows 原生异常记录，以及只在本机生成的诊断资料导出。
 
 各功能的实现和验收边界见 [行为对照](docs/behavior-parity.md)。平台原生交互需真机验收，构建成功不代表所有桌面行为已验证。
 
@@ -60,7 +69,6 @@ cargo test --workspace --locked
 
 ```sh
 bash scripts/package-macos.sh arm64
-bash scripts/package-macos.sh x86_64
 ```
 
 ```powershell
