@@ -47,7 +47,7 @@ struct AppView {
     dragging: bool,
     press: Option<Point<Pixels>>,
     hover_code: Option<String>,
-    hover_at: Instant,
+    hover_at: Option<Instant>,
     reading_at: Instant,
     reading: bool,
     hover_control: bool,
@@ -122,7 +122,7 @@ impl AppView {
             dragging: false,
             press: None,
             hover_code: None,
-            hover_at: Instant::now(),
+            hover_at: None,
             reading_at: Instant::now(),
             reading: false,
             hover_control: false,
@@ -223,6 +223,10 @@ impl AppView {
     }
 
     fn set_snapshot(&mut self, snapshot: Arc<AppSnapshot>, cx: &mut Context<Self>) {
+        if self.snapshot.visibility.chart != snapshot.visibility.chart {
+            // 详情开关后等待新的 hover；hover_code 与阅读计时仍供阅读增强使用。
+            self.hover_at = None;
+        }
         if self.snapshot.floating_style.font_size != snapshot.floating_style.font_size
             || self.snapshot.floating_style.padding != snapshot.floating_style.padding
             || self.snapshot.floating_style.font_family != snapshot.floating_style.font_family
@@ -308,9 +312,14 @@ impl AppView {
     }
 
     fn hover_tick(&mut self) {
-        if !self.dragging
+        if self.snapshot.visibility.chart {
+            self.hover_at = None;
+        }
+        if !self.snapshot.visibility.chart
+            && !self.dragging
             && let Some(code) = &self.hover_code
-            && self.hover_at.elapsed().as_millis()
+            && let Some(hover_at) = self.hover_at
+            && hover_at.elapsed().as_millis()
                 >= u128::from(self.snapshot.floating_style.hover_delay_ms)
             && (!self.snapshot.visibility.hover_chart || self.snapshot.hover_chart.code != *code)
         {

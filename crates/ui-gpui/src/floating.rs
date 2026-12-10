@@ -394,7 +394,7 @@ impl AppView {
                             if *hovered {
                                 if this.hover_code.as_deref() != Some(&code) {
                                     this.hover_code = Some(code.clone());
-                                    this.hover_at = Instant::now();
+                                    this.hover_at = Some(Instant::now());
                                     this.reading_at = Instant::now();
                                 }
                             } else if this.hover_code.as_deref() == Some(&code) {

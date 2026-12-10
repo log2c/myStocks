@@ -2147,6 +2147,19 @@ fn named_quotes(code: &str, name: &str, price: f64) -> QuoteBatch {
 }
 
 async fn open_named_chart(bridge: &UiBridge, code: &str, name: &str, hover: bool) {
+    // 两种窗口顺序打开，保留已关闭窗口的标题以验证共享名称缓存。
+    bridge
+        .send_async(UiCommand::CloseChart { hover: !hover })
+        .await
+        .unwrap();
+    wait_for(bridge, |snapshot| {
+        if hover {
+            !snapshot.visibility.chart
+        } else {
+            !snapshot.visibility.hover_chart
+        }
+    })
+    .await;
     let generation = if hover {
         bridge.snapshot().hover_chart.generation
     } else {
@@ -2181,7 +2194,146 @@ fn names_match(snapshot: &AppSnapshot, name: &str) -> bool {
 }
 
 #[tokio::test]
-async fn api_names_survive_refresh_and_alias_removal_and_update_both_open_charts() {
+async fn visible_chart_rejects_hover_before_parsing_requests_or_name_cache_updates() {
+    let mock = name_mock();
+    let (bridge, task) = ready(&mock, false).await;
+    open_named_chart(&bridge, "688256", "688256", false).await;
+    let before = bridge.snapshot();
+    let requests = mock.count(|call| matches!(call, Call::Chart(_)));
+    for code in ["invalid-hover-code", "tdx:main:0:688256"] {
+        bridge
+            .send_async(UiCommand::OpenChart {
+                code: code.into(),
+                name: "被拒绝的预览名称".into(),
+                period: ChartPeriod::Day,
+                hover: true,
+            })
+            .await
+            .unwrap();
+    }
+    for command in [
+        UiCommand::SetWindowVisible {
+            window: WindowKind::HoverChart,
+            visible: true,
+        },
+        UiCommand::ToggleWindow(WindowKind::HoverChart),
+        // 后续命令的可见变化确认前面的拒绝命令均已处理。
+        UiCommand::SetWindowVisible {
+            window: WindowKind::Settings,
+            visible: true,
+        },
+    ] {
+        bridge.send_async(command).await.unwrap();
+    }
+    let snapshot = wait_for(&bridge, |snapshot| snapshot.visibility.settings).await;
+    assert!(snapshot.visibility.chart && !snapshot.visibility.hover_chart);
+    assert_eq!(snapshot.error, before.error);
+    assert_eq!(snapshot.chart.code, before.chart.code);
+    assert_eq!(snapshot.chart.name, before.chart.name);
+    assert_eq!(snapshot.chart.generation, before.chart.generation);
+    assert_eq!(snapshot.hover_chart.code, before.hover_chart.code);
+    assert_eq!(snapshot.hover_chart.name, before.hover_chart.name);
+    assert_eq!(snapshot.hover_chart.period, before.hover_chart.period);
+    assert_eq!(
+        snapshot.hover_chart.generation,
+        before.hover_chart.generation
+    );
+    assert_eq!(mock.count(|call| matches!(call, Call::Chart(_))), requests);
+
+    // 关闭详情不会主动打开预览；后续新 hover 可打开，且未缓存被拒绝的名称。
+    bridge
+        .send_async(UiCommand::CloseChart { hover: false })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| !snapshot.visibility.chart).await;
+    assert!(!snapshot.visibility.hover_chart);
+    assert_eq!(mock.count(|call| matches!(call, Call::Chart(_))), requests);
+    open_named_chart(&bridge, "tdx:main:0:688256", "688256", true).await;
+    assert_eq!(bridge.snapshot().hover_chart.name, "688256");
+    assert!(bridge.snapshot().visibility.hover_chart);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn chart_open_and_both_visibility_entries_cancel_hover_and_allow_later_new_hover() {
+    for entry in 0..3 {
+        let mock = name_mock();
+        let (bridge, task) = ready(&mock, false).await;
+        let old_hover = mock.hold_chart();
+        bridge
+            .send_async(UiCommand::OpenChart {
+                code: "688256".into(),
+                name: "688256".into(),
+                period: ChartPeriod::Timeline,
+                hover: true,
+            })
+            .await
+            .unwrap();
+        let before = wait_for(&bridge, |snapshot| {
+            snapshot.visibility.hover_chart
+                && snapshot.hover_chart.loading
+                && mock.count(|call| matches!(call, Call::Chart(_))) == 1
+        })
+        .await;
+        bridge
+            .send_async(match entry {
+                0 => UiCommand::OpenChart {
+                    code: "688256".into(),
+                    name: "688256".into(),
+                    period: ChartPeriod::Timeline,
+                    hover: false,
+                },
+                1 => UiCommand::SetWindowVisible {
+                    window: WindowKind::Chart,
+                    visible: true,
+                },
+                _ => UiCommand::ToggleWindow(WindowKind::Chart),
+            })
+            .await
+            .unwrap();
+        let snapshot = wait_for(&bridge, |snapshot| {
+            snapshot.visibility.chart && !snapshot.chart.loading
+        })
+        .await;
+        assert!(!snapshot.visibility.hover_chart && !snapshot.hover_chart.loading);
+        assert_ne!(
+            snapshot.hover_chart.generation,
+            before.hover_chart.generation
+        );
+        let _ = old_hover.send(Ok(ChartData {
+            instrument_name: Some("过期 hover 名称".into()),
+            timeline_high: Some(999.),
+            pre_close: Some(99.),
+            ..ChartData::default()
+        }));
+        let requests = mock.count(|call| matches!(call, Call::Chart(_)));
+        bridge
+            .send_async(match entry {
+                0 => UiCommand::CloseChart { hover: false },
+                1 => UiCommand::SetWindowVisible {
+                    window: WindowKind::Chart,
+                    visible: false,
+                },
+                _ => UiCommand::ToggleWindow(WindowKind::Chart),
+            })
+            .await
+            .unwrap();
+        let snapshot = wait_for(&bridge, |snapshot| !snapshot.visibility.chart).await;
+        assert!(!snapshot.visibility.hover_chart);
+        assert_eq!(mock.count(|call| matches!(call, Call::Chart(_))), requests);
+        open_named_chart(&bridge, "688256", "旧命令名称", true).await;
+        let snapshot = bridge.snapshot();
+        assert!(snapshot.visibility.hover_chart && !snapshot.visibility.chart);
+        assert_eq!(snapshot.hover_chart.name, "688256");
+        assert_eq!(snapshot.rows[0].name, "688256");
+        assert_eq!(snapshot.hover_chart.timeline_high, None);
+        assert_eq!(snapshot.hover_chart.pre_close, Some(10.));
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn api_names_survive_refresh_and_alias_removal_and_update_both_chart_titles() {
     let mock = name_mock();
     let initial_quotes = mock.hold_quotes();
     let (bridge, task) = ready(&mock, true).await;
@@ -2199,7 +2351,7 @@ async fn api_names_survive_refresh_and_alias_removal_and_update_both_open_charts
         .send(Ok(named_quotes("688256", "寒武纪", 88.)))
         .unwrap();
     let snapshot = wait_for(&bridge, |snapshot| names_match(snapshot, "寒武纪")).await;
-    assert!(snapshot.visibility.chart && snapshot.visibility.hover_chart);
+    assert!(!snapshot.visibility.chart && snapshot.visibility.hover_chart);
     assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
     // 旧菜单命令中的占位名不能盖过按完整标识查到的最新 API 名。
     open_named_chart(&bridge, "688256", "tdx:main:1:688256", false).await;
@@ -2271,6 +2423,11 @@ async fn chart_only_names_fill_rows_and_both_titles_without_crossing_market_ids(
     let mock = name_mock();
     let (bridge, task) = ready(&mock, false).await;
     open_named_chart(&bridge, "688256", "688256", false).await;
+    bridge
+        .send_async(UiCommand::CloseChart { hover: false })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| !snapshot.visibility.chart).await;
     let response = mock.hold_chart();
     bridge
         .send_async(UiCommand::OpenChart {
@@ -2294,7 +2451,15 @@ async fn chart_only_names_fill_rows_and_both_titles_without_crossing_market_ids(
     .await;
     // 普通窗口返回的名称也回填 hover 与浮窗；另一响应缺失名称不能清空缓存。
     let response = mock.hold_chart();
-    bridge.send_async(UiCommand::Refresh).await.unwrap();
+    bridge
+        .send_async(UiCommand::OpenChart {
+            code: "688256".into(),
+            name: "688256".into(),
+            period: ChartPeriod::Timeline,
+            hover: false,
+        })
+        .await
+        .unwrap();
     wait_for(&bridge, |snapshot| snapshot.chart.loading).await;
     response
         .send(Ok(ChartData {
@@ -2326,8 +2491,8 @@ async fn chart_only_names_fill_rows_and_both_titles_without_crossing_market_ids(
         .await;
     }
     // 相同 symbol、不同市场的非自选证券接受市场列表名称，不能借用自选名称。
-    open_named_chart(&bridge, "tdx:main:0:688256", "另一市场证券", false).await;
     open_named_chart(&bridge, "688256", "旧名称", true).await;
+    open_named_chart(&bridge, "tdx:main:0:688256", "另一市场证券", false).await;
     assert_eq!(bridge.snapshot().chart.code, "tdx:main:0:688256");
     assert_eq!(bridge.snapshot().chart.name, "另一市场证券");
     assert_eq!(bridge.snapshot().hover_chart.name, "寒武纪-U");

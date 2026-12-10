@@ -461,6 +461,68 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         }
         while commands.try_recv().is_ok() {}
         match kind {
+            WindowKind::Floating => {
+                let elapsed = Instant::now() - std::time::Duration::from_secs(2);
+                cx.update_window(handle, |_, _, cx| {
+                    view.update(cx, |view, cx| {
+                        let mut next = (*view.snapshot).clone();
+                        next.floating_style.hover_reading = true;
+                        next.floating_style.hover_delay_ms = 1000;
+                        next.floating_style.reading_delay_ms = 100;
+                        next.visibility.chart = true;
+                        let code = next.rows[0].code.clone();
+                        view.hover_code = Some(code.clone());
+                        view.hover_at = Some(elapsed);
+                        view.reading_at = elapsed;
+                        view.set_snapshot(Arc::new(next), cx);
+                        assert_eq!(view.hover_code.as_deref(), Some(code.as_str()));
+                        assert_eq!(view.reading_at, elapsed);
+                        assert!(view.hover_at.is_none());
+                        view.hover_tick();
+                        assert!(view.reading, "详情可见时仍应启用阅读增强");
+                        // 详情可见期间新的 hover 也只能增强阅读，不能积累预览计时。
+                        view.hover_at = Some(elapsed);
+                        view.hover_tick();
+                        assert!(view.hover_at.is_none());
+                    });
+                })?;
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, _, cx| {
+                    view.update(cx, |view, cx| {
+                        let mut next = (*view.snapshot).clone();
+                        next.visibility.chart = false;
+                        // 关闭详情必须撤销旧计时，同时保留阅读所需的代码与状态。
+                        view.hover_at = Some(elapsed);
+                        view.set_snapshot(Arc::new(next), cx);
+                        assert!(view.hover_at.is_none());
+                        assert!(view.hover_code.is_some() && view.reading);
+                        assert_eq!(view.reading_at, elapsed);
+                        view.hover_tick();
+                    });
+                })?;
+                assert!(commands.try_recv().is_err(), "关闭详情不能自动弹出旧预览");
+                cx.update_window(handle, |_, _, cx| {
+                    view.update(cx, |view, cx| {
+                        // 后续首列 hover 重新开始计时；普通行情快照不应重置它。
+                        let fresh = Instant::now();
+                        view.hover_at = Some(fresh);
+                        view.set_snapshot(view.snapshot.clone(), cx);
+                        assert_eq!(view.hover_at, Some(fresh));
+                        view.hover_tick();
+                    });
+                })?;
+                assert!(commands.try_recv().is_err(), "新 hover 应等待完整延迟");
+                cx.update_window(handle, |_, _, cx| {
+                    view.update(cx, |view, _| {
+                        view.hover_at = Some(elapsed);
+                        view.hover_tick();
+                    });
+                })?;
+                assert!(matches!(commands.try_recv()?, UiCommand::OpenChart {
+                    code, period: ChartPeriod::Timeline, hover: true, ..
+                } if code == snapshot.rows[0].code));
+                assert!(commands.try_recv().is_err());
+            }
             WindowKind::Settings if filename == "settings-scrollbars.png" => {
                 use crate::settings::group_control_id as group_id;
                 let down = || ScrollDelta::Pixels(point(px(0.), px(-100_000.)));

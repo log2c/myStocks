@@ -1083,7 +1083,10 @@ impl Runtime {
                 }
             }
             WindowKind::Chart => {
-                if !visible {
+                if visible {
+                    self.cancel_chart(true);
+                    self.state.visibility.hover_chart = false;
+                } else {
                     self.cancel_chart(false);
                 }
                 self.state.visibility.chart = visible;
@@ -1092,6 +1095,9 @@ impl Runtime {
                 }
             }
             WindowKind::HoverChart => {
+                if visible && self.state.visibility.chart {
+                    return;
+                }
                 if !visible {
                     self.cancel_chart(true);
                 }
@@ -1453,6 +1459,10 @@ impl Runtime {
         }
     }
     fn open_chart(&mut self, code: String, name: String, period: ChartPeriod, hover: bool) {
+        // UI 快照可能滞后，必须在解析代码、更新名称缓存和发起请求前拦截预览。
+        if hover && self.state.visibility.chart {
+            return;
+        }
         if !self.config.chart.timeline_chart_enabled {
             return;
         }
