@@ -367,6 +367,11 @@ impl UiRuntime {
                 match result {
                     Ok((handle, view)) => {
                         if visible(&this.snapshot, kind) {
+                            if let Err(error) = handle.update(cx, |_, window, cx| {
+                                configure_root_background(kind, window, cx);
+                            }) {
+                                tracing::warn!(?kind, %error, "window root background setup failed");
+                            }
                             view.update(cx, |view, cx| {
                                 view.set_snapshot(this.snapshot.clone(), cx)
                             });
@@ -475,6 +480,17 @@ impl UiRuntime {
                     tracing::debug!(%error, "passthrough unavailable");
                 }
             }
+        });
+    }
+}
+
+/// Override the existing Base Root after gpui-kit has installed its plugins.
+/// Instance styles win over the component plugin's opaque theme background.
+pub(crate) fn configure_root_background(kind: WindowKind, window: &mut Window, cx: &mut App) {
+    if matches!(kind, WindowKind::Floating | WindowKind::HoverChart) {
+        gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+            root.style().background = Some(transparent_black().into());
+            cx.notify();
         });
     }
 }

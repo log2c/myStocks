@@ -428,6 +428,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         cx.run_until_parked();
         let (handle, view) = ready(pending)?;
         cx.update_window(handle, |_, window, cx| {
+            crate::windows::configure_root_background(kind, window, cx);
             window.render_frame(cx);
         })?;
         cx.run_until_parked();
@@ -522,6 +523,13 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     code, period: ChartPeriod::Timeline, hover: true, ..
                 } if code == snapshot.rows[0].code));
                 assert!(commands.try_recv().is_err());
+                view.update(&mut cx, |view, cx| {
+                    view.reading = true;
+                    let mut next = (*view.snapshot).clone();
+                    next.floating_style.hover_reading = false;
+                    view.set_snapshot(Arc::new(next), cx);
+                    assert!(!view.reading);
+                });
             }
             WindowKind::Settings if filename == "settings-scrollbars.png" => {
                 use crate::settings::group_control_id as group_id;
@@ -1045,6 +1053,83 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             _ => {}
         }
         println!("Verified {:?} control events", kind);
+    }
+
+    // A translucent child exposes an opaque plugin background immediately.
+    // Use the same native surface for the Settings control to isolate Root styling.
+    struct RootAlphaProbe;
+    impl Render for RootAlphaProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().bg(rgba(0x18233166))
+        }
+    }
+    for (kind, filename, expected_alpha) in [
+        (WindowKind::Floating, "root-floating-alpha.png", 102_u8),
+        (WindowKind::HoverChart, "root-hover-alpha.png", 102),
+        (WindowKind::Settings, "root-settings-opaque.png", 255),
+    ] {
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_kit::platform::current_platform(true).text_system(),
+            Arc::new(gpui_kit::assets::Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            cx.set_reduce_motion(true);
+        });
+        let pending = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(640.), px(400.)),
+                    ))),
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    show: false,
+                    focus: false,
+                    ..WindowOptions::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| RootAlphaProbe),
+            )
+        });
+        cx.run_until_parked();
+        let (handle, view) = ready(pending)?;
+        cx.update_window(handle, |_, window, cx| {
+            crate::windows::configure_root_background(kind, window, cx);
+            assert_eq!(
+                gpui_kit::base::Root::read(window, cx).view().entity_id(),
+                view.entity_id(),
+                "{filename}: Root must directly host application content"
+            );
+            window.render_frame(cx);
+        })?;
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))?;
+        let image = cx.capture_screenshot(handle)?;
+        let alpha = image.get_pixel(image.width() / 2, image.height() / 2)[3];
+        anyhow::ensure!(
+            alpha.abs_diff(expected_alpha) <= 1,
+            "{filename}: expected alpha {expected_alpha}, got {alpha}"
+        );
+        image.save(output.join(filename))?;
+        cx.update_window(handle, |_, window, cx| {
+            window.open_dialog(cx, |dialog, _, _| dialog.title("透明 Root 验收"));
+            window.push_notification(
+                component::notification::Notification::new()
+                    .message("透明 Root 通知")
+                    .autohide(false),
+                cx,
+            );
+        })?;
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("dialog").visible());
+            assert!(window.find("notification").visible());
+        })?;
+        println!("Verified {filename}: alpha, single Root, dialog and notification");
     }
     Ok(())
 }

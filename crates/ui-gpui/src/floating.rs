@@ -7,6 +7,17 @@ use mystocks_application::ui::*;
 use std::ops::Range;
 use std::time::Instant;
 
+fn floating_background(style: &FloatingStyle, reading: bool) -> u32 {
+    if !reading || style.reading_transparent {
+        // Already contains the configured background transparency; do not apply it twice.
+        style.background
+    } else if style.reading_dark {
+        0x12151fef
+    } else {
+        0xf6f8fcee
+    }
+}
+
 #[derive(Debug)]
 struct FloatingBreadthSegment {
     bounds: Range<f32>,
@@ -124,15 +135,7 @@ impl AppView {
             window.resize(desired);
             self.floating_size = desired;
         }
-        let background = if self.reading {
-            if style.reading_dark {
-                0x12151fef
-            } else {
-                0xf6f8fcee
-            }
-        } else {
-            style.background
-        };
+        let background = floating_background(style, self.reading);
         let foreground: Hsla = if self.reading && !style.reading_dark {
             rgb(0x172033).into()
         } else {
@@ -459,7 +462,50 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::floating_breadth_geometry;
+    use super::{floating_background, floating_breadth_geometry};
+    use mystocks_application::ui::FloatingStyle;
+
+    #[test]
+    fn transparent_reading_preserves_configured_rgba() {
+        for alpha in [0_u32, 1, 102, 254, 255] {
+            for reading_dark in [false, true] {
+                let style = FloatingStyle {
+                    background: 0x34567800 | alpha,
+                    reading_transparent: true,
+                    reading_dark,
+                    ..FloatingStyle::default()
+                };
+                assert_eq!(floating_background(&style, true), style.background);
+            }
+        }
+    }
+
+    #[test]
+    fn nontransparent_reading_keeps_existing_light_and_dark_surfaces() {
+        let mut style = FloatingStyle {
+            background: 0x34567800,
+            reading_transparent: false,
+            ..FloatingStyle::default()
+        };
+        assert_eq!(floating_background(&style, true), 0x12151fef);
+        style.reading_dark = false;
+        assert_eq!(floating_background(&style, true), 0xf6f8fcee);
+    }
+
+    #[test]
+    fn outside_reading_always_uses_configured_background() {
+        for reading_transparent in [false, true] {
+            for reading_dark in [false, true] {
+                let style = FloatingStyle {
+                    background: 0x34567866,
+                    reading_transparent,
+                    reading_dark,
+                    ..FloatingStyle::default()
+                };
+                assert_eq!(floating_background(&style, false), style.background);
+            }
+        }
+    }
 
     #[test]
     fn breadth_lines_leave_label_rectangles_empty() {

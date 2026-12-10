@@ -294,6 +294,9 @@ impl AppView {
         self.settings_input_baselines
             .retain(|key, _| self.inputs.contains_key(key));
         self.snapshot = snapshot;
+        if !self.snapshot.floating_style.hover_reading {
+            self.reading = false;
+        }
         let chart = self.current_chart().clone();
         self.chart_state.update(&chart);
         cx.notify();
