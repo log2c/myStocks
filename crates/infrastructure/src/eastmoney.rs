@@ -46,6 +46,20 @@ impl Default for EastMoneyEndpoints {
     }
 }
 
+/// 板块成分：`board` 为榜单返回的 BK 代码（如 `BK0475`）。字段含价格、涨跌幅、
+/// 总市值与年初至今涨幅，字段缺失时保持 None，不补造数据。
+#[derive(Clone, Debug, PartialEq)]
+pub struct EastMoneyMemberItem {
+    pub code: String,
+    pub name: String,
+    /// 东方财富市场编号：0=深/北、1=沪、2=北；缺失时为 None。
+    pub market: Option<u16>,
+    pub price: Option<f64>,
+    pub pct: Option<f64>,
+    pub market_cap: Option<f64>,
+    pub year_pct: Option<f64>,
+}
+
 /// 行业榜单，按涨跌幅降序，最多 2000 条。
 pub async fn industry(
     http: &HttpClient,
@@ -97,6 +111,48 @@ pub async fn boards(
     parse_boards_payload(&payload)
 }
 
+/// 板块成分行情。`board` 需为东方财富 BK 板块代码，返回最多 10000 条。
+pub async fn members(
+    http: &HttpClient,
+    endpoints: &EastMoneyEndpoints,
+    board: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<EastMoneyMemberItem>> {
+    let board = board.trim();
+    if board.is_empty() {
+        return Err(Error::payload(OPERATION, "板块代码为空"));
+    }
+    let payload: Value = http
+        .json(members_request(http, endpoints, board), OPERATION, cancel)
+        .await?;
+    if cancel.is_cancelled() {
+        return Err(Error::Canceled);
+    }
+    parse_members_payload(&payload)
+}
+
+fn members_request(
+    http: &HttpClient,
+    endpoints: &EastMoneyEndpoints,
+    board: &str,
+) -> RequestBuilder {
+    let fs = format!("b:{board}");
+    http.get(endpoints.clist.clone())
+        .query(&[
+            ("pn", "1"),
+            ("pz", "10000"),
+            ("po", "1"),
+            ("np", "3"),
+            ("fltt", "2"),
+            ("invt", "2"),
+            ("fid", "f3"),
+            ("fs", fs.as_str()),
+            ("fields", "f12,f13,f14,f2,f3,f20,f25"),
+        ])
+        .header("Referer", "https://quote.eastmoney.com/")
+        .header("Accept", "*/*")
+}
+
 fn board_request(
     http: &HttpClient,
     endpoints: &EastMoneyEndpoints,
@@ -130,25 +186,8 @@ fn board_request(
 /// 独立的 JSON 解析入口，便于离线 fixture 测试。
 /// 要求 rc 为整数 0、data 为对象、diff 为数组；空数组是合法的空榜单。
 pub fn parse_boards_payload(payload: &Value) -> Result<Vec<EastMoneyBoardItem>> {
-    let root = payload
-        .as_object()
-        .ok_or_else(|| Error::payload(OPERATION, "根节点必须为对象"))?;
-    let rc = root
-        .get("rc")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| Error::payload(OPERATION, "rc 缺失或不是整数"))?;
-    if rc != 0 {
-        return Err(Error::payload(OPERATION, format!("rc={rc}")));
-    }
-    let data = root
-        .get("data")
-        .and_then(Value::as_object)
-        .ok_or_else(|| Error::payload(OPERATION, "data 缺失或不是对象"))?;
-    let diff = data
-        .get("diff")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::payload(OPERATION, "data.diff 缺失或不是数组"))?;
-    diff.iter()
+    envelope_rows(payload)?
+        .iter()
         .enumerate()
         .map(|(index, row)| {
             if !row.is_object() {
@@ -163,6 +202,47 @@ pub fn parse_boards_payload(payload: &Value) -> Result<Vec<EastMoneyBoardItem>> 
             })
         })
         .collect()
+}
+
+/// 板块成分解析入口；f3/f25 已是百分数（`fltt=2`），不再做旧版缩放。
+pub fn parse_members_payload(payload: &Value) -> Result<Vec<EastMoneyMemberItem>> {
+    envelope_rows(payload)?
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            if !row.is_object() {
+                return Err(field_error(index, "row", "必须为对象"));
+            }
+            Ok(EastMoneyMemberItem {
+                code: text(row, index, "f12")?,
+                name: text(row, index, "f14")?,
+                market: integer(row, index, "f13")?,
+                price: number(row, index, "f2")?,
+                pct: number(row, index, "f3")?,
+                market_cap: number(row, index, "f20")?,
+                year_pct: number(row, index, "f25")?,
+            })
+        })
+        .collect()
+}
+
+fn envelope_rows(payload: &Value) -> Result<&[Value]> {
+    let root = payload
+        .as_object()
+        .ok_or_else(|| Error::payload(OPERATION, "根节点必须为对象"))?;
+    let rc = root
+        .get("rc")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::payload(OPERATION, "rc 缺失或不是整数"))?;
+    if rc != 0 {
+        return Err(Error::payload(OPERATION, format!("rc={rc}")));
+    }
+    root.get("data")
+        .and_then(Value::as_object)
+        .and_then(|data| data.get("diff"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| Error::payload(OPERATION, "data.diff 缺失或不是数组"))
 }
 
 fn field_error(index: usize, field: &str, reason: &str) -> Error {
@@ -192,6 +272,22 @@ fn number(row: &Value, index: usize, field: &str) -> Result<Option<f64>> {
         .filter(|value| value.is_finite())
         .map(Some)
         .ok_or_else(|| field_error(index, field, "必须为有限数值或缺失标记"))
+}
+
+fn integer(row: &Value, index: usize, field: &str) -> Result<Option<u16>> {
+    let value = match row.get(field) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Number(value)) => value.as_i64(),
+        Some(Value::String(value)) => match value.trim() {
+            "" | "-" => return Ok(None),
+            value => value.parse::<i64>().ok(),
+        },
+        _ => None,
+    };
+    value
+        .and_then(|value| u16::try_from(value).ok())
+        .map(Some)
+        .ok_or_else(|| field_error(index, field, "必须是 0..=65535 的整数或缺失标记"))
 }
 
 fn normalize_percent(value: f64) -> f64 {
@@ -336,6 +432,111 @@ mod tests {
             ]}}))
             .is_err()
         );
+    }
+
+    #[test]
+    fn maps_board_members_and_keeps_missing_optional_fields() {
+        let payload: Value = serde_json::from_str(
+            r#"{"rc":0,"data":{"diff":[
+                {"f12":"601398","f13":1,"f14":"工商银行","f2":8.92,"f3":1.25,"f20":3179143813234,"f25":17.21},
+                {"f12":"920002","f13":0,"f14":"万达轴承"}
+            ]}}"#,
+        )
+        .unwrap();
+        let items = parse_members_payload(&payload).unwrap();
+        assert_eq!(
+            items[0],
+            EastMoneyMemberItem {
+                code: "601398".into(),
+                name: "工商银行".into(),
+                market: Some(1),
+                price: Some(8.92),
+                pct: Some(1.25),
+                market_cap: Some(3_179_143_813_234.0),
+                year_pct: Some(17.21),
+            }
+        );
+        assert_eq!(items[1].market, Some(0));
+        assert_eq!(items[1].price, None);
+        assert_eq!(items[1].pct, None);
+        assert_eq!(items[1].market_cap, None);
+        assert_eq!(items[1].year_pct, None);
+        for value in [json!("-"), Value::Null, json!("")] {
+            let items = parse_members_payload(&fixture(json!({
+                "f12": "601398", "f14": "工商银行", "f13": value,
+                "f2": value, "f3": value, "f20": value, "f25": value
+            })))
+            .unwrap();
+            assert_eq!(items[0].market, None);
+        }
+        // f3 已是百分数，不再套用榜单的旧版缩放。
+        let items = parse_members_payload(&fixture(json!({
+            "f12": "301001", "f14": "新股", "f3": 163.0, "f25": -42.5
+        })))
+        .unwrap();
+        assert_eq!(items[0].pct, Some(163.0));
+        assert_eq!(items[0].year_pct, Some(-42.5));
+    }
+
+    #[test]
+    fn rejects_malformed_member_market_and_identity_fields() {
+        for value in [
+            json!("abc"),
+            json!(-1),
+            json!(70000),
+            json!(1.5),
+            json!(true),
+        ] {
+            let error = parse_members_payload(&fixture(json!({
+                "f12": "601398", "f14": "工商银行", "f13": value
+            })))
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("data.diff[0].f13"),
+                "{value}: {error}"
+            );
+        }
+        for row in [
+            json!({"f13": 1, "f14": "工商银行"}),
+            json!({"f12": "601398", "f13": 1}),
+        ] {
+            assert!(parse_members_payload(&fixture(row)).is_err());
+        }
+    }
+
+    #[test]
+    fn builds_member_query_for_the_requested_board() {
+        let http = HttpClient::with_seed(&mystocks_domain::NetworkConfig::default(), 1).unwrap();
+        let endpoints = EastMoneyEndpoints {
+            clist: Url::parse("http://127.0.0.1:12345/fixture?fixture=members").unwrap(),
+        };
+        let request = members_request(&http, &endpoints, "BK0475")
+            .build()
+            .unwrap();
+        assert_eq!(request.method(), reqwest::Method::GET);
+        assert_eq!(request.url().host_str(), Some("127.0.0.1"));
+        assert_eq!(request.url().path(), "/fixture");
+        let pairs: Vec<_> = request.url().query_pairs().collect();
+        for (key, value) in [
+            ("fixture", "members"),
+            ("pn", "1"),
+            ("pz", "10000"),
+            ("po", "1"),
+            ("np", "3"),
+            ("fltt", "2"),
+            ("invt", "2"),
+            ("fid", "f3"),
+            ("fs", "b:BK0475"),
+            ("fields", "f12,f13,f14,f2,f3,f20,f25"),
+        ] {
+            let values: Vec<_> = pairs
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_ref())
+                .collect();
+            assert_eq!(values, vec![value], "{key}");
+        }
+        assert_eq!(request.headers()["Referer"], "https://quote.eastmoney.com/");
     }
 
     #[test]

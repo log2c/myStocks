@@ -379,10 +379,15 @@ impl Services {
         self.ensure_running()?;
         let security =
             SecurityId::parse(code).map_err(|error| ServiceError::new(error.to_string()))?;
-        if !security.is_sector() || !security.is_supported() {
+        if !security.is_sector() {
             return Err(ServiceError::new(format!(
-                "当前证券没有可查询的通达信板块成分：{security}"
+                "当前证券没有可查询的板块成分：{security}"
             )));
+        }
+        // 东方财富榜单返回 BK 板块代码（Legacy/90），成分也走东方财富接口；
+        // 通达信 88xxxx 板块继续使用原有 ranked_members 路径。
+        if !security.is_supported() {
+            return self.fetch_eastmoney_members(&security, name).await;
         }
         let generation = self.generation();
         let rows = self
@@ -401,6 +406,32 @@ impl Services {
             code: security.canonical(),
             name: name.into(),
             rows: rows.into_iter().map(mapping::ranked).collect(),
+            loading: false,
+            error: None,
+        })
+    }
+
+    async fn fetch_eastmoney_members(
+        &self,
+        security: &SecurityId,
+        name: &str,
+    ) -> ServiceResult<ConstituentView> {
+        let network = self.network()?;
+        let cancel = self.request_cancel();
+        let generation = self.generation();
+        let rows = mystocks_infrastructure::eastmoney::members(
+            &network.http,
+            &network.eastmoney,
+            security.symbol(),
+            &cancel,
+        )
+        .await
+        .map_err(mapping::infrastructure_error)?;
+        self.ensure_generation(generation)?;
+        Ok(ConstituentView {
+            code: security.canonical(),
+            name: name.into(),
+            rows: rows.into_iter().map(mapping::eastmoney_member).collect(),
             loading: false,
             error: None,
         })

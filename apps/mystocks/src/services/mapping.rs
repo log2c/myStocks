@@ -10,6 +10,7 @@ use mystocks_application::{
 use mystocks_domain::{
     Config, MarketBreadthCounts, MarketFamily, QuotePatch, QuoteSnapshot, SecurityId, WatchItem,
 };
+use mystocks_infrastructure::eastmoney::EastMoneyMemberItem;
 use mystocks_tdx::{self as tdx, Field, FieldBitmap};
 use std::{collections::BTreeSet, time::Duration};
 
@@ -287,6 +288,42 @@ pub(super) fn ranked(value: tdx::RankItem) -> RankedRow {
             && value.symbol.code.starts_with("88"),
         ..RankedRow::default()
     }
+}
+
+/// 东方财富板块成分：把 f13 市场编号换成 TDX 规范代码后复用排行榜行结构。
+pub(super) fn eastmoney_member(value: EastMoneyMemberItem) -> RankedRow {
+    RankedRow {
+        code: member_code(value.market, &value.code),
+        name: value.name,
+        price: value.price,
+        pct: value.pct,
+        market_cap: value.market_cap,
+        year_pct: value.year_pct,
+        ..RankedRow::default()
+    }
+}
+
+/// 东方财富 f13：0=深/北、1=沪、2=北。北交所代码必须落到 TDX market 2，
+/// 否则报价、涨跌停与成本价都会被当成深市/沪市证券。
+fn member_code(market: Option<u16>, symbol: &str) -> String {
+    let symbol = symbol.trim().to_ascii_uppercase();
+    let market = match market {
+        Some(2) => Some(2),
+        Some(1) => Some(1),
+        Some(0) => Some(if is_beijing_symbol(&symbol) { 2 } else { 0 }),
+        _ => None,
+    };
+    market
+        .and_then(|market| SecurityId::new(MarketFamily::Main, market, &symbol).ok())
+        .map(|id| id.canonical())
+        .or_else(|| SecurityId::parse(&symbol).ok().map(|id| id.canonical()))
+        .unwrap_or(symbol)
+}
+
+fn is_beijing_symbol(symbol: &str) -> bool {
+    symbol.len() == 6
+        && symbol.bytes().all(|c| c.is_ascii_digit())
+        && (symbol.starts_with(['4', '8']) || symbol.starts_with("92"))
 }
 
 fn tone(value: Option<f64>) -> Tone {
@@ -775,6 +812,38 @@ mod tests {
             assert_eq!(result.total_shares, Some(200.0));
             assert_eq!(result.float_shares, Some(100.0));
         }
+    }
+
+    #[test]
+    fn eastmoney_members_map_to_canonical_mainland_codes() {
+        let row = |market, code: &str| {
+            eastmoney_member(EastMoneyMemberItem {
+                code: code.into(),
+                name: "证券".into(),
+                market,
+                price: Some(1.),
+                pct: Some(2.),
+                market_cap: None,
+                year_pct: None,
+            })
+        };
+        for (market, code, expected) in [
+            (Some(1), "600000", "tdx:main:1:600000"),
+            (Some(0), "000001", "tdx:main:0:000001"),
+            (Some(0), "300750", "tdx:main:0:300750"),
+            (Some(1), "688981", "tdx:main:1:688981"),
+            (Some(0), "920002", "tdx:main:2:920002"),
+            (Some(2), "830799", "tdx:main:2:830799"),
+            (None, "600519", "tdx:main:1:600519"),
+            (None, "000858", "tdx:main:0:000858"),
+        ] {
+            assert_eq!(row(market, code).code, expected, "{market:?} {code}");
+        }
+        let mapped = row(Some(0), "920002");
+        assert_eq!(mapped.price, Some(1.));
+        assert_eq!(mapped.pct, Some(2.));
+        assert_eq!(mapped.market_cap, None);
+        assert!(!mapped.board);
     }
 
     #[test]
