@@ -249,6 +249,27 @@ impl<'a> NativeWindow<'a> {
         }
     }
 
+    /// Configures a window whose titlebar is drawn by the application, preserving
+    /// its requested resize behavior. Windows only mutates styles and optional
+    /// DWM decoration attributes; it never moves the window or refreshes its frame
+    /// synchronously. On macOS, GPUI owns native titlebar visibility.
+    pub fn configure_decoration(&self, resizable: bool) -> Result<()> {
+        self.thread.check("configure native window decoration")?;
+        #[cfg(windows)]
+        {
+            self.inner.configure_decoration(resizable)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_resizable(resizable)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = resizable;
+            Err(Error::unsupported("native window decoration"))
+        }
+    }
+
     /// Enables or disables user resizing for windows created without a system titlebar.
     pub fn set_resizable(&self, resizable: bool) -> Result<()> {
         self.thread.check("set native window resizable")?;

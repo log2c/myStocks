@@ -507,7 +507,10 @@ impl UiRuntime {
 /// Override the existing Base Root after gpui-kit has installed its plugins.
 /// Instance styles win over the component plugin's opaque theme background.
 pub(crate) fn configure_root_background(kind: WindowKind, window: &mut Window, cx: &mut App) {
-    if matches!(kind, WindowKind::Floating | WindowKind::HoverChart) {
+    if matches!(
+        kind,
+        WindowKind::Floating | WindowKind::Chart | WindowKind::HoverChart
+    ) {
         gpui_kit::base::Root::update(window, cx, |root, _, cx| {
             root.style().background = Some(transparent_black().into());
             cx.notify();
@@ -649,10 +652,12 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
     let floating = matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        // Every myStocks window draws its own header and close button. A
-        // native titlebar would duplicate those controls on macOS/Windows.
+        // Every myStocks window draws its own header. Hide native controls on
+        // macOS/Windows, including the floating window's unwanted close button.
         titlebar: None,
-        window_background: if floating {
+        is_minimizable: false,
+        // Rounded app content must reveal the desktop, not an opaque surface.
+        window_background: if floating || kind == WindowKind::Chart {
             WindowBackgroundAppearance::Transparent
         } else {
             WindowBackgroundAppearance::Opaque
@@ -741,6 +746,7 @@ fn apply_native_settings(
             ..Default::default()
         },
         _ => native::WindowOptions {
+            transparent: kind == WindowKind::Chart,
             space_behavior: if cfg!(target_os = "macos") {
                 native::SpaceBehavior::Managed
             } else {
@@ -755,12 +761,12 @@ fn apply_native_settings(
     if let Err(error) = native_window.apply(&options) {
         tracing::warn!(%error, ?kind, "native window settings failed");
     }
-    if !matches!(
+    let resizable = !matches!(
         kind,
         WindowKind::Floating | WindowKind::HoverChart | WindowKind::Settings
-    ) && let Err(error) = native_window.set_resizable(true)
-    {
-        tracing::warn!(%error, ?kind, "native window resize support failed");
+    );
+    if let Err(error) = native_window.configure_decoration(resizable) {
+        tracing::warn!(%error, ?kind, "native window decoration setup failed");
     }
 }
 

@@ -9,7 +9,10 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_SUCCESS, GetLastError, HWND, POINT, RECT, SetLastError},
-    Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled},
+    Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled, DwmSetWindowAttribute,
+    },
     System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::Controls::MARGINS,
     UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
@@ -17,6 +20,8 @@ use windows_sys::Win32::{
 };
 
 static WINDOW_DRAGGING: AtomicBool = AtomicBool::new(false);
+static BORDER_COLOR_UNAVAILABLE_LOGGED: AtomicBool = AtomicBool::new(false);
+static CORNER_PREFERENCE_UNAVAILABLE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 pub(super) struct Window {
     hwnd: HWND,
@@ -168,6 +173,76 @@ impl Window {
         Ok(())
     }
 
+    pub(super) fn configure_decoration(&self, resizable: bool) -> Result<()> {
+        self.validate()?;
+        // SAFETY: HWND belongs to this UI thread. Clear last error to distinguish
+        // a valid zero style from a failed read.
+        let previous = unsafe {
+            SetLastError(ERROR_SUCCESS);
+            GetWindowLongPtrW(self.hwnd, GWL_STYLE)
+        };
+        // SAFETY: only reads this thread's last error.
+        if previous == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+            return Err(last_error("read HWND decoration style"));
+        }
+        let (style, ex_style) = decoration_styles(previous as u32, self.ex_style()?, resizable);
+        if style != previous as u32 {
+            // SAFETY: only changes decoration flags on the validated HWND.
+            let previous = unsafe {
+                SetLastError(ERROR_SUCCESS);
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, style as isize)
+            };
+            // SAFETY: only reads this thread's last error.
+            if previous == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+                return Err(last_error("set HWND decoration style"));
+            }
+        }
+        self.set_ex_style(ex_style)?;
+        // These Windows 11 attributes are cosmetic. Older Windows falls back to
+        // the undecorated styles above, retaining WS_THICKFRAME for resizing.
+        // Never force SWP_FRAMECHANGED here: GPUI may hold a window borrow while
+        // invoking us, and synchronous frame messages would re-enter that borrow.
+        self.set_optional_decoration_attribute(
+            DWMWA_BORDER_COLOR as u32,
+            DWMWA_COLOR_NONE,
+            "border color",
+            &BORDER_COLOR_UNAVAILABLE_LOGGED,
+        );
+        self.set_optional_decoration_attribute(
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            DWMWCP_DONOTROUND as u32,
+            "corner preference",
+            &CORNER_PREFERENCE_UNAVAILABLE_LOGGED,
+        );
+        Ok(())
+    }
+
+    fn set_optional_decoration_attribute(
+        &self,
+        attribute: u32,
+        value: u32,
+        name: &'static str,
+        unavailable_logged: &AtomicBool,
+    ) {
+        // SAFETY: HWND has been validated, and DWM copies the four-byte value
+        // during this call without retaining its pointer.
+        let hr = unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                attribute,
+                (&value as *const u32).cast(),
+                std::mem::size_of_val(&value) as u32,
+            )
+        };
+        if hr < 0 && !unavailable_logged.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                attribute = name,
+                hresult = hr,
+                "DWM decoration attribute unavailable; using undecorated window styles"
+            );
+        }
+    }
+
     pub(super) fn set_resizable(&self, resizable: bool) -> Result<()> {
         self.validate()?;
         // GPUI creates a borderless window for `titlebar: None`; restore the
@@ -307,6 +382,9 @@ impl Window {
     }
 
     fn set_ex_style(&self, style: u32) -> Result<()> {
+        if self.ex_style()? == style {
+            return Ok(());
+        }
         // SAFETY: 只修改当前线程 HWND 扩展样式，保留无关 flags，正确处理 0 旧样式值。
         let previous = unsafe {
             SetLastError(ERROR_SUCCESS);
@@ -316,23 +394,19 @@ impl Window {
         if previous == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
             return Err(last_error("set HWND extended style"));
         }
-        // SAFETY: 应用缓存样式，无移动、无缩放、无激活或层级变化。
-        if unsafe {
-            SetWindowPos(
-                self.hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
-            )
-        } == 0
-        {
-            return Err(last_error("apply HWND extended style"));
-        }
+        // Do not synchronously send frame/size messages from a GPUI callback.
+        // In particular, passthrough updates can arrive every polling tick.
         Ok(())
     }
+}
+
+fn decoration_styles(style: u32, ex_style: u32, resizable: bool) -> (u32, u32) {
+    let decorations =
+        WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_BORDER | WS_DLGFRAME;
+    (
+        set_flag(style & !decorations, WS_THICKFRAME, resizable),
+        ex_style & !(WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_STATICEDGE),
+    )
 }
 
 fn set_flag(style: u32, flag: u32, enabled: bool) -> u32 {
@@ -340,4 +414,44 @@ fn set_flag(style: u32, flag: u32, enabled: bool) -> u32 {
 }
 fn last_error(operation: &'static str) -> Error {
     Error::io(operation, io::Error::last_os_error())
+}
+
+#[cfg(test)]
+mod decoration_tests {
+    use super::*;
+
+    #[test]
+    fn custom_titlebar_removes_controls_and_edges_but_keeps_resize_and_unrelated_flags() {
+        let preserved_style = WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        let preserved_ex_style =
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        let (style, ex_style) = decoration_styles(
+            WS_OVERLAPPEDWINDOW | preserved_style,
+            preserved_ex_style
+                | WS_EX_CLIENTEDGE
+                | WS_EX_WINDOWEDGE
+                | WS_EX_DLGMODALFRAME
+                | WS_EX_STATICEDGE,
+            true,
+        );
+        assert_eq!(style, preserved_style | WS_THICKFRAME);
+        assert_eq!(ex_style, preserved_ex_style);
+        assert_eq!(decoration_styles(style, ex_style, true), (style, ex_style));
+    }
+
+    #[test]
+    fn fixed_floating_window_has_no_caption_controls_or_resize_frame() {
+        let (style, ex_style) = decoration_styles(
+            WS_POPUP | WS_OVERLAPPEDWINDOW,
+            WS_EX_APPWINDOW | WS_EX_WINDOWEDGE,
+            false,
+        );
+        assert_eq!(style, WS_POPUP);
+        assert_eq!(ex_style, WS_EX_APPWINDOW);
+        // A later request can restore resizing without restoring a system caption.
+        assert_eq!(
+            decoration_styles(style, ex_style, true),
+            (WS_POPUP | WS_THICKFRAME, WS_EX_APPWINDOW)
+        );
+    }
 }
