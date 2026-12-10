@@ -365,7 +365,25 @@ impl UiRuntime {
         let opening_revision = snapshot.position_reset_revision;
         let bridge = self.bridge.clone();
         let thread = self.thread.clone();
-        let options = options(kind, &snapshot, cx);
+        let hover_anchor = if kind == WindowKind::HoverChart {
+            self.slots
+                .iter()
+                .find(|slot| slot.kind == WindowKind::Floating)
+                .and_then(|slot| slot.handle)
+                .and_then(|handle| {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window
+                                .display(cx)
+                                .map(|display| (window.bounds(), display.id()))
+                        })
+                        .ok()
+                        .flatten()
+                })
+        } else {
+            None
+        };
+        let options = options(kind, &snapshot, hover_anchor, cx);
         let pending = gpui_kit::open_window(options, cx, move |window, cx| {
             apply_native(window, kind, &snapshot, thread.as_ref());
             show_native(window, kind, thread.as_ref());
@@ -593,7 +611,12 @@ fn visible(snapshot: &AppSnapshot, kind: WindowKind) -> bool {
     }
 }
 
-fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions {
+fn options(
+    kind: WindowKind,
+    snapshot: &AppSnapshot,
+    hover_anchor: Option<(Bounds<Pixels>, DisplayId)>,
+    cx: &App,
+) -> WindowOptions {
     let starting = matches!(
         snapshot.startup,
         StartupState::Preparing | StartupState::Connecting { .. } | StartupState::Failed { .. }
@@ -638,32 +661,50 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
             .map(|r| Bounds::new(point(px(r.x), px(r.y)), size(px(r.width), px(r.height))))
             .unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx))
     };
-    if kind == WindowKind::HoverChart
-        && let Some(anchor) = snapshot.floating_rect
+    // Read the live anchor/display together. Snapshot geometry is only a fallback
+    // when the floating handle or its display could not be read.
+    let hover_anchor = hover_anchor.filter(|_| kind == WindowKind::HoverChart);
+    let anchor = if kind == WindowKind::HoverChart {
+        hover_anchor.map(|(bounds, _)| bounds).or_else(|| {
+            snapshot.floating_rect.filter(valid_rect).map(|rect| {
+                Bounds::new(
+                    point(px(rect.x), px(rect.y)),
+                    size(px(rect.width), px(rect.height)),
+                )
+            })
+        })
+    } else {
+        None
+    };
+    let mut displays = cx.displays();
+    let primary = cx.primary_display();
+    if displays.is_empty()
+        && let Some(display) = primary.as_ref()
     {
-        bounds.origin = point(px(anchor.x + anchor.width + 8.), px(anchor.y));
+        displays.push(display.clone());
     }
-    if let Some(display) = cx
-        .displays()
-        .into_iter()
-        .find(|display| display.bounds().intersects(&bounds))
-        .or_else(|| cx.primary_display())
+    let display_rects = displays
+        .iter()
+        .map(|display| (display.id(), display.bounds()))
+        .collect::<Vec<_>>();
+    let display_id = select_display_rect(
+        anchor.unwrap_or(bounds),
+        &display_rects,
+        hover_anchor.map(|(_, id)| id),
+        cx.active_display().map(|display| display.id()),
+        primary.map(|display| display.id()),
+    );
+    if let Some(display) = displays
+        .iter()
+        .find(|display| Some(display.id()) == display_id)
     {
         let available = display.visible_bounds();
         if matches!(kind, WindowKind::Chart | WindowKind::HoverChart) {
             bounds.size = chart_size_for_display(kind, bounds.size, available.size);
-        } else {
-            bounds.size.width = bounds.size.width.min(available.size.width);
-            bounds.size.height = bounds.size.height.min(available.size.height);
-        }
-        if kind == WindowKind::HoverChart
-            && bounds.origin.x + bounds.size.width > available.origin.x + available.size.width
-            && let Some(anchor) = snapshot.floating_rect
-        {
-            bounds.origin.x = px(anchor.x) - bounds.size.width - px(8.);
-        }
-        if matches!(kind, WindowKind::Chart | WindowKind::HoverChart) {
-            bounds = clamp_origin(bounds, available);
+            bounds = match anchor {
+                Some(anchor) => hover_bounds(anchor, bounds.size, available),
+                None => clamp_origin(bounds, available),
+            };
         } else {
             bounds = clamp_bounds(bounds, available);
         }
@@ -671,6 +712,9 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
     let floating = matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // GPUI must open on the same display used for geometry and clamping,
+        // including ordinary saved-window restores.
+        display_id,
         window_min_size: matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
             .then(|| size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1))),
         // Every myStocks window draws its own header. Hide native controls on
@@ -749,6 +793,72 @@ fn valid_rect(rect: &WindowRect) -> bool {
         && rect.height.is_finite()
         && rect.width > 100.
         && rect.height > 50.
+}
+
+/// Use GPUI logical rectangles unchanged, including negative origins. A known
+/// window display wins even when mixed-DPI display rectangles overlap.
+fn select_display_rect(
+    anchor: Bounds<Pixels>,
+    displays: &[(DisplayId, Bounds<Pixels>)],
+    known: Option<DisplayId>,
+    active: Option<DisplayId>,
+    primary: Option<DisplayId>,
+) -> Option<DisplayId> {
+    if let Some(id) = known
+        && displays.iter().any(|(candidate, _)| *candidate == id)
+    {
+        return Some(id);
+    }
+    let center = anchor.center();
+    let score = |(id, rect): &(DisplayId, Bounds<Pixels>)| {
+        // Half-open edges assign a center on a seam to exactly one display.
+        let contains_center = center.x >= rect.left()
+            && center.x < rect.right()
+            && center.y >= rect.top()
+            && center.y < rect.bottom();
+        let width = (anchor.right().min(rect.right()) - anchor.left().max(rect.left()))
+            .max(px(0.))
+            .as_f32();
+        let height = (anchor.bottom().min(rect.bottom()) - anchor.top().max(rect.top()))
+            .max(px(0.))
+            .as_f32();
+        (contains_center, width * height, *id)
+    };
+    displays
+        .iter()
+        .max_by(|a, b| {
+            let (a_center, a_area, a_id) = score(a);
+            let (b_center, b_area, b_id) = score(b);
+            // Center, then overlap. Equal geometry (including no overlap) uses
+            // active, then primary, then the lower ID, never enumeration order.
+            a_center
+                .cmp(&b_center)
+                .then_with(|| a_area.total_cmp(&b_area))
+                .then_with(|| (Some(a_id) == active).cmp(&(Some(b_id) == active)))
+                .then_with(|| (Some(a_id) == primary).cmp(&(Some(b_id) == primary)))
+                .then_with(|| u64::from(b_id).cmp(&u64::from(a_id)))
+        })
+        .map(|(id, _)| *id)
+}
+
+/// Keep a preview on its anchor's display: right, left, then clamp its origin
+/// on that same display. Preserve the chart minimum/ratio even on a tiny screen.
+fn hover_bounds(
+    anchor: Bounds<Pixels>,
+    requested: Size<Pixels>,
+    available: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    let right = anchor.right() + px(8.);
+    let left = anchor.left() - requested.width - px(8.);
+    let fits = |x| x >= available.left() && x + requested.width <= available.right();
+    let x = if fits(right) {
+        right
+    } else if fits(left) {
+        left
+    } else {
+        right
+    };
+    clamp_origin(Bounds::new(point(x, anchor.top()), requested), available)
 }
 
 fn clamp_bounds(mut bounds: Bounds<Pixels>, available: Bounds<Pixels>) -> Bounds<Pixels> {
@@ -875,6 +985,214 @@ fn show_native(window: &mut Window, kind: WindowKind, thread: Option<&MainThread
     let activate = !matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     if let Err(error) = native_window.show(activate) {
         tracing::warn!(%error, ?kind, "native window show failed");
+    }
+}
+
+#[cfg(test)]
+mod display_geometry_tests {
+    use super::{clamp_bounds, hover_bounds, select_display_rect};
+    use gpui_kit::{Bounds, DisplayId, Pixels, point, px, size};
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn preview_stays_on_anchor_display_with_fixed_requested_size() {
+        let cases = [
+            (
+                "right first",
+                rect(0., 0., 1920., 1040.),
+                rect(120., 120., 300., 140.),
+                rect(428., 120., 540., 340.),
+            ),
+            (
+                "left display seam flips left",
+                rect(-1280., 0., 1280., 984.),
+                rect(-280., 120., 260., 140.),
+                rect(-828., 120., 540., 340.),
+            ),
+            (
+                "left display bottom corner",
+                rect(-1280., 0., 1280., 984.),
+                rect(-1280., 900., 200., 120.),
+                rect(-1072., 644., 540., 340.),
+            ),
+            (
+                "negative y stays in logical pixels",
+                rect(-1600., -1080., 1600., 1040.),
+                rect(-1500., -1020., 200., 100.),
+                rect(-1292., -1020., 540., 340.),
+            ),
+            (
+                "neither side fits clamps right on same display",
+                rect(0., 0., 800., 600.),
+                rect(280., 120., 240., 100.),
+                rect(260., 120., 540., 340.),
+            ),
+            (
+                "small work area keeps minimum and overflows from visible origin",
+                rect(-400., -300., 400., 260.),
+                rect(-390., -290., 300., 120.),
+                rect(-400., -300., 540., 340.),
+            ),
+            (
+                "right side fits exactly at seam",
+                rect(-1280., 0., 1280., 984.),
+                rect(-748., 50., 200., 100.),
+                rect(-540., 50., 540., 340.),
+            ),
+        ];
+        for (case, available, anchor, expected) in cases {
+            assert_eq!(
+                hover_bounds(anchor, size(px(540.), px(340.)), available),
+                expected,
+                "{case}",
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_anchor_selects_left_display_before_preview_positioning() {
+        let left = DisplayId::new(1);
+        let main = DisplayId::new(2);
+        let displays = [
+            (main, rect(0., 0., 1920., 1080.)),
+            (left, rect(-1280., 0., 1280., 1024.)),
+        ];
+        let anchor = rect(-260., 100., 240., 100.);
+        let selected = select_display_rect(anchor, &displays, None, Some(main), Some(main));
+        assert_eq!(selected, Some(left));
+        let available = displays
+            .iter()
+            .find(|(id, _)| Some(*id) == selected)
+            .unwrap()
+            .1;
+        assert_eq!(
+            hover_bounds(anchor, size(px(540.), px(340.)), available),
+            rect(-808., 100., 540., 340.),
+        );
+        // A center exactly on the seam belongs to the display starting there.
+        assert_eq!(
+            select_display_rect(
+                rect(-100., 100., 200., 100.),
+                &displays,
+                None,
+                Some(left),
+                Some(left)
+            ),
+            Some(main),
+        );
+    }
+
+    #[test]
+    fn snapshot_without_center_containment_uses_largest_overlap() {
+        let left = DisplayId::new(1);
+        let right = DisplayId::new(2);
+        let displays = [
+            (right, rect(200., 0., 1280., 1024.)),
+            (left, rect(-1280., 0., 1280., 1024.)),
+        ];
+        // The center lies in the gap; overlap is 200 px left versus 100 px right.
+        assert_eq!(
+            select_display_rect(
+                rect(-200., 100., 500., 100.),
+                &displays,
+                None,
+                Some(right),
+                Some(right)
+            ),
+            Some(left),
+        );
+    }
+
+    #[test]
+    fn equal_geometry_and_offscreen_fallback_are_stable() {
+        let id = DisplayId::new;
+        let displays = [9, 3, 7].map(|value| (id(value), rect(0., 0., 1280., 1024.)));
+        let reversed = [displays[2], displays[1], displays[0]];
+        for anchor in [
+            rect(100., 100., 200., 100.),
+            rect(-5000., -5000., 200., 100.),
+        ] {
+            for displays in [&displays, &reversed] {
+                for (active, primary, expected) in [
+                    (Some(id(9)), Some(id(7)), id(9)),
+                    (Some(id(99)), Some(id(7)), id(7)),
+                    (None, Some(id(99)), id(3)),
+                    (None, None, id(3)),
+                ] {
+                    assert_eq!(
+                        select_display_rect(anchor, displays, None, active, primary),
+                        Some(expected),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn known_display_beats_mixed_dpi_logical_overlap() {
+        let main = DisplayId::new(1);
+        let known = DisplayId::new(2);
+        // GPUI can report overlapping logical rectangles at different DPIs.
+        // These values are already logical: no application scale conversion.
+        let displays = [
+            (main, rect(0., 0., 1920., 1080.)),
+            (known, rect(1280., 0., 1706.6666, 960.)),
+        ];
+        let anchor = rect(1400., 100., 200., 120.);
+        assert_eq!(
+            select_display_rect(anchor, &displays, Some(known), Some(main), Some(main)),
+            Some(known),
+        );
+        assert_eq!(
+            hover_bounds(anchor, size(px(540.), px(340.)), displays[1].1),
+            rect(1608., 100., 540., 340.),
+        );
+        // A disconnected known display falls back to geometry and tie policy.
+        for known in [None, Some(DisplayId::new(99))] {
+            assert_eq!(
+                select_display_rect(anchor, &displays, known, Some(main), Some(main)),
+                Some(main),
+            );
+        }
+    }
+
+    #[test]
+    fn saved_window_uses_matching_display_before_clamp() {
+        let left = DisplayId::new(1);
+        let main = DisplayId::new(2);
+        let displays = [
+            (main, rect(0., 0., 1920., 1080.)),
+            (left, rect(-1280., 0., 1280., 1024.)),
+        ];
+        let saved = rect(-1250., 900., 1240., 820.);
+        let selected = select_display_rect(saved, &displays, None, Some(main), Some(main));
+        assert_eq!(selected, Some(left));
+        let available = displays
+            .iter()
+            .find(|(id, _)| Some(*id) == selected)
+            .unwrap()
+            .1;
+        assert_eq!(
+            clamp_bounds(saved, available),
+            rect(-1250., 204., 1240., 820.)
+        );
+    }
+
+    #[test]
+    fn no_displays_is_the_only_selection_without_an_id() {
+        assert_eq!(
+            select_display_rect(
+                rect(0., 0., 540., 340.),
+                &[],
+                Some(DisplayId::new(1)),
+                None,
+                None
+            ),
+            None,
+        );
     }
 }
 
