@@ -345,14 +345,15 @@ impl UiRuntime {
                 .and_then(WeakEntity::upgrade)
             {
                 let snapshot = self.snapshot.clone();
-                view.update(cx, |view, cx| {
+                let reading = view.update(cx, |view, cx| {
                     view.set_snapshot(snapshot, cx);
+                    view.reading
                 });
                 if let Some(handle) = self.slots[index].handle {
                     let thread = self.thread.clone();
                     let snapshot = self.snapshot.clone();
                     let _ = handle.update(cx, |_, window, _| {
-                        apply_native(window, kind, &snapshot, thread.as_ref())
+                        apply_native(window, kind, &snapshot, reading, thread.as_ref())
                     });
                 }
             } else if !self.slots[index].opening && Instant::now() >= self.slots[index].retry_after
@@ -389,7 +390,7 @@ impl UiRuntime {
         };
         let options = options(kind, &snapshot, hover_anchor, cx);
         let pending = gpui_kit::open_window(options, cx, move |window, cx| {
-            apply_native(window, kind, &snapshot, thread.as_ref());
+            apply_native(window, kind, &snapshot, false, thread.as_ref());
             show_native(window, kind, thread.as_ref());
             let view = cx.new(|cx| AppView::new(kind, bridge, snapshot, window, cx));
             bind_window_close(&view, window, cx);
@@ -502,19 +503,22 @@ impl UiRuntime {
             .parse::<Modifier>()
             .unwrap_or(Modifier::Control);
         let state = modifiers::physical_state().unwrap_or_default();
-        let dragging = self
+        let Some(view) = self
             .slots
             .iter()
             .find(|s| s.kind == WindowKind::Floating)
             .and_then(|s| s.view.as_ref())
             .and_then(WeakEntity::upgrade)
-            .is_some_and(|view| view.read(cx).dragging);
+        else {
+            return;
+        };
+        let dragging = view.read(cx).dragging;
         let passthrough =
             modifiers::should_passthrough(style.mouse_passthrough, activation, state, dragging);
-        let _ = handle.update(cx, |_, window, _| {
-            if let Ok(raw) = HasWindowHandle::window_handle(window)
-                && let Ok(native) = NativeWindow::from_handle(raw, thread)
-            {
+        let passthrough = handle
+            .update(cx, |_, window, _| {
+                let raw = HasWindowHandle::window_handle(window).ok()?;
+                let native = NativeWindow::from_handle(raw, thread).ok()?;
                 let mouse = window.mouse_position();
                 let size = window.bounds().size;
                 let inside = mouse.x >= px(0.)
@@ -524,8 +528,26 @@ impl UiRuntime {
                 let enabled = passthrough || (style.mouse_passthrough && !inside && !dragging);
                 if let Err(error) = native.set_input_passthrough(enabled) {
                     tracing::debug!(%error, "passthrough unavailable");
+                    return None;
                 }
+                Some(enabled)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(true);
+        // Entity updates happen outside the native-window closure: no re-entry
+        // through render/native.apply, and no second physical-key poll.
+        let reading = view.update(cx, |view, cx| {
+            let previous = view.reading;
+            view.floating_passthrough = passthrough;
+            view.reading_tick();
+            if previous != view.reading {
+                cx.notify();
             }
+            view.reading
+        });
+        let _ = handle.update(cx, |_, window, _| {
+            sync_floating_opacity(window, style, reading);
         });
     }
 }
@@ -899,13 +921,27 @@ fn clamp_bounds(mut bounds: Bounds<Pixels>, available: Bounds<Pixels>) -> Bounds
     bounds
 }
 
+/// Narrow alpha synchronization used by input callbacks and the runtime tick.
+/// Never applies decorations, constraints, sizing or GPUI root background.
+pub(crate) fn sync_floating_opacity(window: &mut Window, style: &FloatingStyle, reading: bool) {
+    if let Ok(thread) = MainThread::new()
+        && let Ok(raw) = HasWindowHandle::window_handle(window)
+        && let Ok(native) = NativeWindow::from_handle(raw, &thread)
+        && let Err(error) =
+            native.set_opacity(crate::floating::effective_floating_opacity(style, reading))
+    {
+        tracing::debug!(%error, "floating opacity unavailable");
+    }
+}
+
 fn apply_native(
     window: &mut Window,
     kind: WindowKind,
     snapshot: &AppSnapshot,
+    reading: bool,
     thread: Option<&MainThread>,
 ) {
-    apply_native_settings(window, kind, snapshot, thread);
+    apply_native_settings(window, kind, snapshot, reading, thread);
     // titlebar: None still creates a titled NSWindow; hide its native controls
     // after style updates, including when native handle setup returned early.
     #[cfg(target_os = "macos")]
@@ -916,6 +952,7 @@ fn apply_native_settings(
     window: &mut Window,
     kind: WindowKind,
     snapshot: &AppSnapshot,
+    reading: bool,
     thread: Option<&MainThread>,
 ) {
     let Some(thread) = thread else {
@@ -954,7 +991,8 @@ fn apply_native_settings(
         },
     };
     if kind == WindowKind::Floating {
-        options.opacity = snapshot.floating_style.opacity.clamp(0., 1.);
+        options.opacity =
+            crate::floating::effective_floating_opacity(&snapshot.floating_style, reading);
     }
     if let Err(error) = native_window.apply(&options) {
         tracing::warn!(%error, ?kind, "native window settings failed");

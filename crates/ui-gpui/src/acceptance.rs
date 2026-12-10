@@ -503,11 +503,27 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         next.floating_style.hover_reading = true;
                         next.floating_style.hover_delay_ms = 1000;
                         next.floating_style.reading_delay_ms = 100;
-                        next.visibility.chart = true;
+                        next.visibility.chart = false;
                         let code = next.rows[0].code.clone();
-                        view.hover_code = Some(code.clone());
-                        view.hover_at = Some(elapsed);
+                        view.set_floating_hovered(true);
+                        view.floating_passthrough = false;
+                        // State acceptance for entering over a non-first column:
+                        // reading needs root dwell, with no preview code or timer.
+                        view.hover_code = None;
+                        view.hover_at = None;
                         view.reading_at = elapsed;
+                        view.set_snapshot(Arc::new(next.clone()), cx);
+                        view.hover_tick();
+                        assert!(view.reading, "非首列整窗悬停也应增强阅读");
+                        assert!(view.hover_code.is_none() && view.hover_at.is_none());
+                        // Use the same handler as actual first-column enter/exit.
+                        view.floating_preview_hover(&code, true);
+                        view.floating_preview_hover(&code, false);
+                        assert_eq!(view.reading_at, elapsed, "跨列不能重置阅读计时");
+                        assert!(view.reading, "跨列不能中断阅读");
+                        view.floating_preview_hover(&code, true);
+                        view.hover_at = Some(elapsed);
+                        next.visibility.chart = true;
                         view.set_snapshot(Arc::new(next), cx);
                         assert_eq!(view.hover_code.as_deref(), Some(code.as_str()));
                         assert_eq!(view.reading_at, elapsed);
@@ -520,12 +536,19 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         assert!(view.hover_at.is_none());
                     });
                 })?;
-                assert!(commands.try_recv().is_err());
+                assert!(matches!(
+                    commands.try_recv()?,
+                    UiCommand::CloseChart { hover: true }
+                ));
+                assert!(
+                    commands.try_recv().is_err(),
+                    "普通 Chart guard 必须继续阻止预览"
+                );
                 cx.update_window(handle, |_, _, cx| {
                     view.update(cx, |view, cx| {
                         let mut next = (*view.snapshot).clone();
                         next.visibility.chart = false;
-                        // 关闭详情必须撤销旧计时，同时保留阅读所需的代码与状态。
+                        // 关闭详情撤销旧预览计时，同时保留独立的整窗阅读状态。
                         view.hover_at = Some(elapsed);
                         view.set_snapshot(Arc::new(next), cx);
                         assert!(view.hover_at.is_none());
@@ -557,7 +580,49 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 } if code == snapshot.rows[0].code));
                 assert!(commands.try_recv().is_err());
                 view.update(&mut cx, |view, cx| {
-                    view.reading = true;
+                    assert!(view.reading);
+                    view.floating_passthrough = true;
+                    view.reading_tick();
+                    assert!(!view.reading, "有效穿透必须退出阅读");
+                    view.floating_passthrough = false;
+                    view.reading_tick();
+                    assert!(view.reading, "激活键解除穿透后使用整窗驻留计时");
+                    view.dragging = true;
+                    view.reading_tick();
+                    assert!(!view.reading, "拖动必须退出阅读");
+                    view.dragging = false;
+                    view.press = Some(point(px(1.), px(1.)));
+                    view.reading_tick();
+                    assert!(!view.reading, "原生拖动从按下开始阻止阅读重入");
+                    view.press = None;
+                    view.reading_tick();
+                    assert!(view.reading);
+                    let mut next = (*view.snapshot).clone();
+                    next.floating_style.opacity = 0.37;
+                    view.set_snapshot(Arc::new(next), cx);
+                    assert!(view.reading, "普通快照不能覆盖阅读状态");
+                    assert_eq!(
+                        crate::floating::effective_floating_opacity(
+                            &view.snapshot.floating_style,
+                            view.reading
+                        ),
+                        1.
+                    );
+                    assert_eq!(view.snapshot.floating_style.opacity, 0.37);
+                    view.set_floating_hovered(false);
+                    assert!(!view.reading, "离窗立即退出阅读");
+                    assert_eq!(
+                        crate::floating::effective_floating_opacity(
+                            &view.snapshot.floating_style,
+                            view.reading
+                        ),
+                        0.37
+                    );
+                    view.set_floating_hovered(true);
+                    assert!(!view.reading, "重新进入需要完整延迟");
+                    view.reading_at = elapsed;
+                    view.reading_tick();
+                    assert!(view.reading);
                     let mut next = (*view.snapshot).clone();
                     next.floating_style.hover_reading = false;
                     view.set_snapshot(Arc::new(next), cx);

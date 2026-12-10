@@ -5,16 +5,64 @@ use gpui_kit::{component::*, *};
 use mystocks_application::ui::WindowKind;
 use mystocks_application::ui::*;
 use std::ops::Range;
-use std::time::Instant;
+use std::time::Duration;
+
+pub(crate) fn floating_reading_active(
+    style: &FloatingStyle,
+    hovered: bool,
+    passthrough: bool,
+    dragging: bool,
+    elapsed: Duration,
+) -> bool {
+    style.hover_reading
+        && hovered
+        && !passthrough
+        && !dragging
+        && elapsed.as_millis() >= u128::from(style.reading_delay_ms)
+}
+
+pub(crate) fn effective_floating_opacity(style: &FloatingStyle, reading: bool) -> f32 {
+    if reading {
+        1.0
+    } else {
+        style.opacity.clamp(0., 1.)
+    }
+}
 
 fn floating_background(style: &FloatingStyle, reading: bool) -> u32 {
-    if !reading || style.reading_transparent {
-        // Already contains the configured background transparency; do not apply it twice.
-        style.background
-    } else if style.reading_dark {
+    if !reading {
+        return style.background;
+    }
+    let theme = if style.reading_dark {
         0x12151fef
     } else {
         0xf6f8fcee
+    };
+    if style.reading_transparent {
+        // Use reading-theme RGB without raising or multiplying the user's alpha.
+        (theme & 0xffffff00) | (style.background & 0xff)
+    } else {
+        theme
+    }
+}
+
+fn effective_floating_foreground(style: &FloatingStyle, reading: bool) -> u32 {
+    if !reading {
+        style.foreground
+    } else if style.reading_dark {
+        0xf5f5f5ff
+    } else {
+        0x172033ff
+    }
+}
+
+fn floating_cell_color(style: &FloatingStyle, reading: bool, tone: Tone) -> u32 {
+    match tone {
+        Tone::Up => style.up,
+        Tone::Down => style.down,
+        Tone::Muted => 0x9aa4b4ff,
+        Tone::Warning => 0xe5b667ff,
+        Tone::Neutral => effective_floating_foreground(style, reading),
     }
 }
 
@@ -136,11 +184,7 @@ impl AppView {
             self.floating_size = desired;
         }
         let background = floating_background(style, self.reading);
-        let foreground: Hsla = if self.reading && !style.reading_dark {
-            rgb(0x172033).into()
-        } else {
-            rgba(style.foreground).into()
-        };
+        let foreground = effective_floating_foreground(style, self.reading);
         let mut panel = div()
             .id("floating-root")
             .v_flex()
@@ -150,7 +194,7 @@ impl AppView {
             .p(px(style.padding))
             .rounded(px(8.))
             .bg(rgba(background))
-            .text_color(foreground)
+            .text_color(rgba(foreground))
             .font_family(style.font_family.clone())
             .text_size(px(style.font_size))
             .when(style.bold, |this| this.font_weight(FontWeight::BOLD))
@@ -159,6 +203,12 @@ impl AppView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.press = Some(event.position);
                     this.dragging = false;
+                    this.reading = false;
+                    crate::windows::sync_floating_opacity(
+                        window,
+                        &this.snapshot.floating_style,
+                        false,
+                    );
                     this.hover_code = None;
                     this.command(UiCommand::CloseChart { hover: true });
                     this.command(UiCommand::CloseChart { hover: false });
@@ -168,7 +218,7 @@ impl AppView {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button.is_some()
                     && this.press.is_some_and(|press| {
                         (event.position.x - press.x).abs() + (event.position.y - press.y).abs()
@@ -176,7 +226,14 @@ impl AppView {
                     })
                 {
                     this.dragging = true;
+                    this.reading = false;
+                    crate::windows::sync_floating_opacity(
+                        window,
+                        &this.snapshot.floating_style,
+                        false,
+                    );
                     this.hover_code = None;
+                    cx.notify();
                 }
             }))
             .on_mouse_up(
@@ -189,9 +246,16 @@ impl AppView {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.press = Some(event.position);
                     this.dragging = false;
+                    this.reading = false;
+                    crate::windows::sync_floating_opacity(
+                        window,
+                        &this.snapshot.floating_style,
+                        false,
+                    );
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
@@ -212,14 +276,17 @@ impl AppView {
                     cx.notify();
                 }),
             )
-            .on_hover(cx.listener(|this, hovered, _, cx| {
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                this.set_floating_hovered(*hovered);
                 if !hovered {
                     this.hover_code = None;
-                    this.reading = false;
                     this.command(UiCommand::CloseChart { hover: true });
-                } else {
-                    this.reading_at = Instant::now();
                 }
+                crate::windows::sync_floating_opacity(
+                    window,
+                    &this.snapshot.floating_style,
+                    this.reading,
+                );
                 cx.notify();
             }))
             .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -373,13 +440,7 @@ impl AppView {
                     let Some(cell) = row.cells.get(column.id) else {
                         continue;
                     };
-                    let color = match cell.tone {
-                        Tone::Up => style.up,
-                        Tone::Down => style.down,
-                        Tone::Muted => 0x9aa4b4ff,
-                        Tone::Warning => 0xe5b667ff,
-                        Tone::Neutral => style.foreground,
-                    };
+                    let color = floating_cell_color(style, this.reading, cell.tone);
                     let mut cell_div = div()
                         .id((SharedString::from(format!("cell-{row_index}")), column.id))
                         .w(px(*this.floating_widths.get(&column.id).unwrap_or(&72.)))
@@ -394,16 +455,7 @@ impl AppView {
                     if position == 0 {
                         let code = row.code.clone();
                         cell_div = cell_div.on_hover(cx.listener(move |this, hovered, _, cx| {
-                            if *hovered {
-                                if this.hover_code.as_deref() != Some(&code) {
-                                    this.hover_code = Some(code.clone());
-                                    this.hover_at = Some(Instant::now());
-                                    this.reading_at = Instant::now();
-                                }
-                            } else if this.hover_code.as_deref() == Some(&code) {
-                                this.hover_code = None;
-                                this.command(UiCommand::CloseChart { hover: true });
-                            }
+                            this.floating_preview_hover(&code, *hovered);
                             cx.notify();
                         }));
                     }
@@ -440,7 +492,7 @@ impl AppView {
                             group
                                 .font_weight(FontWeight::BOLD)
                                 .border_b_1()
-                                .border_color(rgba(style.foreground))
+                                .border_color(rgba(foreground))
                         })
                         .child(group.name.clone())
                         .on_click(move |_, _, _| {
@@ -462,11 +514,100 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{floating_background, floating_breadth_geometry};
-    use mystocks_application::ui::FloatingStyle;
+    use super::{
+        effective_floating_foreground, effective_floating_opacity, floating_background,
+        floating_breadth_geometry, floating_cell_color, floating_reading_active,
+    };
+    use mystocks_application::ui::{FloatingStyle, Tone};
+    use std::time::Duration;
 
     #[test]
-    fn transparent_reading_preserves_configured_rgba() {
+    fn reading_requires_whole_window_dwell_and_all_interaction_gates() {
+        let mut style = FloatingStyle {
+            reading_delay_ms: 100,
+            ..FloatingStyle::default()
+        };
+        for elapsed in [0, 99, 100, 101] {
+            assert_eq!(
+                floating_reading_active(&style, true, false, false, Duration::from_millis(elapsed)),
+                elapsed >= 100,
+            );
+        }
+        let elapsed = Duration::from_secs(2);
+        for (hovered, passthrough, dragging) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            assert!(!floating_reading_active(
+                &style,
+                hovered,
+                passthrough,
+                dragging,
+                elapsed
+            ));
+        }
+        style.hover_reading = false;
+        assert!(!floating_reading_active(
+            &style, true, false, false, elapsed
+        ));
+        style.hover_reading = true;
+        style.reading_delay_ms = 0;
+        assert!(floating_reading_active(
+            &style,
+            true,
+            false,
+            false,
+            Duration::ZERO
+        ));
+        assert!(!floating_reading_active(
+            &style,
+            false,
+            false,
+            false,
+            Duration::ZERO
+        ));
+    }
+
+    #[test]
+    fn neutral_cells_use_effective_theme_foreground_and_keep_quote_tones() {
+        let mut style = FloatingStyle {
+            foreground: 0x34567866,
+            ..FloatingStyle::default()
+        };
+        for dark in [false, true] {
+            style.reading_dark = dark;
+            let expected = if dark { 0xf5f5f5ff } else { 0x172033ff };
+            assert_eq!(effective_floating_foreground(&style, true), expected);
+            assert_eq!(floating_cell_color(&style, true, Tone::Neutral), expected);
+            assert_eq!(floating_cell_color(&style, true, Tone::Up), style.up);
+            assert_eq!(floating_cell_color(&style, true, Tone::Down), style.down);
+            assert_eq!(
+                floating_cell_color(&style, false, Tone::Neutral),
+                style.foreground
+            );
+        }
+    }
+
+    #[test]
+    fn reading_opacity_is_temporary_and_restores_latest_configuration() {
+        let mut style = FloatingStyle::default();
+        for configured in [0., 0.25, 0.9, 1.] {
+            style.opacity = configured;
+            assert_eq!(effective_floating_opacity(&style, true), 1.);
+            assert_eq!(style.opacity, configured);
+            assert_eq!(effective_floating_opacity(&style, false), configured);
+        }
+        style.opacity = 0.42;
+        assert_eq!(effective_floating_opacity(&style, true), 1.);
+        style.opacity = 0.63;
+        assert_eq!(effective_floating_opacity(&style, true), 1.);
+        assert_eq!(effective_floating_opacity(&style, false), 0.63);
+        assert_eq!(style.opacity, 0.63);
+    }
+
+    #[test]
+    fn transparent_reading_uses_theme_rgb_and_exact_configured_alpha() {
         for alpha in [0_u32, 1, 102, 254, 255] {
             for reading_dark in [false, true] {
                 let style = FloatingStyle {
@@ -475,7 +616,13 @@ mod tests {
                     reading_dark,
                     ..FloatingStyle::default()
                 };
-                assert_eq!(floating_background(&style, true), style.background);
+                let background = floating_background(&style, true);
+                assert_eq!(background & 0xff, alpha);
+                assert_eq!(
+                    background >> 8,
+                    if reading_dark { 0x12151f } else { 0xf6f8fc }
+                );
+                assert_eq!(style.background, 0x34567800 | alpha);
             }
         }
     }

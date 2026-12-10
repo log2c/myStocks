@@ -313,6 +313,24 @@ impl<'a> NativeWindow<'a> {
         }
     }
 
+    /// Change only native alpha; preserve input flags, existing layered state,
+    /// decorations, sizing, level and the transparent GPUI root surface.
+    pub fn set_opacity(&self, opacity: f32) -> Result<()> {
+        self.thread.check("set window opacity")?;
+        if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+            return Err(Error::invalid(
+                "opacity",
+                "must be finite and between 0 and 1",
+            ));
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            self.inner.set_opacity(opacity)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        Err(Error::unsupported("window opacity"))
+    }
+
     pub fn set_input_passthrough(&self, enabled: bool) -> Result<()> {
         self.thread.check("set window input passthrough")?;
         #[cfg(any(target_os = "macos", windows))]

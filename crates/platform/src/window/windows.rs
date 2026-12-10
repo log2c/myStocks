@@ -280,6 +280,40 @@ impl Window {
         Ok(())
     }
 
+    pub(super) fn set_opacity(&self, opacity: f32) -> Result<()> {
+        self.validate()?;
+        let previous = self.ex_style()?;
+        let alpha = (opacity * 255.0).round() as u8;
+        if previous & WS_EX_LAYERED == 0 && alpha == 255 {
+            return Ok(());
+        }
+        // Keep WS_EX_TRANSPARENT and every existing style, including LAYERED
+        // when restoring alpha to 255. Do not refresh the frame or resize.
+        self.set_ex_style(previous | WS_EX_LAYERED)?;
+        let mut color_key = 0;
+        let mut old_alpha = 0;
+        let mut flags = 0;
+        // SAFETY: HWND is validated; all outputs are local scalar values.
+        let known = unsafe {
+            GetLayeredWindowAttributes(self.hwnd, &mut color_key, &mut old_alpha, &mut flags)
+        } != 0;
+        if known && flags & LWA_ALPHA != 0 && old_alpha == alpha {
+            return Ok(());
+        }
+        if !known {
+            color_key = 0;
+            flags = 0;
+        }
+        // Preserve any existing color-key attribute as well as the input flags.
+        // SAFETY: validated HWND, scalar color/alpha and documented LWA flags.
+        if unsafe { SetLayeredWindowAttributes(self.hwnd, color_key, alpha, flags | LWA_ALPHA) }
+            == 0
+        {
+            return Err(last_error("set window opacity"));
+        }
+        Ok(())
+    }
+
     pub(super) fn set_input_passthrough(&self, enabled: bool) -> Result<()> {
         self.validate()?;
         let previous = self.ex_style()?;

@@ -49,6 +49,8 @@ struct AppView {
     press: Option<Point<Pixels>>,
     hover_code: Option<String>,
     hover_at: Option<Instant>,
+    floating_hovered: bool,
+    floating_passthrough: bool,
     reading_at: Instant,
     reading: bool,
     hover_control: bool,
@@ -118,6 +120,7 @@ impl AppView {
             .notice
             .as_ref()
             .map(|notice| notice.sequence);
+        let floating_passthrough = snapshot.floating_style.mouse_passthrough;
         let view = Self {
             kind,
             bridge,
@@ -126,6 +129,8 @@ impl AppView {
             press: None,
             hover_code: None,
             hover_at: None,
+            floating_hovered: false,
+            floating_passthrough,
             reading_at: Instant::now(),
             reading: false,
             hover_control: false,
@@ -229,7 +234,7 @@ impl AppView {
 
     fn set_snapshot(&mut self, snapshot: Arc<AppSnapshot>, cx: &mut Context<Self>) {
         if self.snapshot.visibility.chart != snapshot.visibility.chart {
-            // 详情开关后等待新的 hover；hover_code 与阅读计时仍供阅读增强使用。
+            // 详情开关后等待新的首列 hover；整窗阅读状态与计时独立保留。
             self.hover_at = None;
         }
         if self.snapshot.floating_style.font_size != snapshot.floating_style.font_size
@@ -299,9 +304,7 @@ impl AppView {
         self.settings_input_baselines
             .retain(|key, _| self.inputs.contains_key(key));
         self.snapshot = snapshot;
-        if !self.snapshot.floating_style.hover_reading {
-            self.reading = false;
-        }
+        self.reading_tick();
         let chart = self.current_chart().clone();
         self.chart_state.update(&chart);
         cx.notify();
@@ -345,11 +348,40 @@ impl AppView {
                 hover: true,
             });
         }
-        if self.snapshot.floating_style.hover_reading
-            && self.reading_at.elapsed().as_millis()
-                >= u128::from(self.snapshot.floating_style.reading_delay_ms)
-        {
-            self.reading = self.hover_code.is_some();
+        self.reading_tick();
+    }
+
+    // Called only by floating-root enter/exit (and state acceptance cases).
+    // Column changes must never restart this clock.
+    fn set_floating_hovered(&mut self, hovered: bool) {
+        if self.floating_hovered != hovered {
+            self.floating_hovered = hovered;
+            self.reading_at = Instant::now();
+        }
+        self.reading_tick();
+    }
+
+    fn reading_tick(&mut self) {
+        self.reading = self.kind == WindowKind::Floating
+            && self.snapshot.visibility.floating
+            && floating::floating_reading_active(
+                &self.snapshot.floating_style,
+                self.floating_hovered,
+                self.floating_passthrough,
+                self.dragging || self.press.is_some(),
+                self.reading_at.elapsed(),
+            );
+    }
+
+    fn floating_preview_hover(&mut self, code: &str, hovered: bool) {
+        if hovered {
+            if self.hover_code.as_deref() != Some(code) {
+                self.hover_code = Some(code.to_owned());
+                self.hover_at = Some(Instant::now());
+            }
+        } else if self.hover_code.as_deref() == Some(code) {
+            self.hover_code = None;
+            self.command(UiCommand::CloseChart { hover: true });
         }
     }
 

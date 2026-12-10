@@ -105,6 +105,14 @@ impl Window {
         Ok(())
     }
 
+    pub(super) fn set_opacity(&self, opacity: f32) -> Result<()> {
+        let alpha = f64::from(opacity);
+        if self.window.alphaValue() != alpha {
+            self.window.setAlphaValue(alpha);
+        }
+        Ok(())
+    }
+
     pub(super) fn set_input_passthrough(&self, enabled: bool) -> Result<()> {
         self.window.setIgnoresMouseEvents(enabled);
         if self.window.ignoresMouseEvents() != enabled {
