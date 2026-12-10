@@ -120,7 +120,8 @@ impl UiRuntime {
         state
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+    // An asynchronous open can finish after a reset reached the bridge.
+    fn refresh_snapshot(&mut self, cx: &mut Context<Self>) -> bool {
         if self.bridge.has_changed() {
             let previous_reset = self.snapshot.position_reset_revision;
             self.snapshot = self.bridge.take_snapshot();
@@ -185,6 +186,13 @@ impl UiRuntime {
                 }
             }
             self.reconcile(cx);
+        }
+        true
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.refresh_snapshot(cx) {
+            return false;
         }
         self.poll_native(cx);
         self.apply_passthrough(cx);
@@ -350,6 +358,7 @@ impl UiRuntime {
         let kind = self.slots[index].kind;
         self.slots[index].opening = true;
         let snapshot = self.snapshot.clone();
+        let opening_revision = snapshot.position_reset_revision;
         let bridge = self.bridge.clone();
         let thread = self.thread.clone();
         let options = options(kind, &snapshot, cx);
@@ -363,10 +372,15 @@ impl UiRuntime {
         cx.spawn(async move |this, cx| {
             let result = pending.await;
             this.update(cx, |this, cx| {
+                // Keep opening set while refreshing so reconcile cannot launch
+                // another opening for this slot before this result is settled.
+                let running = this.refresh_snapshot(cx);
                 this.slots[index].opening = false;
                 match result {
                     Ok((handle, view)) => {
-                        if visible(&this.snapshot, kind) {
+                        let stale_geometry = matches!(kind, WindowKind::Floating | WindowKind::Market)
+                            && opening_revision != this.snapshot.position_reset_revision;
+                        if running && visible(&this.snapshot, kind) && !stale_geometry {
                             if let Err(error) = handle.update(cx, |_, window, cx| {
                                 configure_root_background(kind, window, cx);
                             }) {
@@ -379,6 +393,12 @@ impl UiRuntime {
                             this.slots[index].view = Some(view.downgrade());
                         } else {
                             let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            if running && stale_geometry {
+                                // GPUI 0.3.16 exposes resize, but no move/bounds
+                                // setter. Reopen from latest options; Explicit
+                                // quit mode keeps the tray app alive in the gap.
+                                this.reconcile(cx);
+                            }
                         }
                     }
                     Err(error) => {
@@ -594,22 +614,13 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         // Keep the user's saved origin for the compact splash so finishing
         // startup does not overwrite the floating window position.
         let compact = size(px(width), px(height));
-        match snapshot.floating_rect.filter(|rect| {
-            rect.x.is_finite() && rect.y.is_finite() && rect.width > 100. && rect.height > 50.
-        }) {
+        match snapshot.floating_rect.filter(valid_rect) {
             Some(rect) => Bounds::new(point(px(rect.x), px(rect.y)), compact),
             None => Bounds::centered(None, compact, cx),
         }
     } else {
         saved
-            .filter(|r| {
-                r.width.is_finite()
-                    && r.height.is_finite()
-                    && r.x.is_finite()
-                    && r.y.is_finite()
-                    && r.width > 100.
-                    && r.height > 50.
-            })
+            .filter(valid_rect)
             .map(|r| Bounds::new(point(px(r.x), px(r.y)), size(px(r.width), px(r.height))))
             .unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx))
     };
@@ -633,14 +644,7 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         {
             bounds.origin.x = px(anchor.x) - bounds.size.width - px(8.);
         }
-        bounds.origin.x = bounds.origin.x.clamp(
-            available.origin.x,
-            available.origin.x + available.size.width - bounds.size.width,
-        );
-        bounds.origin.y = bounds.origin.y.clamp(
-            available.origin.y,
-            available.origin.y + available.size.height - bounds.size.height,
-        );
+        bounds = clamp_bounds(bounds, available);
     }
     let floating = matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     WindowOptions {
@@ -667,6 +671,29 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         ),
         ..Default::default()
     }
+}
+
+fn valid_rect(rect: &WindowRect) -> bool {
+    rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite()
+        && rect.width > 100.
+        && rect.height > 50.
+}
+
+fn clamp_bounds(mut bounds: Bounds<Pixels>, available: Bounds<Pixels>) -> Bounds<Pixels> {
+    bounds.size.width = bounds.size.width.min(available.size.width);
+    bounds.size.height = bounds.size.height.min(available.size.height);
+    bounds.origin.x = bounds.origin.x.clamp(
+        available.origin.x,
+        available.origin.x + available.size.width - bounds.size.width,
+    );
+    bounds.origin.y = bounds.origin.y.clamp(
+        available.origin.y,
+        available.origin.y + available.size.height - bounds.size.height,
+    );
+    bounds
 }
 
 fn apply_native(
@@ -768,5 +795,46 @@ fn show_native(window: &mut Window, kind: WindowKind, thread: Option<&MainThread
     let activate = !matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     if let Err(error) = native_window.show(activate) {
         tracing::warn!(%error, ?kind, "native window show failed");
+    }
+}
+
+#[cfg(test)]
+mod reset_geometry_tests {
+    use super::{WindowRect, clamp_bounds, valid_rect};
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn empty_market_and_nonfinite_saved_rects_fall_back() {
+        assert!(!valid_rect(&WindowRect::default()));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for field in 0..4 {
+                let mut values = [120., 120., 760., 280.];
+                values[field] = invalid;
+                assert!(!valid_rect(&WindowRect {
+                    x: values[0],
+                    y: values[1],
+                    width: values[2],
+                    height: values[3],
+                }));
+            }
+        }
+        assert!(valid_rect(&WindowRect {
+            x: 120.,
+            y: 120.,
+            width: 760.,
+            height: 280.,
+        }));
+    }
+
+    #[test]
+    fn bounds_fit_negative_origin_display_and_small_work_area() {
+        let available = Bounds::new(point(px(-1280.), px(40.)), size(px(1280.), px(680.)));
+        let market = Bounds::new(point(px(120.), px(120.)), size(px(1240.), px(820.)));
+        assert_eq!(
+            clamp_bounds(market, available),
+            Bounds::new(point(px(-1240.), px(40.)), size(px(1240.), px(680.)))
+        );
+        let small = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
+        assert_eq!(clamp_bounds(market, small), small);
     }
 }

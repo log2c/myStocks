@@ -33,6 +33,7 @@ use std::{
 pub fn run(bridge: UiBridge) -> anyhow::Result<()> {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
             windows::launch(bridge, cx);
