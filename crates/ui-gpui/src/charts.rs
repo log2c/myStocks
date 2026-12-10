@@ -268,6 +268,7 @@ impl AppView {
             })
             .when(!chart.period.is_timeline(), |this| {
                 this.child(chart_selection(&chart, selected, compact))
+                    .child(chart_ma_legend(&chart, selected, compact))
             });
         let has_data = if chart.period.is_timeline() {
             !chart.timeline.is_empty()
@@ -597,6 +598,63 @@ fn timeline_data_range(chart: &ChartView) -> (f64, f64) {
         values().reduce(f64::min).unwrap_or(0.),
         values().reduce(f64::max).unwrap_or(1.),
     )
+}
+
+/// Legend rows: configured period, sampled MA value, and its line color. Values
+/// come from the same `moving_average_values` series the painter draws, so the
+/// legend can never disagree with the plotted line.
+fn ma_legend_rows(chart: &ChartView, selected: Option<usize>) -> Vec<(usize, Option<f64>, u32)> {
+    let closes: Vec<_> = chart.candles.iter().map(|bar| Some(bar.close)).collect();
+    let index = selected.or_else(|| chart.candles.len().checked_sub(1));
+    chart
+        .style
+        .ma_periods
+        .iter()
+        .map(|period| {
+            let value = index.and_then(|index| {
+                mystocks_domain::moving_average_values(&closes, *period)
+                    .get(index)
+                    .copied()
+                    .flatten()
+            });
+            let color = mystocks_domain::moving_average_color(*period as i32);
+            (
+                *period,
+                value,
+                u32::from_be_bytes([color.r, color.g, color.b, color.a]),
+            )
+        })
+        .collect()
+}
+
+fn chart_ma_legend(chart: &ChartView, selected: Option<usize>, compact: bool) -> Stateful<Div> {
+    div()
+        .id("chart-ma-legend")
+        .h_flex()
+        .flex_shrink_0()
+        .flex_wrap()
+        .items_center()
+        .gap_x_3()
+        .gap_y_1()
+        .px_4()
+        .pb_1()
+        .text_xs()
+        .when(compact, |this| this.px_3())
+        .children(
+            ma_legend_rows(chart, selected)
+                .into_iter()
+                .map(|(period, value, color)| {
+                    div()
+                        .id(("chart-ma-entry", period))
+                        .h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1()
+                        .child(div().size(px(7.)).rounded_full().bg(rgba(color)))
+                        .child(div().text_color(rgba(color)).child(format!("MA{period}")))
+                        .child(div().text_color(rgb(MUTED)).child(number(value, 3)))
+                }),
+        )
 }
 
 fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
@@ -1597,9 +1655,53 @@ mod tests {
     use super::{
         Candle, ChartPeriod, ChartView, breadth_count_label, breadth_count_step,
         candle_change_to_latest, candle_reference, chart_change, chart_identity,
-        chart_period_labels, price_axis_range, timeline_data_range, timeline_price_extrema,
+        chart_period_labels, ma_legend_rows, price_axis_range, timeline_data_range,
+        timeline_price_extrema,
     };
     use mystocks_application::ui::{TimelinePoint, WindowKind};
+
+    #[test]
+    fn ma_legend_follows_the_selected_candle_and_matches_painted_series() {
+        let mut chart = ChartView {
+            code: "tdx:main:1:688256".into(),
+            period: ChartPeriod::Day,
+            ..ChartView::default()
+        };
+        chart.style.ma_periods = vec![5, 10];
+        for close in 1..=20 {
+            chart.candles.push(Candle {
+                label: format!("d{close}"),
+                open: f64::from(close),
+                high: f64::from(close),
+                low: f64::from(close),
+                close: f64::from(close),
+                ..Candle::default()
+            });
+        }
+        // Latest candle when nothing is selected: MA5 over 16..=20.
+        let rows = ma_legend_rows(&chart, None);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, 5);
+        assert_eq!(rows[0].1, Some(18.));
+        assert_eq!(rows[1].0, 10);
+        assert_eq!(rows[1].1, Some(15.5));
+        assert_ne!(rows[0].2, rows[1].2);
+        // A selected candle samples the same index as the drawn line.
+        let rows = ma_legend_rows(&chart, Some(9));
+        assert_eq!(rows[0].1, Some(8.));
+        assert_eq!(rows[1].1, Some(5.5));
+        // Insufficient history yields a placeholder instead of a stale value.
+        let rows = ma_legend_rows(&chart, Some(0));
+        assert_eq!(rows[0].1, None);
+        assert_eq!(rows[1].1, None);
+        // An empty series never invents a value.
+        chart.candles.clear();
+        assert!(
+            ma_legend_rows(&chart, None)
+                .iter()
+                .all(|row| row.1.is_none())
+        );
+    }
 
     #[test]
     fn candle_geometry_shares_centers_hits_and_plot_anchors() {
