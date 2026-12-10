@@ -21,6 +21,19 @@ pub(crate) fn floating_reading_active(
         && elapsed.as_millis() >= u128::from(style.reading_delay_ms)
 }
 
+/// Pointer-containment fallback for missed `on_hover(false)` events: a fast
+/// exit, layered-window pointer jump or alt-tab can leave reading and the hover
+/// preview stuck. Only an outside pointer with no drag/press may release them.
+pub(crate) fn floating_pointer_left(
+    hovered: bool,
+    visible: bool,
+    dragging: bool,
+    pressed: bool,
+    inside: bool,
+) -> bool {
+    hovered && visible && !dragging && !pressed && !inside
+}
+
 pub(crate) fn effective_floating_opacity(style: &FloatingStyle, reading: bool) -> f32 {
     if reading {
         1.0
@@ -516,10 +529,27 @@ impl AppView {
 mod tests {
     use super::{
         effective_floating_foreground, effective_floating_opacity, floating_background,
-        floating_breadth_geometry, floating_cell_color, floating_reading_active,
+        floating_breadth_geometry, floating_cell_color, floating_pointer_left,
+        floating_reading_active,
     };
     use mystocks_application::ui::{FloatingStyle, Tone};
     use std::time::Duration;
+
+    #[test]
+    fn pointer_containment_releases_reading_only_outside_without_interaction() {
+        assert!(floating_pointer_left(true, true, false, false, false));
+        for (hovered, visible, dragging, pressed, inside) in [
+            (false, true, false, false, false),
+            (true, false, false, false, false),
+            (true, true, true, false, false),
+            (true, true, false, true, false),
+            (true, true, false, false, true),
+        ] {
+            assert!(!floating_pointer_left(
+                hovered, visible, dragging, pressed, inside
+            ));
+        }
+    }
 
     #[test]
     fn reading_requires_whole_window_dwell_and_all_interaction_gates() {

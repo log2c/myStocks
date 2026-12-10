@@ -530,18 +530,36 @@ impl UiRuntime {
                     tracing::debug!(%error, "passthrough unavailable");
                     return None;
                 }
-                Some(enabled)
+                Some((enabled, inside))
             })
             .ok()
             .flatten()
-            .unwrap_or(true);
+            // On failure keep the window interactive and assume the pointer is
+            // inside, so a transient native error never drops reading state.
+            .unwrap_or((true, true));
         // Entity updates happen outside the native-window closure: no re-entry
         // through render/native.apply, and no second physical-key poll.
         let reading = view.update(cx, |view, cx| {
             let previous = view.reading;
-            view.floating_passthrough = passthrough;
-            view.reading_tick();
-            if previous != view.reading {
+            view.floating_passthrough = passthrough.0;
+            // A fast exit can miss `on_hover(false)` entirely (layered windows,
+            // pointer jumps, alt-tab). Poll containment so reading always
+            // restores and a hover preview always closes once the pointer leaves.
+            let left = crate::floating::floating_pointer_left(
+                view.floating_hovered,
+                view.snapshot.visibility.floating,
+                view.dragging,
+                view.press.is_some(),
+                passthrough.1,
+            );
+            if left {
+                view.set_floating_hovered(false);
+                view.hover_code = None;
+                view.command(UiCommand::CloseChart { hover: true });
+            } else {
+                view.reading_tick();
+            }
+            if previous != view.reading || left {
                 cx.notify();
             }
             view.reading
