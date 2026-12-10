@@ -710,41 +710,58 @@ fn chart_cost_summary(chart: &ChartView, price: Option<f64>) -> Stateful<Div> {
         )
 }
 
-fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
-    let mut metrics = if chart.period.is_timeline() {
-        let (high, low) = timeline_price_extrema(chart);
-        let five_day = chart.period == ChartPeriod::FiveDay;
-        vec![
-            (
-                if five_day { "基准前收" } else { "昨收" },
-                number(chart.pre_close, 3),
-            ),
-            (if five_day { "区间高" } else { "当日高" }, number(high, 3)),
-            (if five_day { "区间低" } else { "当日低" }, number(low, 3)),
-            (
-                "最新均价",
-                number(chart.timeline.last().and_then(|p| p.average), 3),
-            ),
-        ]
-    } else {
-        Vec::new()
+/// Timeline header metrics in display order. Labels stay white; each value is
+/// toned by its own rule: `最高`/`开盘` by whether they exceed yesterday's
+/// close, `最低` by whether it falls below it, and `均价` by the average line
+/// color so the row agrees with the plotted curve.
+fn timeline_summary_metrics(chart: &ChartView) -> Vec<(&'static str, String, u32)> {
+    let (high, low) = timeline_price_extrema(chart);
+    let open = chart
+        .timeline
+        .first()
+        .map(|point| point.price)
+        .filter(|value| value.is_finite() && *value > 0.);
+    let average = chart.timeline.last().and_then(|point| point.average);
+    let pre_close = chart
+        .pre_close
+        .filter(|value| value.is_finite() && *value > 0.);
+    let against_pre_close = |value: Option<f64>| match (value, pre_close) {
+        (Some(value), Some(close)) if value > close => UP,
+        (Some(value), Some(close)) if value < close => DOWN,
+        _ => MUTED,
     };
-    if !compact && chart.period.is_timeline() {
-        metrics.push((
-            "最新分钟量",
-            amount(chart.timeline.last().map(|p| p.volume)),
-        ));
-    }
+    vec![
+        ("最高", number(high, 3), against_pre_close(high)),
+        ("最低", number(low, 3), against_pre_close(low)),
+        ("开盘", number(open, 3), against_pre_close(open)),
+        ("均价", number(average, 3), chart.style.average),
+    ]
+}
+
+fn chart_summary(chart: &ChartView, compact: bool) -> Stateful<Div> {
     div()
         .id("chart-summary")
-        .v_flex()
+        .h_flex()
         .flex_shrink_0()
+        .items_center()
+        .gap_4()
         .px_4()
         .py_2()
-        .gap_1()
+        .text_xs()
         .when(compact, |this| this.px_3().py_1())
         .when(chart.period.is_timeline(), |this| {
-            this.child(chart_metrics(metrics))
+            this.children(timeline_summary_metrics(chart).into_iter().enumerate().map(
+                |(index, (label, value, color))| {
+                    div()
+                        .id(("chart-summary-entry", index))
+                        .h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1()
+                        .child(div().text_color(rgb(0xffffff)).child(label))
+                        .child(div().text_color(rgba(color)).child(value))
+                },
+            ))
         })
 }
 
@@ -2346,6 +2363,51 @@ mod tests {
         chart.timeline_high = Some(7.);
         chart.timeline_low = Some(8.);
         assert_eq!(timeline_price_extrema(&chart), (Some(20.), Some(10.)));
+    }
+
+    #[test]
+    fn timeline_summary_is_one_ordered_row_toned_by_each_metric_rule() {
+        let chart = ChartView {
+            timeline: vec![
+                TimelinePoint {
+                    price: 10.5,
+                    ..Default::default()
+                },
+                TimelinePoint {
+                    price: 10.1,
+                    average: Some(10.2),
+                    ..Default::default()
+                },
+            ],
+            pre_close: Some(10.),
+            timeline_high: Some(11.),
+            timeline_low: Some(9.9),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::timeline_summary_metrics(&chart),
+            vec![
+                ("最高", "11.000".into(), crate::components::UP),
+                ("最低", "9.900".into(), crate::components::DOWN),
+                ("开盘", "10.500".into(), crate::components::UP),
+                ("均价", "10.200".into(), chart.style.average),
+            ]
+        );
+        // Without a usable previous close the comparisons stay neutral but the
+        // average still borrows the line color.
+        let mut chart = chart;
+        chart.pre_close = Some(f64::NAN);
+        let metrics = super::timeline_summary_metrics(&chart);
+        assert_eq!(
+            metrics.iter().map(|(label, ..)| *label).collect::<Vec<_>>(),
+            ["最高", "最低", "开盘", "均价"]
+        );
+        assert!(
+            metrics[..3]
+                .iter()
+                .all(|(_, _, color)| *color == crate::components::MUTED)
+        );
+        assert_eq!(metrics[3].2, chart.style.average);
     }
 
     #[test]
