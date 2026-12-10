@@ -473,6 +473,51 @@ fn assert_export_preserves_state(
 }
 
 #[tokio::test]
+async fn setting_receipts_confirm_noop_clamp_and_rejection_and_survive_publish() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let current = setting(&bridge.snapshot(), "appearance.opacity");
+    for (receipt, value, expected) in [
+        (1, current.clone(), current),
+        (2, json!(0.), json!(0.2)),
+        (3, json!("invalid"), json!("invalid")),
+    ] {
+        bridge
+            .send_async(UiCommand::SetSettingWithReceipt {
+                key: "appearance.opacity".into(),
+                value,
+                receipt,
+            })
+            .await
+            .unwrap();
+        let snapshot = wait_for(&bridge, |snapshot| {
+            snapshot.settings.last_setting_receipt == receipt
+        })
+        .await;
+        assert_eq!(setting(&snapshot, "appearance.opacity"), expected);
+    }
+    set(&bridge, "appearance.opacity", json!(0.6)).await;
+    let snapshot = wait_for(&bridge, |snapshot| {
+        setting(snapshot, "appearance.opacity") == json!(0.6)
+    })
+    .await;
+    assert_eq!(snapshot.settings.last_setting_receipt, 3);
+    stop(bridge, task).await;
+}
+
+#[test]
+fn settings_receipt_defaults_for_older_snapshots() {
+    let mut value =
+        serde_json::to_value(mystocks_application::ui::SettingsView::default()).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("last_setting_receipt");
+    let settings: mystocks_application::ui::SettingsView = serde_json::from_value(value).unwrap();
+    assert_eq!(settings.last_setting_receipt, 0);
+}
+
+#[tokio::test]
 async fn diagnostics_export_success_and_failure_preserve_drafts_and_advance_notice_sequence() {
     for succeeds in [true, false] {
         let mock = Mock::new();

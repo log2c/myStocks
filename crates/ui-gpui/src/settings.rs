@@ -58,7 +58,8 @@ impl SettingsSliderSpec {
         (self.min + steps * self.step).clamp(self.min, 100)
     }
     fn snapshot_percent(self, value: &Value) -> i32 {
-        self.percent(value.as_f64().unwrap_or_default() * if self.fractional { 100. } else { 1. })
+        let percent = value.as_f64().unwrap_or_default() * if self.fractional { 100. } else { 1. };
+        percent.clamp(f64::from(self.min), 100.).round() as i32
     }
     fn value(self, percent: i32) -> Value {
         if self.fractional {
@@ -69,50 +70,65 @@ impl SettingsSliderSpec {
     }
 }
 
-// 只记录这两个字段的本地 Change，依次确认回传；中间/旧快照不覆盖最新拖动值。
-// pending 同时处理拖回原值，以及 watch channel 合并中间快照的情况。
+// 两个滑块在设置 UI 主线程按 FIFO 发送；receipt 跨字段、跨 AppView 单调递增。
+static NEXT_SETTING_RECEIPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub(super) struct SettingsSliderBaseline {
     snapshot: i32,
-    pending: Vec<i32>,
+    acknowledged: u64,
+    pending: Vec<(u64, i32)>,
 }
 impl SettingsSliderBaseline {
-    fn new(snapshot: i32) -> Self {
+    fn new(snapshot: i32, acknowledged: u64) -> Self {
         Self {
             snapshot,
+            acknowledged,
             pending: Vec::new(),
         }
     }
     fn current(&self) -> i32 {
-        self.pending.last().copied().unwrap_or(self.snapshot)
+        self.pending
+            .last()
+            .map_or(self.snapshot, |(_, percent)| *percent)
     }
-    fn sync(&mut self, snapshot: i32) -> i32 {
-        if snapshot != self.snapshot {
-            if self.pending.is_empty() {
-                self.snapshot = snapshot;
-            } else if let Some(index) = self.pending.iter().position(|value| *value == snapshot) {
-                self.pending.drain(..=index);
-                self.snapshot = snapshot;
-            }
+    fn sync(&mut self, snapshot: i32, receipt: u64) -> i32 {
+        if receipt < self.acknowledged {
+            return self.current();
         }
+        self.acknowledged = receipt;
+        self.pending.retain(|(pending, _)| *pending > receipt);
+        // 确认的是处理完成，不是值相等；clamp、拒绝、no-op 都接受实际回填值。
+        self.snapshot = snapshot;
         self.current()
     }
-    fn command(&mut self, key: &str, event: &SliderEvent) -> Option<UiCommand> {
+    fn submit(
+        &mut self,
+        key: &str,
+        event: &SliderEvent,
+        send: impl FnOnce(UiCommand) -> Result<(), String>,
+    ) -> Result<(), String> {
         let SliderEvent::Change(SliderValue::Single(raw)) = event else {
-            return None;
+            return Ok(());
         };
         if !raw.is_finite() {
-            return None;
+            return Ok(());
         }
-        let spec = SettingsSliderSpec::for_key(key)?;
+        let Some(spec) = SettingsSliderSpec::for_key(key) else {
+            return Ok(());
+        };
         let percent = spec.percent(f64::from(*raw));
         if percent == self.current() {
-            return None;
+            return Ok(());
         }
-        self.pending.push(percent);
-        Some(UiCommand::SetSetting {
+        let receipt = NEXT_SETTING_RECEIPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        send(UiCommand::SetSettingWithReceipt {
             key: key.into(),
             value: spec.value(percent),
-        })
+            receipt,
+        })?;
+        // send 是同步 try_send；只在入通道成功后排队，失败可重试同一值。
+        self.pending.push((receipt, percent));
+        Ok(())
     }
 }
 
@@ -130,6 +146,7 @@ mod slider_tests {
             assert_eq!(opacity.percent(raw), expected);
         }
         assert_eq!(opacity.snapshot_percent(&json!(0.9)), 90);
+        assert_eq!(opacity.snapshot_percent(&json!(0.63)), 63);
         assert_eq!(opacity.value(25), json!(0.25));
         let background =
             SettingsSliderSpec::for_key("appearance.transparent_background_opacity").unwrap();
@@ -141,37 +158,111 @@ mod slider_tests {
         assert!(SettingsSliderSpec::for_key("network.proxy_port").is_none());
     }
 
+    fn change(baseline: &mut SettingsSliderBaseline, percent: f32) -> Option<u64> {
+        let mut sent = None;
+        baseline
+            .submit(
+                "appearance.opacity",
+                &SliderEvent::Change(SliderValue::Single(percent)),
+                |command| {
+                    let UiCommand::SetSettingWithReceipt { receipt, .. } = command else {
+                        panic!("receipt command expected")
+                    };
+                    sent = Some(receipt);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        sent
+    }
+
     #[test]
-    fn slider_commands_deduplicate_and_snapshots_preserve_latest_change() {
-        let key = "appearance.opacity";
-        let change = |value| SliderEvent::Change(SliderValue::Single(value));
-        let mut baseline = SettingsSliderBaseline::new(90);
-        assert!(baseline.command(key, &change(90.)).is_none());
-        assert!(matches!(baseline.command(key, &change(69.9)),
-            Some(UiCommand::SetSetting { value, .. }) if value == json!(0.7)));
-        assert!(baseline.command(key, &change(70.1)).is_none());
-        assert!(baseline.command(key, &change(80.)).is_some());
-        assert_eq!(baseline.sync(90), 80);
-        assert_eq!(baseline.sync(70), 80);
-        assert_eq!(baseline.sync(80), 80);
+    fn slider_commands_deduplicate_and_release_does_not_submit() {
+        let mut baseline = SettingsSliderBaseline::new(90, 0);
+        assert_eq!(change(&mut baseline, 90.), None);
+        let receipt = change(&mut baseline, 69.9).unwrap();
+        assert_eq!(change(&mut baseline, 70.1), None);
+        baseline
+            .submit(
+                "appearance.opacity",
+                &SliderEvent::Release(SliderValue::Single(70.)),
+                |_| panic!("release must not submit"),
+            )
+            .unwrap();
+        assert_eq!(baseline.sync(70, receipt), 70);
         assert!(baseline.pending.is_empty());
+    }
+
+    #[test]
+    fn merged_return_to_baseline_confirms_all_then_accepts_programmatic_value() {
+        let mut baseline = SettingsSliderBaseline::new(90, 0);
+        change(&mut baseline, 70.).unwrap();
+        let receipt = change(&mut baseline, 90.).unwrap();
+        assert_eq!(baseline.sync(90, 0), 90);
+        assert_eq!(
+            baseline.pending.len(),
+            2,
+            "old same-value snapshot is not confirmation"
+        );
+        assert_eq!(baseline.sync(90, receipt), 90);
+        assert!(baseline.pending.is_empty());
+        assert_eq!(baseline.sync(60, receipt), 60);
+    }
+
+    #[test]
+    fn repeated_values_clear_by_receipt_without_a_tail() {
+        let mut baseline = SettingsSliderBaseline::new(90, 0);
+        let first = change(&mut baseline, 70.).unwrap();
+        change(&mut baseline, 80.).unwrap();
+        let last = change(&mut baseline, 70.).unwrap();
+        assert_eq!(baseline.sync(70, first), 70);
+        assert_eq!(baseline.pending.len(), 2);
+        assert_eq!(baseline.sync(70, last), 70);
+        assert!(baseline.pending.is_empty());
+        assert_eq!(baseline.sync(60, last), 60);
+    }
+
+    #[test]
+    fn old_ack_never_confirms_pending_even_when_value_matches() {
+        let mut baseline = SettingsSliderBaseline::new(90, 0);
+        let first = change(&mut baseline, 70.).unwrap();
+        let last = change(&mut baseline, 80.).unwrap();
+        assert_eq!(baseline.sync(80, 0), 80);
+        assert_eq!(baseline.pending.len(), 2);
+        assert_eq!(baseline.sync(70, first), 80);
+        assert_eq!(baseline.pending, vec![(last, 80)]);
+        assert_eq!(baseline.sync(80, 0), 80);
+        assert_eq!(baseline.pending, vec![(last, 80)]);
+        assert_eq!(baseline.sync(80, last), 80);
+        assert!(baseline.pending.is_empty());
+        assert_eq!(baseline.sync(70, first), 80);
+    }
+
+    #[test]
+    fn processed_clamp_or_rejection_accepts_actual_snapshot() {
+        for actual in [20, 90] {
+            let mut baseline = SettingsSliderBaseline::new(90, 0);
+            let receipt = change(&mut baseline, 70.).unwrap();
+            assert_eq!(baseline.sync(actual, receipt), actual);
+            assert!(baseline.pending.is_empty());
+            assert_eq!(baseline.sync(60, receipt), 60);
+        }
+    }
+
+    #[test]
+    fn failed_send_does_not_queue_and_same_value_can_retry() {
+        let mut baseline = SettingsSliderBaseline::new(90, 0);
+        let event = SliderEvent::Change(SliderValue::Single(70.));
         assert!(
             baseline
-                .command(key, &SliderEvent::Release(SliderValue::Single(80.)))
-                .is_none()
+                .submit("appearance.opacity", &event, |_| Err("full".into()))
+                .is_err()
         );
-        assert_eq!(baseline.sync(60), 60); // 闲置时接受程序回填。
-        assert!(baseline.command(key, &change(60.)).is_none());
-        assert!(baseline.command(key, &change(70.)).is_some());
-        assert!(baseline.command(key, &change(60.)).is_some());
-        assert_eq!(baseline.sync(60), 60); // 回到原值也不能被旧回传拉走。
-        assert_eq!(baseline.sync(70), 60);
-        assert_eq!(baseline.sync(60), 60);
         assert!(baseline.pending.is_empty());
-        assert!(baseline.command(key, &change(75.)).is_some());
-        assert!(baseline.command(key, &change(85.)).is_some());
-        assert_eq!(baseline.sync(85), 85); // watch 可以合并中间值。
-        assert!(baseline.pending.is_empty());
+        assert_eq!(baseline.current(), 90);
+        assert_eq!(baseline.sync(90, 0), 90);
+        assert!(change(&mut baseline, 70.).is_some());
+        assert_eq!(baseline.pending.len(), 1);
     }
 }
 
@@ -766,7 +857,7 @@ impl AppView {
                 .settings_slider_baselines
                 .get_mut(&field.key)
                 .expect("slider baseline")
-                .sync(percent);
+                .sync(percent, self.snapshot.settings.last_setting_receipt);
             if slider.read(cx).value() != SliderValue::Single(next as f32) {
                 // set_value 只 notify，不 emit Change；在 render 中取得 Window 后回填。
                 slider.update(cx, |slider, cx| slider.set_value(next as f32, window, cx));
@@ -780,8 +871,10 @@ impl AppView {
                 .step(spec.step as f32)
                 .default_value(percent as f32)
         });
-        self.settings_slider_baselines
-            .insert(field.key.clone(), SettingsSliderBaseline::new(percent));
+        self.settings_slider_baselines.insert(
+            field.key.clone(),
+            SettingsSliderBaseline::new(percent, self.snapshot.settings.last_setting_receipt),
+        );
         let key = field.key.clone();
         // 每个实体仅在创建时订阅一次，沿用 AppView 的 Subscription 生命周期。
         self._subscriptions
@@ -793,13 +886,13 @@ impl AppView {
                     .iter()
                     .flat_map(|section| &section.fields)
                     .any(|field| field.key == key && field.enabled);
-                if enabled
-                    && let Some(command) = this
-                        .settings_slider_baselines
-                        .get_mut(&key)
-                        .and_then(|baseline| baseline.command(&key, event))
-                {
-                    this.command(command); // 复用应用层 300ms 防抖；Release 不强制保存。
+                let bridge = &this.bridge;
+                if enabled && let Some(baseline) = this.settings_slider_baselines.get_mut(&key) {
+                    // 复用应用层 300ms 防抖；Release 不强制保存。
+                    if let Err(error) = baseline.submit(&key, event, |command| bridge.send(command))
+                    {
+                        tracing::error!(%error, "slider command delivery failed");
+                    }
                 }
                 cx.notify(); // 百分比标签跟随本地值，无额外 timer。
             }));

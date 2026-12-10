@@ -23,6 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SETTINGS_DEFAULT_SIZE: (f32, f32) = (840., 595.);
+const SETTINGS_MIN_SIZE: (f32, f32) = (816., 578.);
+const SETTINGS_RATIO: (f32, f32) = (24., 17.);
+
 const KINDS: [WindowKind; 7] = [
     WindowKind::Floating,
     WindowKind::Market,
@@ -625,7 +629,7 @@ fn options(
         WindowKind::Floating if starting => (420., 210.),
         WindowKind::Floating => (760., 280.),
         WindowKind::Market => (1240., 820.),
-        WindowKind::Settings => (960., 680.),
+        WindowKind::Settings => SETTINGS_DEFAULT_SIZE,
         WindowKind::Chart => CHART_WINDOW_DEFAULT_SIZE,
         WindowKind::HoverChart => CHART_WINDOW_MIN_SIZE,
         WindowKind::Constituents => (920., 680.),
@@ -705,6 +709,9 @@ fn options(
                 Some(anchor) => hover_bounds(anchor, bounds.size, available),
                 None => clamp_origin(bounds, available),
             };
+        } else if kind == WindowKind::Settings {
+            bounds.size = settings_size_for_display(bounds.size, available.size);
+            bounds = clamp_origin(bounds, available);
         } else {
             bounds = clamp_bounds(bounds, available);
         }
@@ -715,8 +722,12 @@ fn options(
         // GPUI must open on the same display used for geometry and clamping,
         // including ordinary saved-window restores.
         display_id,
-        window_min_size: matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
-            .then(|| size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1))),
+        window_min_size: if kind == WindowKind::Settings {
+            Some(size(px(SETTINGS_MIN_SIZE.0), px(SETTINGS_MIN_SIZE.1)))
+        } else {
+            matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
+                .then(|| size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1)))
+        },
         // Every myStocks window draws its own header. Hide native controls on
         // macOS/Windows, including the floating window's unwanted close button.
         titlebar: None,
@@ -735,10 +746,7 @@ fn options(
         },
         show: true,
         app_owns_titlebar_drag: true,
-        is_resizable: !matches!(
-            kind,
-            WindowKind::Floating | WindowKind::HoverChart | WindowKind::Settings
-        ),
+        is_resizable: !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
         ..Default::default()
     }
 }
@@ -749,6 +757,22 @@ pub(crate) fn normalize_chart_rect(mut rect: WindowRect) -> WindowRect {
     rect.width = width as f32;
     rect.height = height as f32;
     rect
+}
+
+fn settings_size_for_display(requested: Size<Pixels>, available: Size<Pixels>) -> Size<Pixels> {
+    let constraints = native::SizeConstraints::new(
+        SETTINGS_MIN_SIZE.0,
+        SETTINGS_MIN_SIZE.1,
+        SETTINGS_RATIO.0,
+        SETTINGS_RATIO.1,
+    )
+    .expect("built-in settings size constraints are valid");
+    let available_width: f32 = available.width.into();
+    let available_height: f32 = available.height.into();
+    let width: f32 = requested.width.into();
+    let fitting_width = available_width.min(available_height * SETTINGS_RATIO.0 / SETTINGS_RATIO.1);
+    let (width, height) = constraints.from_width(f64::from(width.min(fitting_width)));
+    size(px(width as f32), px(height as f32))
 }
 
 fn chart_size_for_display(
@@ -935,12 +959,19 @@ fn apply_native_settings(
     if let Err(error) = native_window.apply(&options) {
         tracing::warn!(%error, ?kind, "native window settings failed");
     }
-    let resizable = !matches!(
-        kind,
-        WindowKind::Floating | WindowKind::HoverChart | WindowKind::Settings
-    );
+    let resizable = !matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     if let Err(error) = native_window.configure_decoration(resizable) {
         tracing::warn!(%error, ?kind, "native window decoration setup failed");
+    }
+    if kind == WindowKind::Settings
+        && let Err(error) = native_window.set_size_constraints(
+            SETTINGS_MIN_SIZE.0,
+            SETTINGS_MIN_SIZE.1,
+            SETTINGS_RATIO.0,
+            SETTINGS_RATIO.1,
+        )
+    {
+        tracing::warn!(%error, ?kind, "native settings size constraints failed");
     }
     if matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
         && let Err(error) = native_window.set_size_constraints(
@@ -1200,9 +1231,30 @@ mod display_geometry_tests {
 mod reset_geometry_tests {
     use super::{
         WindowKind, WindowRect, chart_size_for_display, clamp_bounds, clamp_origin,
-        normalize_chart_rect, valid_rect,
+        normalize_chart_rect, settings_size_for_display, valid_rect,
     };
     use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn settings_default_and_display_fit_keep_content_ratio_and_minimum() {
+        let default = size(px(840.), px(595.));
+        assert_eq!(
+            settings_size_for_display(default, size(px(1920.), px(1080.))),
+            default
+        );
+        let minimum = size(px(816.), px(578.));
+        assert_eq!(settings_size_for_display(default, minimum), minimum);
+        assert_eq!(
+            settings_size_for_display(default, size(px(640.), px(480.))),
+            minimum
+        );
+        let enlarged =
+            settings_size_for_display(size(px(1200.), px(850.)), size(px(1024.), px(768.)));
+        let width: f32 = enlarged.width.into();
+        let height: f32 = enlarged.height.into();
+        assert!((width / height - 24. / 17.).abs() < 0.001);
+        assert!(width <= 1024. && height <= 768.);
+    }
 
     #[test]
     fn chart_restore_save_and_display_fit_keep_ratio_and_minimum() {

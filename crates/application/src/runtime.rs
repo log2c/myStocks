@@ -763,7 +763,18 @@ impl Runtime {
     }
 
     async fn command(&mut self, command: UiCommand) {
+        let (command, setting_receipt) = match command {
+            UiCommand::SetSettingWithReceipt {
+                key,
+                value,
+                receipt,
+            } => (UiCommand::SetSetting { key, value }, Some(receipt)),
+            command => (command, None),
+        };
         match command {
+            UiCommand::SetSettingWithReceipt { .. } => {
+                unreachable!("receipt command normalized above")
+            }
             UiCommand::RetryStartup => self.retry_startup(),
             UiCommand::Reload => self.begin_load(),
             UiCommand::WorkOffline => self.work_offline(),
@@ -936,6 +947,10 @@ impl Runtime {
             }
             UiCommand::DismissError => self.state.error = None,
             UiCommand::Quit => self.state.quit = true,
+        }
+        if let Some(receipt) = setting_receipt {
+            // Confirm processing even on rejection/no-op; publish retains this watermark.
+            self.state.settings.last_setting_receipt = receipt;
         }
         self.dirty = true;
     }

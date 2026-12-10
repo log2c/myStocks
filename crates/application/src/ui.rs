@@ -359,6 +359,9 @@ pub struct SettingsView {
     pub status: String,
     #[serde(default)]
     pub notice: Option<SettingsNotice>,
+    /// FIFO setting commands processed by the runtime, including rejected/no-op edits.
+    #[serde(default)]
+    pub last_setting_receipt: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -528,6 +531,12 @@ pub enum UiCommand {
     SetSetting {
         key: String,
         value: Value,
+    },
+    /// Same setting path, with a processing receipt for optimistic slider state.
+    SetSettingWithReceipt {
+        key: String,
+        value: Value,
+        receipt: u64,
     },
     SaveSettings,
     ExportDiagnostics,

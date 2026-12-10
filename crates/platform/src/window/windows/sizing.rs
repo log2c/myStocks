@@ -151,10 +151,11 @@ fn metrics(hwnd: HWND) -> Result<Metrics> {
     let mut outer: RECT = unsafe { std::mem::zeroed() };
     // SAFETY: same RECT representation as above.
     let mut client: RECT = unsafe { std::mem::zeroed() };
-    // SAFETY: hwnd is live on its owner thread; both RECT outputs are initialized.
-    if unsafe { GetWindowRect(hwnd, &mut outer) } == 0
-        || unsafe { GetClientRect(hwnd, &mut client) } == 0
-    {
+    // SAFETY: hwnd is live on its owner thread; outer is initialized output storage.
+    let outer_ok = unsafe { GetWindowRect(hwnd, &mut outer) } != 0;
+    // SAFETY: the same live hwnd and initialized client output; preserve short-circuiting.
+    let client_ok = outer_ok && unsafe { GetClientRect(hwnd, &mut client) } != 0;
+    if !outer_ok || !client_ok {
         return Err(last_error("read window/client size for constraints"));
     }
     // SAFETY: read-only query for the same live window. Do not cache across DPI changes.
@@ -244,13 +245,14 @@ unsafe extern "system" fn subclass(
             return (api.default)(hwnd, message, wparam, lparam);
         }
     }
-    if message == WM_SIZING && lparam != 0 {
-        if let Ok(metrics) = metrics(hwnd) {
-            // SAFETY: WM_SIZING supplies a writable RECT for the duration of dispatch.
-            let rect = unsafe { &mut *(lparam as *mut RECT) };
-            if constrain_rect(rect, wparam as u32, constraints, metrics) {
-                return 1;
-            }
+    if message == WM_SIZING
+        && lparam != 0
+        && let Ok(metrics) = metrics(hwnd)
+    {
+        // SAFETY: WM_SIZING supplies a writable RECT for the duration of dispatch.
+        let rect = unsafe { &mut *(lparam as *mut RECT) };
+        if constrain_rect(rect, wparam as u32, constraints, metrics) {
+            return 1;
         }
     }
     // WM_WINDOWPOSCHANGING is deliberately forwarded unchanged. Forcing a size
@@ -258,21 +260,22 @@ unsafe extern "system" fn subclass(
     // restore are normalized before open; no SetWindowPos occurs in this module.
     // SAFETY: forward with the original arguments and no outstanding state borrow.
     let result = unsafe { (api.default)(hwnd, message, wparam, lparam) };
-    if message == WM_GETMINMAXINFO && lparam != 0 {
-        if let Ok(metrics) = metrics(hwnd) {
-            let (width, height) = constraints.minimum_size();
-            // SAFETY: WM_GETMINMAXINFO supplies a live writable MINMAXINFO. Apply
-            // after GPUI so its original minimum and other fields are preserved.
-            let info = unsafe { &mut *(lparam as *mut MINMAXINFO) };
-            info.ptMinTrackSize.x = info
-                .ptMinTrackSize
-                .x
-                .max(((width * metrics.scale).ceil() as i32).saturating_add(metrics.frame_width));
-            info.ptMinTrackSize.y = info
-                .ptMinTrackSize
-                .y
-                .max(((height * metrics.scale).ceil() as i32).saturating_add(metrics.frame_height));
-        }
+    if message == WM_GETMINMAXINFO
+        && lparam != 0
+        && let Ok(metrics) = metrics(hwnd)
+    {
+        let (width, height) = constraints.minimum_size();
+        // SAFETY: WM_GETMINMAXINFO supplies a live writable MINMAXINFO. Apply
+        // after GPUI so its original minimum and other fields are preserved.
+        let info = unsafe { &mut *(lparam as *mut MINMAXINFO) };
+        info.ptMinTrackSize.x = info
+            .ptMinTrackSize
+            .x
+            .max(((width * metrics.scale).ceil() as i32).saturating_add(metrics.frame_width));
+        info.ptMinTrackSize.y = info
+            .ptMinTrackSize
+            .y
+            .max(((height * metrics.scale).ceil() as i32).saturating_add(metrics.frame_height));
     }
     result
 }
@@ -355,28 +358,26 @@ mod tests {
         assert!(!hwnd.is_null());
         let owned = OwnedWindow(hwnd);
         let before = DROPPED.with(|count| count.get());
-        // SAFETY: test-created live HWND; Window validates ownership again.
-        let window = unsafe { Window::new(hwnd) }.unwrap();
-        window
-            .set_size_constraints(SizeConstraints::new(540., 340., 27., 17.).unwrap())
-            .unwrap();
-        let mut first = 0;
         let api = subclass_api().unwrap();
-        // SAFETY: live owner-thread HWND and valid output pointer.
-        assert_ne!(
-            unsafe { (api.get)(hwnd, Some(subclass), SUBCLASS_ID, &mut first) },
-            0
-        );
-        window
-            .set_size_constraints(SizeConstraints::new(600., 400., 3., 2.).unwrap())
-            .unwrap();
-        drop(window);
+        let first = {
+            // SAFETY: test-created live HWND; Window validates ownership again.
+            let window = unsafe { Window::new(hwnd) }.unwrap();
+            window
+                .set_size_constraints(SizeConstraints::new(540., 340., 27., 17.).unwrap())
+                .unwrap();
+            let mut first = 0;
+            // SAFETY: live owner-thread HWND and valid output pointer.
+            let installed = unsafe { (api.get)(hwnd, Some(subclass), SUBCLASS_ID, &mut first) };
+            assert_ne!(installed, 0);
+            window
+                .set_size_constraints(SizeConstraints::new(600., 400., 3., 2.).unwrap())
+                .unwrap();
+            first
+        };
         let mut second = 0;
-        // SAFETY: dropping a borrow does not destroy/unhook the owned HWND.
-        assert_ne!(
-            unsafe { (api.get)(hwnd, Some(subclass), SUBCLASS_ID, &mut second) },
-            0
-        );
+        // SAFETY: ending the wrapper's scope does not destroy/unhook the owned HWND.
+        let installed = unsafe { (api.get)(hwnd, Some(subclass), SUBCLASS_ID, &mut second) };
+        assert_ne!(installed, 0);
         assert_eq!(first, second);
         let metrics = metrics(hwnd).unwrap();
         let mut rect = RECT {
@@ -386,17 +387,15 @@ mod tests {
             bottom: 0,
         };
         // SAFETY: WM_SIZING synchronously borrows this writable RECT.
-        assert_eq!(
-            unsafe {
-                SendMessageW(
-                    hwnd,
-                    WM_SIZING,
-                    WMSZ_TOPLEFT as usize,
-                    (&mut rect as *mut RECT) as isize,
-                )
-            },
-            1
-        );
+        let sizing_result = unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SIZING,
+                WMSZ_TOPLEFT as usize,
+                (&mut rect as *mut RECT) as isize,
+            )
+        };
+        assert_eq!(sizing_result, 1);
         assert_eq!((rect.right, rect.bottom), (0, 0));
         assert!(
             rect.right - rect.left - metrics.frame_width >= (600. * metrics.scale).ceil() as i32
@@ -428,10 +427,8 @@ mod tests {
         assert!(
             std::thread::spawn(move || {
                 // SAFETY: HWND remains live until join; validation must reject this thread.
-                matches!(
-                    unsafe { Window::new(foreign as HWND) },
-                    Err(Error::WrongThread { .. })
-                )
+                let result = unsafe { Window::new(foreign as HWND) };
+                matches!(result, Err(Error::WrongThread { .. }))
             })
             .join()
             .unwrap()

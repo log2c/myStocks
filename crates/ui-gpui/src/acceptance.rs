@@ -283,7 +283,9 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Floating, "floating.png", 480., 220.),
         (WindowKind::Market, "market.png", 1240., 820.),
         (WindowKind::Market, "market-narrow.png", 960., 760.),
-        (WindowKind::Settings, "settings.png", 960., 680.),
+        (WindowKind::Settings, "settings.png", 840., 595.),
+        (WindowKind::Settings, "settings-minimum.png", 816., 578.),
+        (WindowKind::Settings, "settings-enlarged.png", 1080., 765.),
         (WindowKind::Settings, "settings-scrollbars.png", 960., 680.),
         (WindowKind::Chart, "chart.png", 810., 510.),
         (WindowKind::Chart, "chart-minimum.png", 540., 340.),
@@ -700,7 +702,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     UiCommand::MutateWatchlist(WatchMutation::SetGroupMembers { group, codes, checked: true })
                     if group == "滚动分组 39" && codes == &["scroll-47"])));
             }
-            WindowKind::Settings => {
+            WindowKind::Settings if filename == "settings.png" => {
                 cx.update_window(handle, |_, window, cx| {
                     window.click("refresh.debug_ignore_trading_time", cx)
                 })?;
@@ -771,6 +773,51 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 assert!(
                     commands.try_recv().is_err(),
                     "programmatic snapshot must not submit or save"
+                );
+                cx.update_window(handle, |_, window, cx| {
+                    use gpui_kit::component::slider::{SliderEvent, SliderValue};
+                    let slider = view.read(cx).settings_sliders["appearance.opacity"].clone();
+                    slider.update(cx, |slider, cx| {
+                        slider.set_value(70., window, cx);
+                        cx.emit(SliderEvent::Change(SliderValue::Single(70.)));
+                        cx.emit(SliderEvent::Change(SliderValue::Single(70.)));
+                        cx.emit(SliderEvent::Release(SliderValue::Single(70.)));
+                    });
+                })?;
+                let UiCommand::SetSettingWithReceipt {
+                    key,
+                    value,
+                    receipt,
+                } = commands.try_recv()?
+                else {
+                    panic!("slider must submit with a processing receipt");
+                };
+                assert_eq!(key, "appearance.opacity");
+                assert_eq!(value, serde_json::json!(0.7));
+                assert!(receipt > 0);
+                assert!(
+                    commands.try_recv().is_err(),
+                    "duplicate Change and Release must not submit"
+                );
+                cx.update_window(handle, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        let mut next = (*view.snapshot).clone();
+                        next.settings.last_setting_receipt = receipt;
+                        let field = next
+                            .settings
+                            .sections
+                            .iter_mut()
+                            .flat_map(|section| &mut section.fields)
+                            .find(|field| field.key == "appearance.opacity")
+                            .unwrap();
+                        field.value = serde_json::json!(0.7);
+                        view.set_snapshot(Arc::new(next), cx);
+                    });
+                    window.render_frame(cx);
+                })?;
+                assert!(
+                    commands.try_recv().is_err(),
+                    "receipt snapshot must not resubmit"
                 );
                 cx.update_window(handle, |_, window, cx| window.click("nav-network", cx))?;
                 // 直接修改输入实体，刻意不触发 Enter/Blur，以验证按钮自身 flush。
