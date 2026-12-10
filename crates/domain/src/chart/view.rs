@@ -116,10 +116,10 @@ pub fn pinch_zoom_factor(magnification: f64) -> f64 {
     }
 }
 pub fn candle_width(slot: f64) -> f64 {
-    if slot.is_finite() {
-        (slot * 0.7).clamp(1.0, 24.0)
+    if slot.is_finite() && slot > 0.0 {
+        (slot * 0.7).max(1.0).min(slot)
     } else {
-        1.0
+        0.0
     }
 }
 pub fn candle_body_filled(style: &str, open: Option<f64>, close: Option<f64>) -> bool {

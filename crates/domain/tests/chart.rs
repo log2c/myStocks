@@ -209,7 +209,23 @@ fn view_pan_zoom_and_refresh_preserve_loaded_history_and_anchor() {
     near(pinch_zoom_factor(10.0), 0.9);
     near(pinch_zoom_factor(-10.0), 1.0 / 0.9);
     near(candle_width(8.0), 5.6);
-    assert_eq!(candle_width(80.0), 24.0);
+    assert_eq!(candle_width(80.0), 56.0);
+}
+
+#[test]
+fn candle_bodies_scale_with_slots_without_overlapping_dense_neighbors() {
+    for slot in [2.0, 8.0, 40.0, 80.0, 160.0] {
+        near(candle_width(slot) / slot, 0.7);
+        near((slot - candle_width(slot)) / slot, 0.3);
+    }
+    for slot in [0.001, 0.25, 0.75, 1.0, 1.25] {
+        let width = candle_width(slot);
+        assert!(width > 0.0 && width <= slot);
+        near(width, (slot * 0.7).max(1.0).min(slot));
+    }
+    for slot in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(candle_width(slot), 0.0);
+    }
 }
 
 #[test]

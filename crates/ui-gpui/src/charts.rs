@@ -14,6 +14,57 @@ use mystocks_application::ui::{
 };
 use mystocks_domain::{ViewWindow, moving_average_values};
 
+const PLOT_SIDE: f32 = 55.;
+
+/// Canvas-local coordinates shared by candle painting and input.
+#[derive(Clone, Copy, Debug)]
+struct CandleGeometry {
+    view: ViewWindow,
+    width: f32,
+    slot: f32,
+}
+
+impl CandleGeometry {
+    fn new(canvas_width: f32, view: ViewWindow) -> Option<Self> {
+        let width = canvas_width - 2. * PLOT_SIDE;
+        if !width.is_finite() || width <= 0. || view.count == 0 {
+            return None;
+        }
+        Some(Self {
+            view,
+            width,
+            slot: width / view.count as f32,
+        })
+    }
+
+    fn center(self, index: usize) -> f32 {
+        PLOT_SIDE + self.slot * ((index - self.view.start) as f32 + 0.5)
+    }
+
+    fn body_width(self) -> f32 {
+        mystocks_domain::candle_width(f64::from(self.slot)) as f32
+    }
+
+    fn hit_index(self, x: f32) -> Option<usize> {
+        if !x.is_finite() || x < PLOT_SIDE || x > PLOT_SIDE + self.width {
+            return None;
+        }
+        Some(self.view.start + (((x - PLOT_SIDE) / self.slot) as usize).min(self.view.count - 1))
+    }
+
+    // Zooming on an axis clamps to the plot edge; hover hit testing does not.
+    fn zoom_anchor(self, x: f32) -> Option<f64> {
+        x.is_finite().then(|| {
+            self.view.start as f64
+                + f64::from(((x - PLOT_SIDE) / self.width).clamp(0., 1.)) * self.view.count as f64
+        })
+    }
+
+    fn pan_bars(self, delta: f32) -> f64 {
+        f64::from(delta) / f64::from(self.width) * self.view.count as f64
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ChartState {
     pub view: ViewWindow,
@@ -274,10 +325,10 @@ impl AppView {
                     if let Some((origin, view)) = this.chart_state.drag {
                         let width: f32 = this.chart_state.bounds.size.width.into();
                         let delta: f32 = (origin.x - event.position.x).into();
-                        if width > 0. {
+                        if let Some(geometry) = CandleGeometry::new(width, view) {
                             this.chart_state.view = view.pan(
                                 this.current_chart().candles.len(),
-                                f64::from(delta / width) * view.count as f64,
+                                geometry.pan_bars(delta),
                                 this.current_chart().style.default_count.clamp(1, 5),
                             );
                             this.chart_state.touched = true;
@@ -340,9 +391,12 @@ impl AppView {
                         let bounds = this.chart_state.bounds;
                         let width: f32 = bounds.size.width.into();
                         let offset: f32 = (event.position.x - bounds.origin.x).into();
-                        let anchor = this.chart_state.view.start as f64
-                            + f64::from((offset / width.max(1.)).clamp(0., 1.))
-                                * this.chart_state.view.count as f64;
+                        let Some(anchor) = CandleGeometry::new(width, this.chart_state.view)
+                            .and_then(|geometry| geometry.zoom_anchor(offset))
+                        else {
+                            this.chart_state.wheel = 0.;
+                            return;
+                        };
                         let factor = 0.85_f64.powf(f64::from(this.chart_state.wheel));
                         this.chart_state.wheel = 0.;
                         this.chart_state.view = this.chart_state.view.zoom(
@@ -366,9 +420,11 @@ impl AppView {
                     let bounds = this.chart_state.bounds;
                     let width: f32 = bounds.size.width.into();
                     let offset: f32 = (event.position.x - bounds.origin.x).into();
-                    let anchor = this.chart_state.view.start as f64
-                        + f64::from(((offset - 55.) / (width - 110.).max(1.)).clamp(0., 1.))
-                            * this.chart_state.view.count as f64;
+                    let Some(anchor) = CandleGeometry::new(width, this.chart_state.view)
+                        .and_then(|geometry| geometry.zoom_anchor(offset))
+                    else {
+                        return;
+                    };
                     let factor = mystocks_domain::pinch_zoom_factor(f64::from(event.delta));
                     this.chart_state.view =
                         this.chart_state.view.zoom(total, anchor, factor, minimum);
@@ -830,11 +886,9 @@ fn nearest_candle(chart: &ChartView, state: &ChartState, position: Point<Pixels>
     }
     let width: f32 = state.bounds.size.width.into();
     let x: f32 = (position.x - state.bounds.origin.x).into();
-    let fraction = ((x - 55.) / (width - 110.).max(1.)).clamp(0., 0.9999);
-    Some(
-        (state.view.start + (fraction * state.view.count as f32) as usize)
-            .min(chart.candles.len() - 1),
-    )
+    CandleGeometry::new(width, state.view)?
+        .hit_index(x)
+        .filter(|index| *index < chart.candles.len())
 }
 
 fn price_axis_range(
@@ -874,8 +928,8 @@ fn paint_chart(
     let origin = bounds.origin;
     let width: f32 = bounds.size.width.into();
     let height: f32 = bounds.size.height.into();
-    let x0 = origin.x + px(55.);
-    let x1 = origin.x + px(width - 55.);
+    let x0 = origin.x + px(PLOT_SIDE);
+    let x1 = origin.x + px(width - PLOT_SIDE);
     let y0 = origin.y + px(15.);
     let y1 = origin.y + px((height * 0.76 - 20.).max(30.));
     let vol_top = y1 + px(20.);
@@ -1075,9 +1129,11 @@ fn paint_chart(
             }
         }
     } else {
-        let count = bars.len().max(1);
-        let slot = plot_width / count as f32;
-        let body_width = (slot * 0.7).clamp(1., 24.);
+        let Some(geometry) = CandleGeometry::new(width, state.view) else {
+            return;
+        };
+        let slot = geometry.slot;
+        let body_width = geometry.body_width();
         let max_volume = bars
             .iter()
             .map(|bar| bar.volume)
@@ -1124,7 +1180,7 @@ fn paint_chart(
             }
         }
         for (index, bar) in bars.iter().enumerate() {
-            let x = x0 + px(slot * (index as f32 + 0.5));
+            let x = origin.x + px(geometry.center(state.view.start + index));
             let color: Hsla = rgba(if bar.close >= bar.open {
                 chart.style.up
             } else {
@@ -1205,7 +1261,7 @@ fn paint_chart(
                 (extrema.low_index, extrema.low, false),
             ] {
                 if let (Some(index), Some(value)) = (index, value) {
-                    let anchor_x = x0 + px(slot * ((index - state.view.start) as f32 + 0.5));
+                    let anchor_x = origin.x + px(geometry.center(index));
                     let anchor_y = y(value);
                     let right_side = anchor_x < x0 + px(plot_width / 2.);
                     let label_x = if right_side {
@@ -1255,7 +1311,10 @@ fn paint_chart(
                 .enumerate()
             {
                 if let Some(value) = value {
-                    let at = point(x0 + px(slot * (index as f32 + 0.5)), y(*value));
+                    let at = point(
+                        origin.x + px(geometry.center(state.view.start + index)),
+                        y(*value),
+                    );
                     if let Some(last) = previous {
                         line(window, last, at, color, 1.);
                     }
@@ -1268,7 +1327,7 @@ fn paint_chart(
         if let Some(position) = state.hover
             && let Some(index) = nearest_candle(chart, state, position)
         {
-            let x = x0 + px(slot * ((index - state.view.start) as f32 + 0.5));
+            let x = origin.x + px(geometry.center(index));
             line(
                 window,
                 point(x, y0),
@@ -1542,6 +1601,71 @@ mod tests {
         chart_period_labels, price_axis_range, timeline_data_range, timeline_price_extrema,
     };
     use mystocks_application::ui::{TimelinePoint, WindowKind};
+
+    #[test]
+    fn candle_geometry_shares_centers_hits_and_plot_anchors() {
+        let view = super::ViewWindow {
+            start: 20,
+            count: 10,
+        };
+        let geometry = super::CandleGeometry::new(910., view).unwrap();
+        assert_eq!(geometry.width, 800.);
+        assert_eq!(geometry.slot, 80.);
+        assert_eq!(geometry.body_width(), 56.);
+        for index in view.start..view.end() {
+            let center = geometry.center(index);
+            assert_eq!(geometry.hit_index(center), Some(index));
+            let anchor = geometry.zoom_anchor(center).unwrap();
+            assert!((anchor - (index as f64 + 0.5)).abs() < 1e-5);
+        }
+        assert_eq!(geometry.center(20), 95.);
+        assert_eq!(geometry.center(29), 815.);
+        assert_eq!(geometry.hit_index(55.), Some(20));
+        assert_eq!(geometry.hit_index(855.), Some(29));
+        for x in [0., 54., 856., 910., f32::NAN, f32::INFINITY] {
+            assert_eq!(geometry.hit_index(x), None);
+        }
+        assert_eq!(geometry.zoom_anchor(0.), Some(20.));
+        assert_eq!(geometry.zoom_anchor(910.), Some(30.));
+        assert_eq!(geometry.zoom_anchor(f32::NAN), None);
+        assert_eq!(geometry.pan_bars(80.), 1.);
+        assert_eq!(geometry.pan_bars(-80.), -1.);
+
+        let zoomed = view.zoom(100, geometry.zoom_anchor(255.).unwrap(), 0.6, 1);
+        let after = super::CandleGeometry::new(910., zoomed).unwrap();
+        assert_eq!(
+            zoomed,
+            super::ViewWindow {
+                start: 21,
+                count: 6
+            }
+        );
+        assert_eq!(geometry.hit_index(255.), Some(22));
+        assert_eq!(after.hit_index(255.), Some(22));
+        assert!((after.zoom_anchor(255.).unwrap() - 22.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn candle_geometry_rejects_empty_plots_and_keeps_dense_bodies_in_slots() {
+        let view = super::ViewWindow {
+            start: 0,
+            count: 1000,
+        };
+        for width in [0., 55., 110., f32::NAN, f32::INFINITY] {
+            assert!(super::CandleGeometry::new(width, view).is_none());
+        }
+        assert!(super::CandleGeometry::new(910., super::ViewWindow::default()).is_none());
+        let geometry = super::CandleGeometry::new(610., view).unwrap();
+        assert_eq!(geometry.slot, 0.5);
+        assert_eq!(geometry.body_width(), 0.5);
+        for index in 0..999 {
+            assert_eq!(geometry.hit_index(geometry.center(index)), Some(index));
+            assert!(
+                geometry.center(index) + geometry.body_width() / 2.
+                    <= geometry.center(index + 1) - geometry.body_width() / 2.
+            );
+        }
+    }
 
     #[test]
     fn compact_chart_layout_uses_strict_size_thresholds_and_keeps_window_kind() {
