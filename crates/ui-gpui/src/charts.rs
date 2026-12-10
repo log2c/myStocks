@@ -710,10 +710,11 @@ fn chart_cost_summary(chart: &ChartView, price: Option<f64>) -> Stateful<Div> {
         )
 }
 
-/// Timeline header metrics in display order. Labels stay white; each value is
-/// toned by its own rule: `最高`/`开盘` by whether they exceed yesterday's
-/// close, `最低` by whether it falls below it, and `均价` by the average line
-/// color so the row agrees with the plotted curve.
+/// Timeline header metrics in display order. Labels stay white. `最高`、`最低`
+/// 与 `开盘` all compare against yesterday's close: above uses the configured
+/// rising color, below the falling color, and an exact match stays white. When
+/// no usable previous close exists, today's open becomes that baseline.
+/// `均价` keeps the average line color so the row agrees with the plotted curve.
 fn timeline_summary_metrics(chart: &ChartView) -> Vec<(&'static str, String, u32)> {
     let (high, low) = timeline_price_extrema(chart);
     let open = chart
@@ -725,15 +726,24 @@ fn timeline_summary_metrics(chart: &ChartView) -> Vec<(&'static str, String, u32
     let pre_close = chart
         .pre_close
         .filter(|value| value.is_finite() && *value > 0.);
-    let against_pre_close = |value: Option<f64>| match (value, pre_close) {
-        (Some(value), Some(close)) if value > close => UP,
-        (Some(value), Some(close)) if value < close => DOWN,
-        _ => MUTED,
+    let baseline = pre_close.or(open);
+    let against_baseline = |value: Option<f64>| match (value, baseline) {
+        (Some(value), Some(base)) => {
+            let delta = value - base;
+            if delta.abs() <= base.abs() * 1e-9 {
+                0xffffff
+            } else if delta > 0. {
+                chart.style.up
+            } else {
+                chart.style.down
+            }
+        }
+        _ => 0xffffff,
     };
     vec![
-        ("最高", number(high, 3), against_pre_close(high)),
-        ("最低", number(low, 3), against_pre_close(low)),
-        ("开盘", number(open, 3), against_pre_close(open)),
+        ("最高", number(high, 3), against_baseline(high)),
+        ("最低", number(low, 3), against_baseline(low)),
+        ("开盘", number(open, 3), against_baseline(open)),
         ("均价", number(average, 3), chart.style.average),
     ]
 }
@@ -2396,8 +2406,8 @@ mod tests {
     }
 
     #[test]
-    fn timeline_summary_is_one_ordered_row_toned_by_each_metric_rule() {
-        let chart = ChartView {
+    fn timeline_summary_tones_each_price_against_the_previous_close() {
+        let mut chart = ChartView {
             timeline: vec![
                 TimelinePoint {
                     price: 10.5,
@@ -2417,27 +2427,34 @@ mod tests {
         assert_eq!(
             super::timeline_summary_metrics(&chart),
             vec![
-                ("最高", "11.000".into(), crate::components::UP),
-                ("最低", "9.900".into(), crate::components::DOWN),
-                ("开盘", "10.500".into(), crate::components::UP),
+                ("最高", "11.000".into(), chart.style.up),
+                ("最低", "9.900".into(), chart.style.down),
+                ("开盘", "10.500".into(), chart.style.up),
                 ("均价", "10.200".into(), chart.style.average),
             ]
         );
-        // Without a usable previous close the comparisons stay neutral but the
-        // average still borrows the line color.
-        let mut chart = chart;
-        chart.pre_close = Some(f64::NAN);
+        // A value exactly at the previous close stays white.
+        chart.timeline_high = Some(10.);
+        chart.timeline_low = Some(10.);
         let metrics = super::timeline_summary_metrics(&chart);
-        assert_eq!(
-            metrics.iter().map(|(label, ..)| *label).collect::<Vec<_>>(),
-            ["最高", "最低", "开盘", "均价"]
-        );
-        assert!(
-            metrics[..3]
-                .iter()
-                .all(|(_, _, color)| *color == crate::components::MUTED)
-        );
-        assert_eq!(metrics[3].2, chart.style.average);
+        assert_eq!(metrics[0].2, 0xffffff);
+        assert_eq!(metrics[1].2, 0xffffff);
+        // Without a usable previous close today's open becomes the baseline:
+        // 最高 above, 最低 below, 开盘 level with itself.
+        for pre_close in [None, Some(f64::NAN), Some(0.)] {
+            chart.pre_close = pre_close;
+            chart.timeline_high = Some(11.);
+            chart.timeline_low = Some(9.9);
+            let metrics = super::timeline_summary_metrics(&chart);
+            assert_eq!(
+                metrics.iter().map(|(label, ..)| *label).collect::<Vec<_>>(),
+                ["最高", "最低", "开盘", "均价"]
+            );
+            assert_eq!(metrics[0].2, chart.style.up, "{pre_close:?}");
+            assert_eq!(metrics[1].2, chart.style.down, "{pre_close:?}");
+            assert_eq!(metrics[2].2, 0xffffff, "{pre_close:?}");
+            assert_eq!(metrics[3].2, chart.style.average, "{pre_close:?}");
+        }
     }
 
     #[test]
