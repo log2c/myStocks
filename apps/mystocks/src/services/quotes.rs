@@ -4,6 +4,23 @@ use mystocks_tdx::{
 };
 use std::collections::{BTreeSet, HashSet};
 
+/// 旧版大盘底部固定指数清单。单独加入行情请求，不写入用户的 watch/indexes 配置。
+pub(super) const MARKET_INDEX_PRESETS: [(&str, &str); 13] = [
+    ("tdx:main:1:000001", "上证指数"),
+    ("tdx:main:0:399001", "深证成指"),
+    ("tdx:main:0:399006", "创业板指"),
+    ("tdx:main:1:000680", "科创综指"),
+    ("tdx:ex:27:HSI", "恒生指数"),
+    ("tdx:ex:27:HZ5017", "恒生科技"),
+    ("tdx:ex:10:USDCNH", "美元/人民币"),
+    ("tdx:ex:12:A_IXIC", "纳斯达克综合"),
+    ("tdx:ex:74:DJIA", "道琼斯BuyWrite"),
+    ("tdx:main:1:880003", "平均股价"),
+    ("tdx:ex:30:AUL8", "黄金主连"),
+    ("tdx:ex:12:CNY0", "富时A50期指连续"),
+    ("tdx:ex:17:BZ00W", "布油金融主连"),
+];
+
 impl Services {
     pub(super) async fn fetch_quotes(
         &self,
@@ -20,6 +37,15 @@ impl Services {
             originals
                 .entry(mapping::symbol(&item.security)?)
                 .or_insert_with(|| item.clone());
+        }
+        // 大盘窗口使用旧版固定的 13 指数，不改变用户自选指数配置。
+        for (code, name) in MARKET_INDEX_PRESETS {
+            let security = SecurityId::parse(code)
+                .map_err(|error| ServiceError::new(format!("大盘指数代码无效：{error}")))?;
+            let symbol = mapping::symbol(&security)?;
+            originals
+                .entry(symbol)
+                .or_insert_with(|| WatchItem::new(security, name));
         }
         let symbols: Vec<_> = originals.keys().cloned().collect();
         let include_breadth = config.chart.market_breadth_enabled;

@@ -6,7 +6,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mystocks_application::ui::{Tone, UiBridge, UiCommand, WindowKind};
+use mystocks_application::ui::{UiBridge, UiCommand, WindowKind};
 
 pub(crate) const BG: u32 = 0x0c111b;
 pub(crate) const PANEL: u32 = 0x121a27;
@@ -16,17 +16,6 @@ pub(crate) const MUTED: u32 = 0x8999b1;
 pub(crate) const ACCENT: u32 = 0x609bff;
 pub(crate) const UP: u32 = 0xf56c76;
 pub(crate) const DOWN: u32 = 0x38c99b;
-
-pub(crate) fn tone_color(tone: Tone, _: &App) -> Hsla {
-    rgb(match tone {
-        Tone::Up => UP,
-        Tone::Down => DOWN,
-        Tone::Warning => 0xe5b667,
-        Tone::Muted => MUTED,
-        Tone::Neutral => TEXT,
-    })
-    .into()
-}
 
 pub(crate) fn price_color(value: Option<f64>) -> Hsla {
     rgb(match value {

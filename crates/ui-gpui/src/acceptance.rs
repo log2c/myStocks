@@ -196,6 +196,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         limit_down: Some(12),
         turnover: Some(1.36e12),
         previous_turnover: Some(1.21e12),
+        turnover_change: Some(1.5e11),
         forecast: Some(1.68e12),
         updated_at: "渲染测试夹具 · 非实时行情".into(),
     };
@@ -214,6 +215,8 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             name: "半导体".into(),
             pct: Some(3.42),
             net_inflow: Some(2.7e9),
+            year_pct: Some(28.6),
+            tags: vec!["板块不应显示此标签".into()],
             board: true,
             ..RankedRow::default()
         },
@@ -227,10 +230,11 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         },
     ];
     snapshot.market.indexes = vec![
+        // 故意乱序且缺九项，验证按固定代码/名称落位而非数组下标。
+        fixture_quote("tdx:main:1:000680", "科创综指", 986.25, 1.14, true),
+        fixture_quote("tdx:main:0:399006", "创业板指", 2165.48, -0.26, true),
         snapshot.rows[0].clone(),
         fixture_quote("tdx:main:0:399001", "深证成指", 10420.16, 0.38, true),
-        fixture_quote("tdx:main:0:399006", "创业板指", 2165.48, -0.26, true),
-        fixture_quote("tdx:main:1:000688", "科创50", 986.25, 1.14, true),
     ];
     snapshot.market.hot_hour = vec![RankedRow {
         code: "tdx:main:1:600519".into(),
@@ -239,10 +243,31 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         pct: Some(-0.83),
         heat: Some(6578.0),
         market_cap: Some(1.8e12),
+        tags: vec!["白酒".into(), "机构重仓".into()],
         watched: true,
         ..RankedRow::default()
     }];
     snapshot.market.hot_day = snapshot.market.hot_hour.clone();
+    snapshot.market.concepts = snapshot.market.sectors.clone();
+    snapshot.market.distribution = [(-10, 12), (-5, 400), (0, 184), (5, 620), (10, 68)]
+        .into_iter()
+        .map(|(pct, count)| DistributionBucket {
+            label: format!("{pct}%"),
+            count,
+        })
+        .collect();
+    snapshot.market.limit_up = vec![LimitPoolRow {
+        code: "tdx:main:1:600519".into(),
+        name: "贵州茅台".into(),
+        pct: Some(10.),
+        ..LimitPoolRow::default()
+    }];
+    snapshot.market.limit_down = vec![LimitPoolRow {
+        code: "tdx:main:0:000001".into(),
+        name: "平安银行".into(),
+        pct: Some(-10.),
+        ..LimitPoolRow::default()
+    }];
     snapshot.chart = ChartView {
         code: "tdx:main:1:600519".into(),
         name: "贵州茅台".into(),
@@ -281,8 +306,13 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
     snapshot.hover_chart = snapshot.chart.clone();
     for (kind, filename, width, height) in [
         (WindowKind::Floating, "floating.png", 480., 220.),
-        (WindowKind::Market, "market.png", 1240., 820.),
-        (WindowKind::Market, "market-narrow.png", 960., 760.),
+        (WindowKind::Market, "market.png", 860., 715.),
+        (WindowKind::Market, "market-narrow.png", 860., 715.),
+        (WindowKind::Market, "market-enlarged.png", 1032., 858.),
+        (WindowKind::Market, "market-distribution.png", 860., 715.),
+        (WindowKind::Market, "market-pools.png", 860., 715.),
+        (WindowKind::Market, "market-heat.png", 860., 715.),
+        (WindowKind::Market, "market-empty.png", 860., 715.),
         (WindowKind::Settings, "settings.png", 840., 595.),
         (WindowKind::Settings, "settings-minimum.png", 816., 578.),
         (WindowKind::Settings, "settings-enlarged.png", 1080., 765.),
@@ -316,6 +346,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         });
         let mut scenario = snapshot.clone();
         match filename {
+            "market-empty.png" => scenario.market = MarketView::default(),
             "settings-scrollbars.png" => {
                 // 独立长列表，不改变 settings.png 的三股票事件夹具。
                 scenario.settings.watchlist = (0..48)
@@ -453,6 +484,14 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 cx,
                 move |window, cx| {
                     let view = cx.new(|cx| AppView::new(kind, bridge, state, window, cx));
+                    if kind == WindowKind::Market {
+                        view.update(cx, |view, _| match filename {
+                            "market-distribution.png" => view.market_tab = 1,
+                            "market-pools.png" => view.market_tab = 2,
+                            "market-heat.png" => view.rank_tab = 2,
+                            _ => {}
+                        });
+                    }
                     crate::windows::bind_window_close(&view, window, cx);
                     view
                 },
@@ -490,6 +529,85 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         window.try_find("chart-quote-age").is_none(),
                         "{filename}: K line must omit quote age even with API timestamp"
                     );
+                }
+            })?;
+        }
+        if kind == WindowKind::Market {
+            cx.update_window(handle, |_, window, _| {
+                let header = window.find("market-header").bounds();
+                assert!((header.size.height - px(28.)).abs() < px(1.));
+                assert!(
+                    (window.find("market-title").bounds().center().x - px(width / 2.)).abs()
+                        < px(1.)
+                );
+                assert!(window.find("market-updated").visible());
+                assert!(window.find("window-refresh").visible());
+                assert!(window.find("window-close").visible());
+                assert!(window.try_find("window-settings").is_none());
+                assert!(window.try_find("market-content-scroll").is_none());
+                let left = window.find("market-left").bounds();
+                let right = window.find("market-ranking").bounds();
+                assert!((left.size.width - right.size.width).abs() < px(1.));
+                assert!((right.origin.x - left.right() - px(18.)).abs() < px(1.));
+                assert!((left.origin.y - right.origin.y).abs() < px(1.));
+                assert!((left.bottom() - right.bottom()).abs() < px(1.));
+                let summary = window.find("market-summary").bounds();
+                assert!((summary.size.height - left.size.height * 0.39).abs() < px(1.));
+                let breadth = window.find("market-breadth").bounds();
+                assert!((breadth.origin.y - summary.bottom() - px(10.)).abs() < px(1.));
+                let grid = window.find("market-index-grid").bounds();
+                assert!((grid.size.height - px(142.)).abs() < px(1.));
+                assert!((grid.origin.y - right.bottom() - px(14.)).abs() < px(1.));
+                assert!(grid.bottom() <= px(height - 15.));
+                let first = window.find(("market-index", 0usize)).bounds();
+                for slot in 0..14usize {
+                    let cell = window.find(("market-index", slot)).bounds();
+                    assert!(window.find(("market-index", slot)).visible());
+                    assert!((cell.size.width - first.size.width).abs() < px(1.));
+                    assert!((cell.size.height - px(58.)).abs() < px(1.));
+                    assert!(
+                        (cell.origin.x
+                            - first.origin.x
+                            - (first.size.width + px(6.)) * (slot % 7) as f32)
+                            .abs()
+                            < px(1.)
+                    );
+                    assert!(
+                        (cell.origin.y - first.origin.y - px(64.) * (slot / 7) as f32).abs()
+                            < px(1.)
+                    );
+                    assert!(cell.right() <= grid.right() && cell.bottom() <= grid.bottom());
+                    if slot < 13 {
+                        assert!(window.find(("market-index-name", slot)).visible());
+                        assert!(window.find(("market-index-price", slot)).visible());
+                        assert!(window.find(("market-index-change", slot)).visible());
+                    }
+                }
+                assert!(window.try_find(("market-index-name", 13usize)).is_none());
+                if filename == "market-heat.png" {
+                    assert!(
+                        (window.find(("heat-card", 0usize)).bounds().size.height - px(50.)).abs()
+                            < px(1.)
+                    );
+                    assert!(window.find(("heat-tags", 0usize)).visible());
+                    assert!(window.find(("heat-watch", 0usize)).visible());
+                    assert!(window.try_find(("rank-sort", 2usize)).is_none());
+                } else if filename != "market-empty.png" {
+                    assert!(
+                        (window.find(("rank-row", 0usize)).bounds().size.height - px(22.)).abs()
+                            < px(1.)
+                    );
+                    assert!(window.find(("rank-sort", 2usize)).visible());
+                    assert!(window.find(("rank-sort", 3usize)).visible());
+                    assert!(window.try_find(("rank-watch", 0usize)).is_none());
+                    assert!(window.try_find(("heat-tags", 0usize)).is_none());
+                }
+                if filename == "market-pools.png" {
+                    let up = window.find("limit-up-scroll").bounds();
+                    let down = window.find("limit-down-scroll").bounds();
+                    assert!(up.origin.x < down.origin.x);
+                    assert!((up.origin.y - down.origin.y).abs() < px(1.));
+                    assert!(up.size.height > px(0.) && down.size.height > px(0.));
                 }
             })?;
         }
@@ -1201,15 +1319,58 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         cx.notify();
                     });
                     window.render_frame(cx);
-                    window.click("limit-down-tab", cx);
-                    assert!(view.read(cx).market_limit_down);
+                    // 旧版涨跌停池是左右两列并排，不再有切换按钮；两列同时渲染。
+                    let up = window.find("limit-up-scroll").bounds();
+                    let down = window.find("limit-down-scroll").bounds();
+                    assert!(up.origin.x < down.origin.x);
+                    assert!((up.origin.y - down.origin.y).abs() < px(1.));
+                    window.click(("limit-up-scroll", 0usize), cx);
+                    window.click(("limit-down-scroll", 0usize), cx);
+                    assert_eq!(view.read(cx).market_tab, 2);
                     assert_eq!(view.read(cx).sort_column, 2);
                     assert!(!view.read(cx).sort_desc);
-                    window.render_frame(cx);
-                    window.click("limit-up-tab", cx);
-                    assert!(!view.read(cx).market_limit_down);
-                    assert_eq!(view.read(cx).sort_column, 2);
                 })?;
+                let pool_commands: Vec<_> =
+                    std::iter::from_fn(|| commands.try_recv().ok()).collect();
+                for expected in ["tdx:main:1:600519", "tdx:main:0:000001"] {
+                    assert!(pool_commands.iter().any(|command| matches!(command,
+                        UiCommand::OpenChart { code, hover: false, .. } if code == expected)));
+                }
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(("market-index", 2usize), cx);
+                    window.click(("market-index", 12usize), cx);
+                    window.click(("rank-tab", 1usize), cx);
+                    assert!(window.find(("rank-sort", 2usize)).visible());
+                    window.click(("rank-sort", 3usize), cx);
+                    assert_eq!(view.read(cx).sort_column, 3);
+                    window.click(("rank-tab", 2usize), cx);
+                    assert!(window.find(("heat-watch", 0usize)).visible());
+                    window.click(("heat-open", 0usize), cx);
+                    window.click(("heat-watch", 0usize), cx);
+                    window.click(("rank-tab", 3usize), cx);
+                    assert!(window.find(("heat-card", 0usize)).visible());
+                    window.click("window-refresh", cx);
+                    window.click("window-close", cx);
+                })?;
+                let emitted: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+                for expected in ["tdx:main:0:399006", "tdx:ex:17:BZ00W", "tdx:main:1:600519"] {
+                    assert!(emitted.iter().any(|command| matches!(command,
+                        UiCommand::OpenChart { code, hover: false, .. } if code == expected)));
+                }
+                assert!(emitted.iter().any(|command| matches!(command,
+                    UiCommand::MutateWatchlist(WatchMutation::Remove(code)) if code == "tdx:main:1:600519")));
+                assert!(
+                    emitted
+                        .iter()
+                        .any(|command| matches!(command, UiCommand::Refresh))
+                );
+                assert!(emitted.iter().any(|command| matches!(
+                    command,
+                    UiCommand::SetWindowVisible {
+                        window: WindowKind::Market,
+                        visible: false
+                    }
+                )));
             }
             WindowKind::Constituents => {
                 cx.update_window(handle, |_, window, cx| window.click("window-refresh", cx))?;
@@ -1342,7 +1503,13 @@ fn fixture_quote(
     let mut cells = vec![Cell::default(); 10];
     cells[0].text = code.rsplit(':').next().unwrap_or(code).into();
     cells[1].text = name.into();
-    let tone = if pct > 0. { Tone::Up } else { Tone::Down };
+    let tone = if pct > 0. {
+        Tone::Up
+    } else if pct < 0. {
+        Tone::Down
+    } else {
+        Tone::Neutral
+    };
     cells[2] = Cell {
         text: format!("{price:.3}"),
         tone,
@@ -1352,6 +1519,11 @@ fn fixture_quote(
         text: format!("{pct:+.2}%"),
         tone,
         value: Some(pct),
+    };
+    cells[4] = Cell {
+        text: format!("{:+.2}", price - price / (1. + pct / 100.)),
+        tone,
+        value: Some(price - price / (1. + pct / 100.)),
     };
     cells[9] = Cell {
         text: if is_index {

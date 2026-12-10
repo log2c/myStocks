@@ -15,6 +15,7 @@ use mystocks_domain::{Config, QuoteSnapshot, SecurityId, WatchItem, Watchlist};
 use mystocks_infrastructure::{
     AppPaths, ConfigStore, DataStore, HttpClient, ThsClient, Updater,
     diagnostics::DiagnosticSession,
+    eastmoney::{EastMoneyBoardItem, EastMoneyEndpoints},
     gist::{GistClient, GistSnapshot},
     logging::{FileLogger, LogLevel},
 };
@@ -71,6 +72,7 @@ struct Inner {
 struct NetworkServices {
     http: HttpClient,
     ths: ThsClient,
+    eastmoney: EastMoneyEndpoints,
     gist: GistClient,
     updater: Updater,
 }
@@ -78,6 +80,7 @@ impl NetworkServices {
     fn new(http: HttpClient) -> Self {
         Self {
             ths: ThsClient::new(http.clone()),
+            eastmoney: EastMoneyEndpoints::default(),
             gist: GistClient::new(http.clone()),
             updater: Updater::new(http.clone()),
             http,

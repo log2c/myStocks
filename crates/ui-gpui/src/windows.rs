@@ -26,6 +26,9 @@ use std::{
 const SETTINGS_DEFAULT_SIZE: (f32, f32) = (840., 595.);
 const SETTINGS_MIN_SIZE: (f32, f32) = (816., 578.);
 const SETTINGS_RATIO: (f32, f32) = (24., 17.);
+const MARKET_DEFAULT_SIZE: (f32, f32) = (860., 715.);
+const MARKET_MIN_SIZE: (f32, f32) = MARKET_DEFAULT_SIZE;
+const MARKET_RATIO: (f32, f32) = MARKET_DEFAULT_SIZE;
 
 const KINDS: [WindowKind; 7] = [
     WindowKind::Floating,
@@ -668,7 +671,8 @@ fn options(
     let (width, height) = match kind {
         WindowKind::Floating if starting => (420., 210.),
         WindowKind::Floating => (760., 280.),
-        WindowKind::Market => (1240., 820.),
+        // 旧版大盘是 860×715 的固定比例悬浮窗。
+        WindowKind::Market => MARKET_DEFAULT_SIZE,
         WindowKind::Settings => SETTINGS_DEFAULT_SIZE,
         WindowKind::Chart => CHART_WINDOW_DEFAULT_SIZE,
         WindowKind::HoverChart => CHART_WINDOW_MIN_SIZE,
@@ -698,6 +702,8 @@ fn options(
             .map(|rect| {
                 if kind == WindowKind::Chart {
                     normalize_chart_rect(rect)
+                } else if kind == WindowKind::Market {
+                    normalize_market_rect(rect)
                 } else {
                     rect
                 }
@@ -749,6 +755,9 @@ fn options(
                 Some(anchor) => hover_bounds(anchor, bounds.size, available),
                 None => clamp_origin(bounds, available),
             };
+        } else if kind == WindowKind::Market {
+            bounds.size = market_size_for_display(bounds.size, available.size);
+            bounds = clamp_origin(bounds, available);
         } else if kind == WindowKind::Settings {
             bounds.size = settings_size_for_display(bounds.size, available.size);
             bounds = clamp_origin(bounds, available);
@@ -762,7 +771,9 @@ fn options(
         // GPUI must open on the same display used for geometry and clamping,
         // including ordinary saved-window restores.
         display_id,
-        window_min_size: if kind == WindowKind::Settings {
+        window_min_size: if kind == WindowKind::Market {
+            Some(size(px(MARKET_MIN_SIZE.0), px(MARKET_MIN_SIZE.1)))
+        } else if kind == WindowKind::Settings {
             Some(size(px(SETTINGS_MIN_SIZE.0), px(SETTINGS_MIN_SIZE.1)))
         } else {
             matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
@@ -797,6 +808,35 @@ pub(crate) fn normalize_chart_rect(mut rect: WindowRect) -> WindowRect {
     rect.width = width as f32;
     rect.height = height as f32;
     rect
+}
+
+fn market_constraints() -> native::SizeConstraints {
+    native::SizeConstraints::new(
+        MARKET_MIN_SIZE.0,
+        MARKET_MIN_SIZE.1,
+        MARKET_RATIO.0,
+        MARKET_RATIO.1,
+    )
+    .expect("built-in market size constraints are valid")
+}
+
+fn normalize_market_rect(mut rect: WindowRect) -> WindowRect {
+    let (width, height) =
+        market_constraints().normalize(f64::from(rect.width), f64::from(rect.height));
+    rect.width = width as f32;
+    rect.height = height as f32;
+    rect
+}
+
+fn market_size_for_display(requested: Size<Pixels>, available: Size<Pixels>) -> Size<Pixels> {
+    let available_width: f32 = available.width.into();
+    let available_height: f32 = available.height.into();
+    let width: f32 = requested.width.into();
+    let fitting_width = (available_width.min(available_height * MARKET_RATIO.0 / MARKET_RATIO.1)
+        - 0.5)
+        .max(MARKET_MIN_SIZE.0);
+    let (width, height) = market_constraints().from_width(f64::from(width.min(fitting_width)));
+    size(px(width as f32), px(height as f32))
 }
 
 fn settings_size_for_display(requested: Size<Pixels>, available: Size<Pixels>) -> Size<Pixels> {
@@ -1018,6 +1058,16 @@ fn apply_native_settings(
     let resizable = !matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     if let Err(error) = native_window.configure_decoration(resizable) {
         tracing::warn!(%error, ?kind, "native window decoration setup failed");
+    }
+    if kind == WindowKind::Market
+        && let Err(error) = native_window.set_size_constraints(
+            MARKET_MIN_SIZE.0,
+            MARKET_MIN_SIZE.1,
+            MARKET_RATIO.0,
+            MARKET_RATIO.1,
+        )
+    {
+        tracing::warn!(%error, ?kind, "native market size constraints failed");
     }
     if kind == WindowKind::Settings
         && let Err(error) = native_window.set_size_constraints(
@@ -1347,6 +1397,42 @@ mod reset_geometry_tests {
             assert_eq!(placed.origin, tiny.origin);
             assert_eq!(placed.size, size);
         }
+    }
+
+    #[test]
+    fn market_restore_and_display_fit_keep_860_by_715_minimum_and_ratio() {
+        let saved = WindowRect {
+            x: -900.,
+            y: -400.,
+            width: 1032.,
+            height: 900.,
+        };
+        let restored = super::normalize_market_rect(saved);
+        assert_eq!(
+            (restored.x, restored.y, restored.width),
+            (-900., -400., 1032.)
+        );
+        assert!((restored.height - 858.).abs() < 0.001);
+        assert_eq!(super::normalize_market_rect(restored), restored);
+        let minimum = size(px(860.), px(715.));
+        assert_eq!(
+            super::market_size_for_display(minimum, size(px(1920.), px(1080.))),
+            minimum
+        );
+        assert_eq!(
+            super::market_size_for_display(minimum, size(px(640.), px(480.))),
+            minimum
+        );
+        let fitted =
+            super::market_size_for_display(size(px(1720.), px(1430.)), size(px(1280.), px(1000.)));
+        let width: f32 = fitted.width.into();
+        let height: f32 = fitted.height.into();
+        assert!((width / height - 860. / 715.).abs() < 0.001);
+        assert!(width <= 1280. && height <= 1000.);
+        let tiny = Bounds::new(point(px(-640.), px(40.)), size(px(640.), px(480.)));
+        let placed = clamp_origin(Bounds::new(point(px(120.), px(120.)), minimum), tiny);
+        assert_eq!(placed.origin, tiny.origin);
+        assert_eq!(placed.size, minimum);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use gpui_kit::{
     *,
 };
 use mystocks_application::ui::{
-    BreadthPoint, Candle, ChartPeriod, ChartView, UiCommand, WindowKind,
+    BreadthPoint, Candle, ChartPeriod, ChartView, DistributionBucket, UiCommand, WindowKind,
 };
 use mystocks_domain::{ViewWindow, moving_average_values};
 
@@ -1543,6 +1543,111 @@ fn paint_chart(
     }
 }
 
+/// 旧版涨跌分布：纵向柱状图。左侧是家数刻度，柱从跌停端（左）向涨停端（右）
+/// 排列，中间档用平盘色；柱顶标注家数，底部按可用宽度抽稀区间标签。
+pub(crate) fn distribution_canvas(buckets: Vec<DistributionBucket>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let width: f32 = bounds.size.width.into();
+            let height: f32 = bounds.size.height.into();
+            let foreground: Hsla = rgb(MUTED).into();
+            if width < 160. || height < 90. || buckets.is_empty() {
+                text(
+                    window,
+                    cx,
+                    bounds.origin + point(px(4.), px(4.)),
+                    if buckets.is_empty() {
+                        "暂无分布数据".into()
+                    } else {
+                        "图表空间不足".into()
+                    },
+                    foreground,
+                );
+                return;
+            }
+            let x0 = bounds.origin.x + px(34.);
+            let x1 = bounds.origin.x + px(width - 8.);
+            let y0 = bounds.origin.y + px(8.);
+            let y1 = bounds.origin.y + px(height - 24.);
+            let plot_width: f32 = (x1 - x0).into();
+            let plot_height: f32 = (y1 - y0).into();
+            let max = buckets
+                .iter()
+                .map(|bucket| bucket.count)
+                .max()
+                .unwrap_or(0)
+                .max(1);
+            // 旧版固定 300 为刻度步长，上限向上取整到步长整数倍。
+            let step = 300_u32.max(max.div_ceil(300) * 300);
+            let y = |value: u32| y1 - px(plot_height * (value as f32 / step as f32));
+            for tick in (0..=step).step_by(300) {
+                let at = y(tick);
+                line(window, point(x0, at), point(x1, at), rgb(BORDER).into(), 1.);
+                text(
+                    window,
+                    cx,
+                    point(bounds.origin.x + px(2.), at - px(6.)),
+                    tick.to_string(),
+                    foreground,
+                );
+            }
+            line(window, point(x0, y0), point(x0, y1), foreground, 1.);
+            line(window, point(x0, y1), point(x1, y1), foreground, 1.);
+            let count = buckets.len();
+            let gap = if count > 18 { 1. } else { 2. };
+            let bar_width = ((plot_width - gap * (count.saturating_sub(1)) as f32)
+                / count.max(1) as f32)
+                .max(1.);
+            let middle = count / 2;
+            for (index, bucket) in buckets.iter().enumerate() {
+                let left = x0 + px((bar_width + gap) * index as f32);
+                let top = y(bucket.count);
+                let color = if index < middle {
+                    DOWN
+                } else if index > middle {
+                    UP
+                } else {
+                    MUTED
+                };
+                quad(
+                    window,
+                    Bounds::new(
+                        point(left, top),
+                        size(px(bar_width), (y1 - top).max(px(1.))),
+                    ),
+                    rgb(color).into(),
+                );
+                if bucket.count > 0 && bar_width >= 18. {
+                    text(
+                        window,
+                        cx,
+                        point(left, top - px(13.)),
+                        bucket.count.to_string(),
+                        foreground,
+                    );
+                }
+            }
+            // 底部标签按可用宽度抽稀，最多显示 6 个，避免重叠。
+            let label_stride = count.div_ceil(6).max(1);
+            for (index, bucket) in buckets.iter().enumerate() {
+                if index % label_stride != 0 && index + 1 != count {
+                    continue;
+                }
+                let left = x0 + px((bar_width + gap) * index as f32);
+                text(
+                    window,
+                    cx,
+                    point(left, y1 + px(5.)),
+                    bucket.label.clone(),
+                    foreground,
+                );
+            }
+        },
+    )
+    .size_full()
+}
+
 pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -1569,7 +1674,7 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
             let plot_height: f32 = (y1 - y0).into();
             let max = points
                 .iter()
-                .flat_map(|point| [point.up, point.down])
+                .flat_map(|point| [point.up, point.down, point.limit_up, point.limit_down])
                 .flatten()
                 .max()
                 .unwrap_or(0);
@@ -1674,11 +1779,17 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                     text(window, cx, point(left, y1 + px(9.)), label, foreground);
                 }
             }
-            for (up, color) in [(true, UP), (false, DOWN)] {
+            for (series, color) in [(0usize, UP), (1, DOWN), (2, 0xbb07ae), (3, 0xfc7d02)] {
+                let value_of = |point: &BreadthPoint| match series {
+                    0 => point.up,
+                    1 => point.down,
+                    2 => point.limit_up,
+                    _ => point.limit_down,
+                };
                 let mut previous = None;
                 let mut previous_time = None;
                 for point_data in &points {
-                    let value = if up { point_data.up } else { point_data.down };
+                    let value = value_of(point_data);
                     if !valid_time(point_data.timestamp) || value.is_none() {
                         previous = None;
                         previous_time = None;

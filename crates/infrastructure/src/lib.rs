@@ -5,6 +5,7 @@
 pub mod atomic_file;
 pub mod config;
 pub mod diagnostics;
+pub mod eastmoney;
 pub mod error;
 pub mod gist;
 pub mod http;
@@ -19,6 +20,9 @@ pub mod updater;
 pub mod watcher;
 
 pub use config::{ConfigLoad, ConfigStore, ConnectionConfig, WatchIndexes};
+pub use eastmoney::{
+    EastMoneyBoardItem, EastMoneyBoardKind, EastMoneyBoardSort, EastMoneyEndpoints,
+};
 pub use error::{Error, Result};
 pub use http::HttpClient;
 pub use paths::{AppPaths, DesktopPlatform, PathContext};

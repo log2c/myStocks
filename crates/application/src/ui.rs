@@ -134,6 +134,8 @@ pub struct MarketSummary {
     pub limit_down: Option<u32>,
     pub turnover: Option<f64>,
     pub previous_turnover: Option<f64>,
+    /// 服务端直接给出的较昨日变动；缺失时才回退到两个成交额相减。
+    pub turnover_change: Option<f64>,
     pub forecast: Option<f64>,
     pub updated_at: String,
 }

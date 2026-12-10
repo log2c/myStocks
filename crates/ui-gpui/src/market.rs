@@ -1,6 +1,7 @@
 //! 市场总览与成分窗口。列表操作只发送应用命令，数据来自可订阅快照。
-//! 根据实际窗口宽度切换分析/排行双栏与纵向滚动布局。
+//! 大盘沿用 Qt 的等宽双栏和固定底部指数区。
 use crate::{AppView, charts, components::*};
+use chrono::Timelike as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{button::*, *},
@@ -9,25 +10,186 @@ use gpui_kit::{
 use mystocks_application::ui::WindowKind;
 use mystocks_application::ui::*;
 
+/// 旧版大盘底部指数区固定 7 列 × 2 行。
+const MARKET_INDEX_COLUMNS: usize = 7;
+const MARKET_INDEX_COUNT: usize = MARKET_INDEX_COLUMNS * 2;
+const MARKET_INDEX_HEIGHT: f32 = 142.;
+/// UI 槽位沿用旧版顺序；数据源缺项不能把后面的指数前移。
+const MARKET_INDEXES: [(&str, &str); 13] = [
+    ("tdx:main:1:000001", "上证指数"),
+    ("tdx:main:0:399001", "深证成指"),
+    ("tdx:main:0:399006", "创业板指"),
+    ("tdx:main:1:000680", "科创综指"),
+    ("tdx:ex:27:HSI", "恒生指数"),
+    ("tdx:ex:27:HZ5017", "恒生科技"),
+    ("tdx:ex:10:USDCNH", "美元/人民币"),
+    ("tdx:ex:12:A_IXIC", "纳斯达克综合"),
+    ("tdx:ex:74:DJIA", "道琼斯BuyWrite"),
+    ("tdx:main:1:880003", "平均股价"),
+    ("tdx:ex:30:AUL8", "黄金主连"),
+    ("tdx:ex:12:CNY0", "富时A50期指连续"),
+    ("tdx:ex:17:BZ00W", "布油金融主连"),
+];
+const MARKET_BOARD_ROW_HEIGHT: f32 = 22.;
+const MARKET_HEAT_CARD_HEIGHT: f32 = 50.;
+
+fn market_panel() -> Div {
+    div()
+        .v_flex()
+        .min_w_0()
+        .min_h_0()
+        .p(px(12.))
+        .gap(px(8.))
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(PANEL))
+}
+
+/// content 上下边距 16，标题至正文 36，底部间距 14。
+fn market_body_height(height: f32) -> f32 {
+    (height - 32. - 36. - 14. - MARKET_INDEX_HEIGHT).max(340.)
+}
+/// 旧版涨停/跌停使用独立强调色，不跟随普通涨跌色。
+const LIMIT_UP: u32 = 0xbb07ae;
+const LIMIT_DOWN: u32 = 0xfc7d02;
+
 impl AppView {
     pub(crate) fn render_market(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let market = self.snapshot.market.clone();
         let summary = &market.summary;
-        let width: f32 = window.bounds().size.width.into();
         let height: f32 = window.bounds().size.height.into();
-        let wide = width >= 1100.;
-        let analysis_width = (width - 44.) * 2. / 3.;
-        let panel_height = (height - 340.).max(400.);
-        let tabs = ["涨跌趋势", "涨跌分布", "涨跌停池"];
-        let rank_tabs = ["行业", "概念", "小时人气", "今日人气"];
-        let mut analysis = div()
+        let width: f32 = window.bounds().size.width.into();
+        let column_width = (width - 36. - 18.) / 2.;
+        let body_height = market_body_height(height);
+        let summary_height = (body_height * 0.39).clamp(128., body_height - 106.);
+        let left = div()
+            .id("market-left")
+            .test_support()
             .v_flex()
-            .min_w_0()
-            .gap_3()
-            .h(px(panel_height))
+            .w(px(column_width))
             .flex_shrink_0()
-            .when(wide, |this| this.w(px(analysis_width)))
-            .when(!wide, |this| this.w_full())
+            .min_w_0()
+            .min_h_0()
+            .gap(px(10.))
+            .h_full()
+            .child(market_summary_card(
+                summary,
+                market.timeline.last().map(|point| point.timestamp),
+                summary_height,
+                cx,
+            ))
+            .child(self.breadth_card(&market, cx));
+        let drag = cx.listener(|_: &mut AppView, _: &MouseDownEvent, window, _| {
+            crate::windows::start_window_drag(window)
+        });
+        base()
+            .relative()
+            .px(px(18.))
+            .py(px(16.))
+            .child(
+                div()
+                    .id("market-header")
+                    .test_support()
+                    .relative()
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("market-title")
+                            .test_support()
+                            .size_full()
+                            .h_flex()
+                            .items_center()
+                            .justify_center()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_base()
+                            .on_mouse_down(MouseButton::Left, drag)
+                            .child("大盘行情"),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .h_full()
+                            .h_flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                action_button(
+                                    "window-refresh",
+                                    "刷新",
+                                    &self.bridge,
+                                    UiCommand::Refresh,
+                                )
+                                .ghost()
+                                .xsmall(),
+                            )
+                            .child(
+                                div()
+                                    .id("market-updated")
+                                    .test_support()
+                                    .max_w(px(190.))
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("更新于 {}", market_text(&summary.updated_at))),
+                            )
+                            .child(
+                                action_button(
+                                    "window-close",
+                                    "关闭",
+                                    &self.bridge,
+                                    close_command(WindowKind::Market),
+                                )
+                                .ghost()
+                                .xsmall(),
+                            ),
+                    ),
+            )
+            .child(div().h(px(8.)).flex_shrink_0())
+            .child(
+                div()
+                    .id("market-body")
+                    .test_support()
+                    .h_flex()
+                    .h(px(body_height))
+                    .flex_shrink_0()
+                    .min_h_0()
+                    .items_stretch()
+                    .gap(px(18.))
+                    .child(left)
+                    .child(self.ranking_card(&market, body_height, column_width, cx)),
+            )
+            .child(div().h(px(14.)).flex_shrink_0())
+            .child(market_index_cards(&market, &self.bridge))
+            .when(market.error.is_some(), |this| {
+                // 不挤占固定网格；错误提示浮在标题下方。
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(44.))
+                        .left(px(18.))
+                        .text_xs()
+                        .text_color(rgb(0xe5b667))
+                        .child(market.error.clone().unwrap_or_default()),
+                )
+            })
+    }
+
+    /// 旧版左栏下方卡片：趋势 / 分布 / 涨跌停池共用一个面板。
+    fn breadth_card(
+        &mut self,
+        market: &MarketView,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+        let tabs = ["趋势", "分布", "涨跌停池"];
+        let mut card = market_panel()
+            .id("market-breadth")
+            .test_support()
+            .flex_1()
+            .min_h_0()
             .child(
                 div()
                     .h_flex()
@@ -44,272 +206,115 @@ impl AppView {
                             }))
                     })),
             );
-        analysis = match self.market_tab {
+        card = match self.market_tab {
             0 => {
                 // 图例在画布外，只对应画布中的上涨/下跌曲线；不改变 breadth_canvas 契约。
                 let latest = market.timeline.last();
-                analysis.child(
-                    section("全市场涨跌趋势", cx)
+                let has_trend = market
+                    .timeline
+                    .iter()
+                    .any(|point| point.up.is_some() || point.down.is_some());
+                card.child(
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .text_xs()
+                        .child(div().text_color(rgb(UP)).child(format!(
+                            "● 上涨 {} 家",
+                            count(latest.and_then(|point| point.up))
+                        )))
+                        .child(div().text_color(rgb(DOWN)).child(format!(
+                            "● 下跌 {} 家",
+                            count(latest.and_then(|point| point.down))
+                        )))
+                        .child(div().text_color(rgb(MUTED)).child("最新采样 · 单位：家")),
+                )
+                .child(
+                    div()
                         .flex_1()
                         .min_h_0()
-                        .p_3()
-                        .child(
-                            div()
-                                .h_flex()
-                                .flex_wrap()
-                                .gap_3()
-                                .text_xs()
-                                .child(div().text_color(rgb(UP)).child(format!(
-                                    "● 上涨 {} 家",
-                                    count(latest.and_then(|p| p.up))
-                                )))
-                                .child(div().text_color(rgb(DOWN)).child(format!(
-                                    "● 下跌 {} 家",
-                                    count(latest.and_then(|p| p.down))
-                                )))
-                                .child(div().text_color(rgb(MUTED)).child("最新采样 · 单位：家")),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .when(
-                                    !market
-                                        .timeline
-                                        .iter()
-                                        .any(|p| p.up.is_some() || p.down.is_some()),
-                                    |this| {
-                                        this.child(empty_state(
-                                            "暂无趋势数据",
-                                            "等待市场涨跌家数采样",
-                                            cx,
-                                        ))
-                                    },
-                                )
-                                .when(
-                                    market
-                                        .timeline
-                                        .iter()
-                                        .any(|p| p.up.is_some() || p.down.is_some()),
-                                    |this| {
-                                        this.child(charts::breadth_canvas(market.timeline.clone()))
-                                    },
-                                ),
-                        ),
+                        .when(!has_trend, |this| {
+                            this.child(empty_state("暂无趋势数据", "等待市场涨跌家数采样", cx))
+                        })
+                        .when(has_trend, |this| {
+                            this.child(charts::breadth_canvas(market.timeline.clone()))
+                        }),
                 )
             }
             1 => {
-                let max = market
-                    .distribution
-                    .iter()
-                    .map(|bucket| bucket.count)
-                    .max()
-                    .unwrap_or(1)
-                    .max(1) as f32;
-                analysis.child(
-                    section("全市场涨跌分布 · 家", cx)
+                // 旧版为纵向柱状分布；无数据时由画布自身给出提示。
+                card.child(
+                    div()
                         .flex_1()
                         .min_h_0()
-                        .p_3()
-                        .child(
-                            div()
-                                .id("market-distribution-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .when(market.distribution.is_empty(), |this| {
-                                    this.child(empty_state("暂无分布数据", "等待市场涨跌分布", cx))
-                                })
-                                .children(market.distribution.iter().enumerate().map(
-                                    |(index, bucket)| {
-                                        let color = if index < 5 {
-                                            DOWN
-                                        } else if index > 5 {
-                                            UP
-                                        } else {
-                                            MUTED
-                                        };
-                                        div()
-                                            .h_flex()
-                                            .gap_3()
-                                            .items_center()
-                                            .h(px(27.))
-                                            .child(
-                                                div()
-                                                    .w(px(82.))
-                                                    .flex_shrink_0()
-                                                    .text_xs()
-                                                    .text_color(rgb(MUTED))
-                                                    .child(bucket.label.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .h(px(12.))
-                                                    .rounded_sm()
-                                                    .bg(rgb(BORDER))
-                                                    .child(
-                                                        div()
-                                                            .h_full()
-                                                            .w(relative(bucket.count as f32 / max))
-                                                            .rounded_sm()
-                                                            .bg(rgb(color)),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(50.))
-                                                    .flex_shrink_0()
-                                                    .text_right()
-                                                    .child(bucket.count.to_string()),
-                                            )
-                                    },
-                                )),
-                        ),
+                        .child(charts::distribution_canvas(market.distribution.clone())),
                 )
             }
             _ => {
-                let down = self.market_limit_down;
-                let rows = if down {
-                    &market.limit_down
-                } else {
-                    &market.limit_up
-                };
-                analysis.child(
-                    section("涨跌停池", cx)
+                // 旧版涨跌停池：左列涨停、右列跌停并排显示，各自滚动。
+                let bridge = self.bridge.clone();
+                card.child(
+                    div()
+                        .h_flex()
                         .flex_1()
                         .min_h_0()
-                        .p_3()
-                        .child(
-                            div()
-                                .h_flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    Button::new("limit-up-tab")
-                                        .label(format!("涨停 {}", count(summary.limit_up)))
-                                        .small()
-                                        .when(!down, |button| button.primary())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.market_limit_down = false;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("limit-down-tab")
-                                        .label(format!("跌停 {}", count(summary.limit_down)))
-                                        .small()
-                                        .when(down, |button| button.primary())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.market_limit_down = true;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h_flex()
-                                .gap_3()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(div().w(px(150.)).flex_shrink_0().child("证券 / 代码"))
-                                .child(
-                                    div()
-                                        .w(px(68.))
-                                        .flex_shrink_0()
-                                        .text_right()
-                                        .child("涨跌幅"),
-                                )
-                                .child(div().flex_1().child("涨跌停原因")),
-                        )
-                        .child(
-                            div()
-                                .id("limit-pool-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .when(rows.is_empty(), |this| {
-                                    this.child(empty_state(
-                                        "暂无证券",
-                                        "当前交易日的涨跌停池尚无返回记录",
-                                        cx,
-                                    ))
-                                })
-                                .children(rows.iter().enumerate().map(|(index, row)| {
-                                    let bridge = self.bridge.clone();
-                                    let code = row.code.clone();
-                                    let name = row.name.clone();
-                                    div()
-                                        .id(("limit-row", index))
-                                        .h_flex()
-                                        .items_center()
-                                        .py_2()
-                                        .gap_3()
-                                        .border_b_1()
-                                        .border_color(rgb(BORDER))
-                                        .cursor_pointer()
-                                        .child(
-                                            div()
-                                                .v_flex()
-                                                .w(px(150.))
-                                                .flex_shrink_0()
-                                                .gap_1()
-                                                .child(market_text(&row.name))
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(MUTED))
-                                                        .child(market_code(&row.code)),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(68.))
-                                                .flex_shrink_0()
-                                                .text_right()
-                                                .text_color(price_color(row.pct))
-                                                .child(percent(row.pct)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_xs()
-                                                .text_color(rgb(MUTED))
-                                                .child(market_text(&row.reason)),
-                                        )
-                                        .on_click(move |_, _, _| {
-                                            send(
-                                                &bridge,
-                                                UiCommand::OpenChart {
-                                                    code: code.clone(),
-                                                    name: name.clone(),
-                                                    period: ChartPeriod::Timeline,
-                                                    hover: false,
-                                                },
-                                            )
-                                        })
-                                })),
-                        ),
+                        .gap_3()
+                        .child(limit_pool_column(
+                            "limit-up-scroll",
+                            "涨停",
+                            LIMIT_UP,
+                            count(market.summary.limit_up),
+                            &market.limit_up,
+                            &bridge,
+                        ))
+                        .child(limit_pool_column(
+                            "limit-down-scroll",
+                            "跌停",
+                            LIMIT_DOWN,
+                            count(market.summary.limit_down),
+                            &market.limit_down,
+                            &bridge,
+                        )),
                 )
             }
         };
+        card
+    }
+    /// 旧版右栏：行业 / 概念 / 小时人气 / 今日人气排行。
+    fn ranking_card(
+        &mut self,
+        market: &MarketView,
+        body_height: f32,
+        column_width: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+        let rank_tabs = ["热门板块", "热门概念", "1小时热度", "24小时热度"];
         let ranked = match self.rank_tab {
             0 => market.sectors.clone(),
             1 => market.concepts.clone(),
             2 => market.hot_hour.clone(),
             _ => market.hot_day.clone(),
         };
-        let ranking =
-            section("市场排行", cx)
-                .p_3()
-                .min_w_0()
-                .min_h_0()
-                .h(px(if wide { panel_height } else { 480. }))
-                .when(wide, |this| this.flex_1())
-                .when(!wide, |this| this.w_full().flex_shrink_0())
-                .child(div().h_flex().flex_wrap().gap_1().children(
-                    rank_tabs.iter().enumerate().map(|(index, label)| {
+        let list = if self.rank_tab >= 2 {
+            self.heat_cards(ranked, cx)
+        } else {
+            self.ranked_list(ranked, false, cx)
+        };
+        market_panel()
+            .id("market-ranking")
+            .test_support()
+            .w(px(column_width))
+            .flex_shrink_0()
+            .min_w_0()
+            .min_h_0()
+            .when(body_height > 0., |this| this.h(px(body_height)))
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(rank_tabs.iter().enumerate().map(|(index, label)| {
                         Button::new(("rank-tab", index))
                             .label(*label)
                             .small()
@@ -318,190 +323,126 @@ impl AppView {
                                 this.rank_tab = index;
                                 cx.notify();
                             }))
-                    }),
-                ))
-                .child(
+                    })),
+            )
+            .child(list)
+    }
+
+    fn heat_cards(&mut self, mut rows: Vec<RankedRow>, cx: &mut Context<Self>) -> Div {
+        sort_market_rows(
+            &mut rows,
+            MarketColumn::for_view(false, self.rank_tab),
+            self.sort_column,
+            self.sort_desc,
+        );
+        div().v_flex().flex_1().min_h_0().child(
+            div()
+                .id("heat-scroll")
+                .v_flex()
+                .gap(px(6.))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .when(rows.is_empty(), |this| {
+                    this.child(empty_state("暂无热度排行", "等待服务端返回热度数据", cx))
+                })
+                .children(rows.iter().enumerate().map(|(index, row)| {
+                    let bridge = self.bridge.clone();
+                    let code = row.code.clone();
+                    let name = row.name.clone();
+                    let mutation = if row.watched {
+                        WatchMutation::Remove(row.code.clone())
+                    } else {
+                        WatchMutation::Add(WatchEntry {
+                            code: row.code.clone(),
+                            name: row.name.clone(),
+                            cost: None,
+                        })
+                    };
                     div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(if self.rank_tab >= 2 {
-                            "热度为服务端原始热度值；— 表示未知"
-                        } else {
-                            "净流入：元（万 / 亿 / 万亿）；— 表示未知"
-                        }),
-                )
-                .child(self.ranked_list(ranked, false, cx));
-        let content = div()
-            .id("market-content-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .v_flex()
-                    .p_4()
-                    .gap_3()
-                    .child(
-                        div()
-                            .h_flex()
-                            .flex_wrap()
-                            .gap_3()
-                            .child(
-                                summary_card("涨 / 平 / 跌（家）", String::new(), TEXT)
-                                    .min_w(px(260.))
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .flex_wrap()
-                                            .gap_3()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(
-                                                div()
-                                                    .text_color(rgb(UP))
-                                                    .child(format!("涨 {}", count(summary.up))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_color(rgb(MUTED))
-                                                    .child(format!("平 {}", count(summary.flat))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_color(rgb(DOWN))
-                                                    .child(format!("跌 {}", count(summary.down))),
-                                            ),
-                                    ),
-                            )
-                            .child(summary_card(
-                                "涨停 / 跌停（家）",
-                                format!(
-                                    "{} / {}",
-                                    count(summary.limit_up),
-                                    count(summary.limit_down)
-                                ),
-                                TEXT,
-                            ))
-                            .child(
-                                summary_card("两市成交额", amount(summary.turnover), ACCENT)
-                                    .id("market-turnover-card")
-                                    .min_w(px(260.))
-                                    .child(
-                                        div()
-                                            .id("market-turnover-details")
-                                            .h_flex()
-                                            .flex_wrap()
-                                            .gap_3()
-                                            .text_xs()
-                                            .text_color(rgb(MUTED))
-                                            .child(format!(
-                                                "昨日成交 {}",
-                                                amount(summary.previous_turnover)
-                                            ))
-                                            .child(format!(
-                                                "成交增量 {}",
-                                                amount(
-                                                    summary
-                                                        .turnover
-                                                        .zip(summary.previous_turnover)
-                                                        .map(|(a, b)| a - b)
-                                                )
-                                            ))
-                                            .child(format!(
-                                                "全天预测 {}",
-                                                amount(summary.forecast)
-                                            )),
-                                    ),
-                            ),
-                    )
-                    .when(!market.indexes.is_empty(), |this| {
-                        this.child(div().h_flex().flex_wrap().gap_2().children(
-                            market.indexes.iter().enumerate().map(|(index, row)| {
-                                let bridge = self.bridge.clone();
-                                let code = row.code.clone();
-                                let name = row.name.clone();
-                                div()
-                                    .id(("market-index", index))
-                                    .v_flex()
-                                    .flex_1()
-                                    .min_w(px(170.))
-                                    .p_2()
-                                    .gap_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(rgb(BORDER))
-                                    .bg(rgb(PANEL))
-                                    .cursor_pointer()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(MUTED))
-                                            .child(market_text(&row.name)),
-                                    )
-                                    .child(div().h_flex().flex_wrap().gap_2().children(
-                                        (2..=3).map(|column| {
-                                            let cell = row.cells.get(column);
-                                            let text = cell
-                                                .filter(|cell| {
-                                                    cell.value.is_some_and(f64::is_finite)
-                                                })
-                                                .map(|cell| market_text(&cell.text))
-                                                .unwrap_or_else(|| "—".into());
-                                            div()
-                                                .text_color(
-                                                    cell.map(|cell| tone_color(cell.tone, cx))
-                                                        .unwrap_or_else(|| rgb(MUTED).into()),
-                                                )
-                                                .child(text)
-                                        }),
-                                    ))
-                                    .on_click(move |_, _, _| {
-                                        send(
-                                            &bridge,
-                                            UiCommand::OpenChart {
-                                                code: code.clone(),
-                                                name: name.clone(),
-                                                period: ChartPeriod::Timeline,
-                                                hover: false,
-                                            },
-                                        )
-                                    })
-                            }),
-                        ))
-                    })
-                    .child(
-                        div()
-                            .h_flex()
-                            .when(!wide, |this| this.flex_col())
-                            .items_stretch()
-                            .gap_3()
-                            .child(analysis)
-                            .child(ranking),
-                    )
-                    .when(market.error.is_some(), |this| {
-                        this.child(
+                        .id(("heat-card", index))
+                        .test_support()
+                        .h_flex()
+                        .h(px(MARKET_HEAT_CARD_HEIGHT))
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(
                             div()
-                                .text_xs()
-                                .text_color(rgb(0xe5b667))
-                                .child(market.error.clone().unwrap_or_default()),
+                                .id(("heat-open", index))
+                                .v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(market_text(&row.name)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(price_color(row.pct))
+                                                .child(percent(row.pct)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .gap_2()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(market_code(&row.code))
+                                        .child(format!("{} 热度", MarketColumn::Heat.text(row)))
+                                        .when(!row.tags.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .id(("heat-tags", index))
+                                                    .test_support()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(row.tags.join(" · ")),
+                                            )
+                                        }),
+                                )
+                                .on_click(move |_, _, _| {
+                                    send(
+                                        &bridge,
+                                        UiCommand::OpenChart {
+                                            code: code.clone(),
+                                            name: name.clone(),
+                                            period: ChartPeriod::Timeline,
+                                            hover: false,
+                                        },
+                                    )
+                                })
+                                .test_support(),
                         )
-                    }),
-            );
-        let drag = cx.listener(|_: &mut AppView, _: &MouseDownEvent, window, _| {
-            crate::windows::start_window_drag(window)
-        });
-        base()
-            .child(window_header(
-                "市场全景",
-                if market.loading {
-                    "正在刷新市场数据".to_string()
-                } else {
-                    market_text(&summary.updated_at)
-                },
-                WindowKind::Market,
-                &self.bridge,
-                drag,
-            ))
-            .child(content)
+                        .child(
+                            action_button(
+                                ("heat-watch", index),
+                                if row.watched { "−" } else { "+" },
+                                &self.bridge,
+                                UiCommand::MutateWatchlist(mutation),
+                            )
+                            .ghost()
+                            .xsmall(),
+                        )
+                })),
+        )
     }
 
     pub(crate) fn render_constituents(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -629,7 +570,8 @@ impl AppView {
             .h_flex()
             .items_center()
             .gap_1()
-            .pb_2()
+            .h(px(MARKET_BOARD_ROW_HEIGHT))
+            .flex_shrink_0()
             .border_b_1()
             .border_color(rgb(BORDER))
             .child(
@@ -638,7 +580,7 @@ impl AppView {
                     .min_w_0()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("证券 / 代码"),
+                    .child("名称"),
             );
         for &column in columns {
             let id = column.id();
@@ -674,21 +616,12 @@ impl AppView {
                     ),
             );
         }
-        headers = headers.child(
-            div()
-                .w(px(32.))
-                .flex_shrink_0()
-                .text_xs()
-                .text_right()
-                .text_color(rgb(MUTED))
-                .child("自选"),
-        );
         div()
             .v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .gap_2()
+            .gap(px(6.))
             .child(headers)
             .child(
                 div()
@@ -720,35 +653,17 @@ impl AppView {
                         let code = row.code.clone();
                         let name = row.name.clone();
                         let board = row.board;
-                        let mutation = if row.watched {
-                            WatchMutation::Remove(row.code.clone())
-                        } else {
-                            WatchMutation::Add(WatchEntry {
-                                code: row.code.clone(),
-                                name: row.name.clone(),
-                                cost: None,
-                            })
-                        };
-                        let mut cells = div().h_flex().gap_1().items_center().child(
+                        let mut cells = div().h_flex().gap_1().items_center().size_full().child(
                             div()
                                 .id(("rank-open", index))
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .cursor_pointer()
-                                .v_flex()
-                                .gap_1()
-                                .child(div().font_weight(FontWeight::MEDIUM).child(format!(
-                                    "{:02}  {}",
-                                    index + 1,
-                                    market_text(&row.name)
-                                )))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child(market_code(&row.code)),
-                                )
+                                .h_flex()
+                                .items_center()
+                                .h_full()
+                                .child(div().truncate().text_xs().child(market_text(&row.name)))
                                 .on_click(move |_, _, _| {
                                     send(
                                         &bridge,
@@ -774,6 +689,7 @@ impl AppView {
                                 MarketColumn::Pct
                                 | MarketColumn::YearPct
                                 | MarketColumn::NetInflow => price_color(column.value(row)),
+                                MarketColumn::Price => price_color(row.pct),
                                 _ => rgb(TEXT).into(),
                             };
                             cells = cells.child(
@@ -786,40 +702,14 @@ impl AppView {
                                     .child(column.text(row)),
                             );
                         }
-                        cells = cells.child(
-                            div()
-                                .w(px(32.))
-                                .flex_shrink_0()
-                                .h_flex()
-                                .justify_end()
-                                .child(
-                                    action_button(
-                                        ("rank-watch", index),
-                                        if row.watched { "−" } else { "+" },
-                                        &self.bridge,
-                                        UiCommand::MutateWatchlist(mutation),
-                                    )
-                                    .ghost()
-                                    .xsmall(),
-                                ),
-                        );
                         div()
                             .id(("rank-row", index))
-                            .v_flex()
-                            .py_2()
-                            .gap_1()
+                            .test_support()
+                            .h(px(MARKET_BOARD_ROW_HEIGHT))
+                            .flex_shrink_0()
                             .border_b_1()
                             .border_color(rgb(BORDER))
                             .child(cells)
-                            .when(!row.tags.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child(row.tags.join(" · ")),
-                                )
-                            })
                     })),
             )
     }
@@ -861,8 +751,8 @@ impl MarketColumn {
     fn label(self) -> &'static str {
         match self {
             Self::Pct => "涨跌幅",
-            Self::NetInflow => "净流入",
-            Self::YearPct => "年涨幅",
+            Self::NetInflow => "主力净流入",
+            Self::YearPct => "今年涨幅",
             Self::MarketCap => "市值",
             Self::Heat => "热度",
             Self::Price => "现价",
@@ -872,6 +762,7 @@ impl MarketColumn {
     fn width(self) -> f32 {
         match self {
             Self::NetInflow | Self::MarketCap | Self::Heat => 84.,
+            Self::Pct => 56.,
             _ => 68.,
         }
     }
@@ -919,33 +810,391 @@ fn sort_market_rows(
     }
 }
 
-fn summary_card(title: &str, value: String, color: u32) -> Div {
-    div()
+/// 涨跌停池单列：标题按旧版着色，行高 26，只显示名称与涨跌幅。
+fn limit_pool_column(
+    id: &'static str,
+    title: &'static str,
+    color: u32,
+    total: String,
+    rows: &[LimitPoolRow],
+    bridge: &UiBridge,
+) -> Div {
+    let column = div()
         .v_flex()
         .flex_1()
-        .min_w(px(180.))
-        .px_3()
-        .py_2()
+        .min_w_0()
+        .min_h_0()
         .gap_1()
-        .rounded_lg()
-        .bg(rgb(PANEL))
-        .border_1()
-        .border_color(rgb(BORDER))
         .child(
             div()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .child(title.to_owned()),
+                .h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .pb_1()
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(rgb(color))
+                        .child(format!("{title} {total}")),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child("涨跌幅")),
         )
-        .when(!value.is_empty(), |this| {
-            this.child(
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .when(rows.is_empty(), |this| {
+                    this.child(div().text_xs().text_color(rgb(MUTED)).child("暂无记录"))
+                })
+                .children(rows.iter().enumerate().map(|(index, row)| {
+                    let bridge = bridge.clone();
+                    let code = row.code.clone();
+                    let name = row.name.clone();
+                    div()
+                        .id((id, index))
+                        .test_support()
+                        .h_flex()
+                        .items_center()
+                        .h(px(26.))
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(market_text(&row.name)),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(price_color(row.pct))
+                                .child(percent(row.pct)),
+                        )
+                        .on_click(move |_, _, _| {
+                            send(
+                                &bridge,
+                                UiCommand::OpenChart {
+                                    code: code.clone(),
+                                    name: name.clone(),
+                                    period: ChartPeriod::Timeline,
+                                    hover: false,
+                                },
+                            )
+                        })
+                })),
+        );
+    column
+}
+
+/// 旧版摘要卡：上半 5 格涨跌家数，下半 4 格成交额。涨停/跌停沿用旧版
+/// 固定品红与橙色，避免与普通涨跌色混淆。
+fn market_summary_card(
+    summary: &MarketSummary,
+    last_sample_ms: Option<i64>,
+    height: f32,
+    _: &App,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    let counts = [
+        ("上涨", count(summary.up), UP),
+        ("平盘", count(summary.flat), MUTED),
+        ("下跌", count(summary.down), DOWN),
+        ("涨停", count(summary.limit_up), LIMIT_UP),
+        ("跌停", count(summary.limit_down), LIMIT_DOWN),
+    ];
+    let change = summary.turnover_change.or_else(|| {
+        summary
+            .turnover
+            .zip(summary.previous_turnover)
+            .map(|(today, previous)| today - previous)
+    });
+    let change_color = match change {
+        Some(value) if value > 0. => UP,
+        Some(value) if value < 0. => DOWN,
+        Some(_) => MUTED,
+        None => MUTED,
+    };
+    let forecast = estimate_full_day_turnover(summary, last_sample_ms);
+    let turnover = [
+        ("当日成交额", amount(summary.turnover), TEXT),
+        ("昨日成交", amount(summary.previous_turnover), TEXT),
+        ("较昨日变动", amount(change), change_color),
+        ("预测全天", amount(forecast), TEXT),
+    ];
+    market_panel()
+        .id("market-summary")
+        .test_support()
+        .h(px(height))
+        .flex_shrink_0()
+        .gap(px(6.))
+        .child(
+            div()
+                .id("market-summary-counts")
+                .test_support()
+                .relative()
+                .h_flex()
+                .flex_1()
+                .min_h_0()
+                .pt(px(14.))
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .text_center()
+                        .text_xs()
+                        .child("涨跌家数"),
+                )
+                .children(counts.into_iter().map(|(label, value, color)| {
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(color))
+                                .truncate()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(color))
+                                .child(value),
+                        )
+                })),
+        )
+        .child(
+            div()
+                .id("market-summary-turnover")
+                .test_support()
+                .relative()
+                .h_flex()
+                .flex_1()
+                .min_h_0()
+                .pt(px(14.))
+                .border_t_1()
+                .border_color(rgb(BORDER))
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .text_center()
+                        .text_xs()
+                        .child("成交额"),
+                )
+                .children(turnover.into_iter().map(|(label, value, color)| {
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .truncate()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(color))
+                                .truncate()
+                                .child(value),
+                        )
+                })),
+        )
+}
+
+/// 名称只是兼容旧数据源；优先使用完整代码，避免深市 000001 等同码证券串位。
+fn market_index_row(market: &MarketView, slot: usize) -> Option<&QuoteRow> {
+    let &(code, name) = MARKET_INDEXES.get(slot)?;
+    market
+        .indexes
+        .iter()
+        .find(|row| row.code == code)
+        .or_else(|| market.indexes.iter().find(|row| row.name.trim() == name))
+}
+
+fn market_index_color(row: Option<&QuoteRow>) -> Hsla {
+    // 现价通常为正，不能用它判断涨跌。与涨幅单元格共用语义颜色。
+    match row.and_then(|row| row.cells.get(3)) {
+        Some(cell) if cell.value.is_some_and(f64::is_finite) => match cell.tone {
+            Tone::Up => rgb(UP).into(),
+            Tone::Down => rgb(DOWN).into(),
+            _ => price_color(cell.value),
+        },
+        _ => rgb(MUTED).into(),
+    }
+}
+
+fn market_index_text(row: Option<&QuoteRow>, column: usize) -> String {
+    row.and_then(|row| row.cells.get(column))
+        .filter(|cell| cell.value.is_some_and(f64::is_finite))
+        .map(|cell| market_text(&cell.text))
+        .unwrap_or_else(|| "—".into())
+}
+
+/// 固定两行，每行恰好七格；第十四格留白，不参与行情匹配。
+fn market_index_cards(
+    market: &MarketView,
+    bridge: &UiBridge,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    market_panel()
+        .id("market-index-grid")
+        .test_support()
+        .px(px(10.))
+        .py(px(9.))
+        .gap(px(6.))
+        .h(px(MARKET_INDEX_HEIGHT))
+        .flex_shrink_0()
+        .children(
+            (0..MARKET_INDEX_COUNT / MARKET_INDEX_COLUMNS).map(|grid_row| {
                 div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(color))
-                    .child(value),
-            )
-        })
+                    .id(("market-index-grid-row", grid_row))
+                    .test_support()
+                    .h_flex()
+                    .h(px(58.))
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .children((0..MARKET_INDEX_COLUMNS).map(|column| {
+                        let slot = grid_row * MARKET_INDEX_COLUMNS + column;
+                        let mut cell = div()
+                            .id(("market-index", slot))
+                            .test_support()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(3.));
+                        let Some(&(code, name)) = MARKET_INDEXES.get(slot) else {
+                            return cell;
+                        };
+                        let row = market_index_row(market, slot);
+                        let color = market_index_color(row);
+                        let change = format!(
+                            "{} {}",
+                            market_index_text(row, 4),
+                            market_index_text(row, 3)
+                        );
+                        cell = cell
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .id(("market-index-name", slot))
+                                    .test_support()
+                                    .w_full()
+                                    .truncate()
+                                    .text_center()
+                                    .text_size(px(10.))
+                                    .line_height(px(14.))
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .id(("market-index-price", slot))
+                                    .test_support()
+                                    .text_size(px(11.))
+                                    .line_height(px(14.))
+                                    .text_color(color)
+                                    .child(market_index_text(row, 2)),
+                            )
+                            .child(
+                                div()
+                                    .id(("market-index-change", slot))
+                                    .test_support()
+                                    .w_full()
+                                    .truncate()
+                                    .text_center()
+                                    .text_size(px(9.))
+                                    .line_height(px(14.))
+                                    .text_color(color)
+                                    .child(change),
+                            );
+                        // 缺报价仍可按固定代码打开图表，名称不会被其它指数覆盖。
+                        let bridge = bridge.clone();
+                        let code = row
+                            .map(|row| row.code.clone())
+                            .unwrap_or_else(|| code.into());
+                        cell.cursor_pointer().on_click(move |_, _, _| {
+                            send(
+                                &bridge,
+                                UiCommand::OpenChart {
+                                    code: code.clone(),
+                                    name: name.into(),
+                                    period: ChartPeriod::Timeline,
+                                    hover: false,
+                                },
+                            )
+                        })
+                    }))
+            }),
+        )
+}
+
+/// 旧版全天成交额预测：接口值优先，缺失时按交易进度线性外推（进度下限 6%）。
+fn estimate_full_day_turnover(summary: &MarketSummary, last_sample_ms: Option<i64>) -> Option<f64> {
+    let today = summary
+        .turnover
+        .filter(|value| value.is_finite() && *value > 0.)?;
+    if let Some(forecast) = summary
+        .forecast
+        .filter(|value| value.is_finite() && *value > 0.)
+    {
+        return Some(today.max(forecast));
+    }
+    let Some(timestamp) = last_sample_ms.filter(|value| *value > 0) else {
+        return Some(today);
+    };
+    let Some(sample) = chrono::DateTime::from_timestamp_millis(timestamp) else {
+        return Some(today);
+    };
+    let time = sample
+        .with_timezone(&mystocks_domain::china_offset())
+        .time();
+    let minutes = time.hour() as i64 * 60 + time.minute() as i64;
+    let elapsed = if minutes <= 9 * 60 + 30 {
+        0
+    } else if minutes <= 11 * 60 + 30 {
+        minutes - (9 * 60 + 30)
+    } else if minutes <= 13 * 60 {
+        120
+    } else if minutes <= 15 * 60 {
+        120 + (minutes - 13 * 60)
+    } else {
+        240
+    };
+    let progress = (elapsed as f64 / 240.).clamp(0.06, 1.);
+    Some(today.max(today / progress))
 }
 
 fn market_text(value: &str) -> String {
@@ -962,7 +1211,136 @@ fn market_code(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MarketColumn, RankedRow, sort_market_rows};
+    use super::{
+        LIMIT_DOWN, LIMIT_UP, MARKET_INDEX_COUNT, MarketColumn, MarketSummary, RankedRow,
+        estimate_full_day_turnover, sort_market_rows,
+    };
+
+    #[test]
+    fn limit_pool_keeps_the_legacy_accent_colors_and_index_grid_is_fourteen_cells() {
+        // 旧版涨停品红、跌停橙，二者都与普通涨跌色不同。
+        assert_ne!(LIMIT_UP, super::UP);
+        assert_ne!(LIMIT_DOWN, super::DOWN);
+        assert_eq!(MARKET_INDEX_COUNT, 14);
+    }
+
+    #[test]
+    fn full_day_turnover_prefers_the_api_forecast_then_extrapolates() {
+        let mut summary = MarketSummary {
+            turnover: Some(100.),
+            ..MarketSummary::default()
+        };
+        // 接口预测优先，且不低于当日已成交额。
+        summary.forecast = Some(240.);
+        assert_eq!(estimate_full_day_turnover(&summary, Some(0)), Some(240.));
+        summary.forecast = Some(50.);
+        assert_eq!(estimate_full_day_turnover(&summary, Some(0)), Some(100.));
+        // 无预测时按采样时间外推；午休按 120 分钟计。
+        summary.forecast = None;
+        let noon = chrono::DateTime::from_timestamp_millis(
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis()
+                - 8 * 3600 * 1000,
+        )
+        .unwrap()
+        .timestamp_millis();
+        assert_eq!(
+            estimate_full_day_turnover(&summary, Some(noon)),
+            Some(100. / 0.5)
+        );
+        // 开盘初期用 6% 下限，避免把早盘成交额放大成天文数字。
+        let open = noon - 2 * 3600 * 1000 - 30 * 60 * 1000;
+        let early = estimate_full_day_turnover(&summary, Some(open)).unwrap();
+        assert!((early - 100. / 0.06).abs() < 1e-6);
+        // 无成交额时没有预测；无采样时间时退回当日成交额。
+        summary.turnover = None;
+        assert_eq!(estimate_full_day_turnover(&summary, Some(noon)), None);
+        summary.turnover = Some(100.);
+        assert_eq!(estimate_full_day_turnover(&summary, None), Some(100.));
+        assert_eq!(
+            estimate_full_day_turnover(&summary, Some(i64::MAX)),
+            Some(100.)
+        );
+        for (offset_minutes, expected) in [
+            (0, 200.),
+            (60, 200.),
+            (120, 100. / 0.75),
+            (180, 100.),
+            (240, 100.),
+        ] {
+            assert_eq!(
+                estimate_full_day_turnover(&summary, Some(noon + offset_minutes * 60_000)),
+                Some(expected),
+            );
+        }
+        for invalid in [0., -1., f64::NAN, f64::INFINITY] {
+            summary.turnover = Some(invalid);
+            assert_eq!(estimate_full_day_turnover(&summary, Some(noon)), None);
+        }
+    }
+
+    #[test]
+    fn fixed_index_slots_match_identity_and_keep_missing_names() {
+        use mystocks_application::ui::{Cell, MarketView, QuoteRow, Tone};
+        let quote = |code: &str, name: &str| QuoteRow {
+            code: code.into(),
+            name: name.into(),
+            ..QuoteRow::default()
+        };
+        let mut market = MarketView {
+            indexes: vec![
+                quote("tdx:ex:27:HSI", "恒生指数"),
+                quote("tdx:main:0:399006", "创业板指"),
+                quote("1.000680", "科创综指"),
+                quote("tdx:main:0:000001", "平安银行"),
+            ],
+            ..MarketView::default()
+        };
+        assert_eq!(super::MARKET_INDEXES.len(), 13);
+        assert_eq!(super::MARKET_INDEX_COLUMNS, 7);
+        assert!(super::market_index_row(&market, 0).is_none());
+        assert!(super::market_index_row(&market, 1).is_none());
+        assert_eq!(
+            super::market_index_row(&market, 2).unwrap().name,
+            "创业板指"
+        );
+        assert_eq!(
+            super::market_index_row(&market, 3).unwrap().name,
+            "科创综指"
+        );
+        assert_eq!(
+            super::market_index_row(&market, 4).unwrap().name,
+            "恒生指数"
+        );
+        assert!(super::market_index_row(&market, 13).is_none());
+        assert_eq!(super::MARKET_INDEXES[12].1, "布油金融主连");
+        let mut cells = vec![Cell::default(); 5];
+        cells[2] = Cell {
+            value: Some(2165.48),
+            tone: Tone::Up,
+            text: "2165.48".into(),
+        };
+        cells[3] = Cell {
+            value: Some(-0.26),
+            tone: Tone::Down,
+            text: "-0.26%".into(),
+        };
+        market.indexes[1].cells = cells;
+        let row = super::market_index_row(&market, 2);
+        assert_eq!(
+            super::market_index_color(row),
+            super::price_color(Some(-0.26))
+        );
+        assert_eq!(super::market_index_text(row, 2), "2165.48");
+        assert_eq!(super::market_index_text(None, 2), "—");
+        assert!((super::market_body_height(715.) - 491.).abs() < 0.001);
+        assert_eq!(super::MARKET_BOARD_ROW_HEIGHT, 22.);
+        assert_eq!(super::MARKET_HEAT_CARD_HEIGHT, 50.);
+    }
 
     #[test]
     fn columns_match_board_popularity_and_constituent_semantics() {
@@ -991,7 +1369,7 @@ mod tests {
         };
         assert_eq!(MarketColumn::Heat.label(), "热度");
         assert_eq!(MarketColumn::Heat.text(&row), "12500.25");
-        assert_eq!(MarketColumn::NetInflow.label(), "净流入");
+        assert_eq!(MarketColumn::NetInflow.label(), "主力净流入");
         assert_eq!(MarketColumn::NetInflow.text(&row), "1.25亿");
 
         row.net_inflow = None;

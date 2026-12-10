@@ -3,8 +3,8 @@
 use super::*;
 use chrono::{Datelike, FixedOffset, NaiveDate};
 use mystocks_domain::{HotRankItem, LimitDirection, MarketBreadthSnapshot};
+use mystocks_infrastructure::eastmoney::{EastMoneyBoardKind, EastMoneyBoardSort};
 use mystocks_infrastructure::ths::{HotPeriod, TurnoverData};
-use mystocks_tdx::{BoardKind, RankMetric, SortOrder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
@@ -283,7 +283,11 @@ impl Services {
         view.indexes = quotes
             .values
             .values()
-            .filter(|value| value.security.is_predefined_index())
+            .filter(|value| {
+                super::quotes::MARKET_INDEX_PRESETS
+                    .iter()
+                    .any(|(code, _)| *code == value.security.canonical())
+            })
             .map(mapping::index_row)
             .collect();
         Ok(view)
@@ -326,38 +330,29 @@ impl Services {
                 .map(PartValue::Turnover)
                 .map_err(mapping::infrastructure_error),
             Part::Sectors | Part::Concepts => {
-                let (kind, field, order, count) = if ticket.part == Part::Sectors {
-                    (
-                        BoardKind::Industry,
-                        &config.watch.hot_sector_sort_field,
-                        &config.watch.hot_sector_sort_order,
-                        config.watch.hot_sector_count,
-                    )
+                let kind = if ticket.part == Part::Sectors {
+                    EastMoneyBoardKind::Industry
                 } else {
-                    (
-                        BoardKind::Concept,
-                        &config.watch.hot_concept_sort_field,
-                        &config.watch.hot_concept_sort_order,
-                        config.watch.hot_concept_count,
-                    )
+                    EastMoneyBoardKind::Concepts
                 };
-                let metric = if field == "pct" {
-                    RankMetric::Percent
+                let sort = if ticket.part == Part::Sectors
+                    && config.watch.hot_sector_sort_field != "pct"
+                {
+                    EastMoneyBoardSort::MainNetInflow
                 } else {
-                    RankMetric::MainNetInflow
+                    EastMoneyBoardSort::ChangePct
                 };
-                let order = if order == "asc" {
-                    SortOrder::Ascending
-                } else {
-                    SortOrder::Descending
-                };
-                let values = self
-                    .client(Duration::from_secs(60))
-                    .hot_boards(kind, metric, order, count.clamp(1, 1000) as usize)
-                    .await
-                    .map_err(mapping::tdx_error)?;
+                let values = mystocks_infrastructure::eastmoney::boards(
+                    &network.http,
+                    &network.eastmoney,
+                    kind,
+                    sort,
+                    &cancel,
+                )
+                .await
+                .map_err(mapping::infrastructure_error)?;
                 Ok(PartValue::Ranked(
-                    values.into_iter().map(mapping::ranked).collect(),
+                    values.into_iter().map(eastmoney_row).collect(),
                 ))
             }
             Part::Hour | Part::Day => {
@@ -368,7 +363,7 @@ impl Services {
                 };
                 let values = network
                     .ths
-                    .hot_stocks(period, 30, force, &cancel)
+                    .hot_stocks(period, 100, force, &cancel)
                     .await
                     .map_err(mapping::infrastructure_error)?;
                 Ok(PartValue::Ranked(
@@ -588,6 +583,7 @@ impl Services {
                         PartValue::Turnover(value) => {
                             state.view.summary.turnover = value.turnover;
                             state.view.summary.previous_turnover = value.turnover_pre;
+                            state.view.summary.turnover_change = value.turnover_change;
                             state.view.summary.forecast = value.turnover_forecast;
                         }
                         PartValue::Ranked(values) => match ticket.part {
@@ -622,6 +618,18 @@ fn summary_is_newer(incoming: Option<i64>, current: Option<i64>) -> bool {
         (Some(incoming), Some(current)) => incoming >= current,
         (_, None) => true,
         (None, Some(_)) => false,
+    }
+}
+
+fn eastmoney_row(value: EastMoneyBoardItem) -> RankedRow {
+    RankedRow {
+        code: value.code,
+        name: value.name,
+        pct: value.pct,
+        net_inflow: value.main_net_inflow,
+        year_pct: value.year_pct,
+        board: true,
+        ..RankedRow::default()
     }
 }
 
