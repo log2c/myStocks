@@ -254,6 +254,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Market, "market.png", 1240., 820.),
         (WindowKind::Market, "market-narrow.png", 960., 760.),
         (WindowKind::Settings, "settings.png", 960., 680.),
+        (WindowKind::Settings, "settings-scrollbars.png", 960., 680.),
         (WindowKind::Chart, "chart.png", 860., 580.),
         (WindowKind::Chart, "chart-code-only.png", 860., 580.),
         (WindowKind::HoverChart, "hover-code-only.png", 540., 340.),
@@ -282,6 +283,46 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         });
         let mut scenario = snapshot.clone();
         match filename {
+            "settings-scrollbars.png" => {
+                // 独立长列表，不改变 settings.png 的三股票事件夹具。
+                scenario.settings.watchlist = (0..48)
+                    .map(|index| WatchEntry {
+                        code: format!("scroll-{index:02}"),
+                        name: format!("滚动股票 {index:02}"),
+                        cost: None,
+                    })
+                    .collect();
+                scenario.settings.available_indexes = scenario.settings.watchlist.clone();
+                scenario.settings.search_results = scenario.settings.watchlist[..30].to_vec();
+                scenario.settings.groups = (0..40)
+                    .map(|index| GroupView {
+                        name: format!("滚动分组 {index:02}"),
+                        codes: scenario.settings.watchlist[..32]
+                            .iter()
+                            .map(|entry| entry.code.clone())
+                            .collect(),
+                        is_all: false,
+                    })
+                    .collect();
+                scenario.settings.sections[0].fields = (0..16)
+                    .map(|index| SettingField {
+                        key: format!("scroll-field-{index}"),
+                        label: format!("滚动表单项 {index}"),
+                        help: String::new(),
+                        value: serde_json::json!(false),
+                        kind: FieldKind::Bool,
+                        enabled: true,
+                    })
+                    .collect();
+                scenario
+                    .settings
+                    .sections
+                    .extend((0..24).map(|index| SettingsSection {
+                        id: format!("scroll-section-{index}"),
+                        title: format!("滚动分类 {index}"),
+                        fields: Vec::new(),
+                    }));
+            }
             "chart-code-only.png" => {
                 scenario.chart.code = "tdx:main:1:688256".into();
                 scenario.chart.name = scenario.chart.code.clone();
@@ -420,6 +461,144 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         }
         while commands.try_recv().is_ok() {}
         match kind {
+            WindowKind::Settings if filename == "settings-scrollbars.png" => {
+                use crate::settings::group_control_id as group_id;
+                let down = || ScrollDelta::Pixels(point(px(0.), px(-100_000.)));
+                let up = || ScrollDelta::Pixels(point(px(0.), px(100_000.)));
+                cx.update_window(handle, |_, window, cx| {
+                    for (viewport, bar) in [
+                        ("settings-nav", "settings-nav-scrollbar"),
+                        ("settings-body", "settings-body-scrollbar"),
+                    ] {
+                        let bounds = window.find(viewport).bounds();
+                        assert!(bounds.size.height > px(0.) && bounds.size.height < px(height));
+                        assert!(bounds.origin.y >= px(0.) && bounds.bottom() <= px(height));
+                        assert!(window.find(bar).visible());
+                    }
+                    window.scroll("settings-body", down(), cx);
+                    assert!(window.find("scroll-field-15").visible());
+                    window.click("scroll-field-15", cx);
+                    window.scroll("settings-nav", down(), cx);
+                    assert!(window.find("nav-about").visible());
+                    window.click("nav-about", cx);
+                    assert_eq!(view.read(cx).settings_body_scroll.offset().y, px(0.));
+                    window.scroll("settings-nav", up(), cx);
+                    window.click("nav-indexes", cx);
+                    window.scroll("settings-body", down(), cx);
+                    assert!(window.find(("index-choice", 47usize)).visible());
+                    window.click(("index-choice", 47usize), cx);
+                })?;
+                let emitted: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+                assert!(emitted.iter().any(|command| matches!(command,
+                    UiCommand::SetSetting { key, .. } if key == "scroll-field-15")));
+                assert!(emitted.iter().any(|command| matches!(command,
+                    UiCommand::MutateWatchlist(WatchMutation::SetIndexes(codes)) if codes == &["scroll-47"])));
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("nav-watchlist", cx);
+                    // 搜索结果和自选行共享正文 viewport，分别验证末项可达。
+                    for _ in 0..30 {
+                        if window.find(("search-add", 29usize)).visible() {
+                            break;
+                        }
+                        window.scroll(
+                            "settings-body",
+                            ScrollDelta::Pixels(point(px(0.), px(-100.))),
+                            cx,
+                        );
+                    }
+                    assert!(window.find(("search-add", 29usize)).visible());
+                    window.click(("search-add", 29usize), cx);
+                    window.scroll("settings-body", down(), cx);
+                    assert!(window.find(("watch-remove", 47usize)).visible());
+                    let offset = view.read(cx).settings_body_scroll.offset();
+                    assert!(offset.y < px(0.));
+                    view.update(cx, |view, cx| {
+                        let mut next = (*view.snapshot).clone();
+                        next.settings.status = "行情快照刷新".into();
+                        view.set_snapshot(Arc::new(next), cx);
+                    });
+                    window.render_frame(cx);
+                    assert_eq!(view.read(cx).settings_body_scroll.offset(), offset);
+                    window.scroll("settings-body", up(), cx);
+                    assert!(window.find("watch-save").visible());
+                    window.click("watch-save", cx);
+                    window.click("nav-groups", cx);
+                    assert!(window.try_find("settings-body-scrollbar").is_none());
+                    let body = window.find("settings-body").bounds();
+                    for (viewport, bar) in [
+                        ("settings-group-list", "settings-group-list-scrollbar"),
+                        ("settings-group-members", "settings-group-members-scrollbar"),
+                    ] {
+                        let bounds = window.find(viewport).bounds();
+                        assert!(
+                            bounds.size.height > px(0.) && bounds.size.height < body.size.height
+                        );
+                        assert!(
+                            bounds.origin.y >= body.origin.y && bounds.bottom() <= body.bottom()
+                        );
+                        assert!(window.find(bar).visible());
+                    }
+                    window.scroll("settings-group-members", down(), cx);
+                    assert!(
+                        window
+                            .find(group_id("member-remove", "滚动分组 00", "scroll-31"))
+                            .visible()
+                    );
+                    assert_eq!(view.read(cx).settings_group_list_scroll.offset().y, px(0.));
+                    // 拖动列表滚动条到底部，验证它确实驱动同一 viewport。
+                    let bar = window.find("settings-group-list-scrollbar").bounds();
+                    window.drag(
+                        point(bar.right() - px(4.), bar.origin.y + px(8.)),
+                        point(bar.right() - px(4.), bar.bottom() - px(8.)),
+                        cx,
+                    );
+                    assert!(view.read(cx).settings_group_list_scroll.offset().y < px(0.));
+                    assert!(
+                        window
+                            .find(group_id("group-select", "滚动分组 39", ""))
+                            .visible()
+                    );
+                    window.click(group_id("group-select", "滚动分组 39", ""), cx);
+                    assert_eq!(
+                        view.read(cx).settings_group_members_scroll.offset().y,
+                        px(0.)
+                    );
+                    assert!(window.find("groups-save").visible());
+                    assert!(window.find("group-add-open").visible());
+                    window.click("group-add-open", cx);
+                    assert!(window.find("group-add-candidates-scrollbar").visible());
+                    let candidates = window.find("group-add-candidates").bounds();
+                    let dialog = window.find("group-add-dialog").bounds();
+                    assert!(
+                        candidates.size.height > px(0.)
+                            && candidates.size.height < dialog.size.height
+                    );
+                    assert!(
+                        candidates.origin.y >= dialog.origin.y
+                            && candidates.bottom() <= dialog.bottom()
+                    );
+                    window.scroll("group-add-candidates", down(), cx);
+                    assert!(
+                        window
+                            .find(group_id("group-add-choice", "滚动分组 39", "scroll-47"))
+                            .visible()
+                    );
+                    window.click(group_id("group-add-choice", "滚动分组 39", "scroll-47"), cx);
+                    assert!(window.find("group-add-cancel").visible());
+                    assert!(window.find("group-add-confirm").visible());
+                    window.click("group-add-confirm", cx);
+                    assert!(!window.has_active_dialog(cx));
+                })?;
+                let emitted: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+                assert!(
+                    emitted
+                        .iter()
+                        .any(|command| matches!(command, UiCommand::SaveWatchlist))
+                );
+                assert!(emitted.iter().any(|command| matches!(command,
+                    UiCommand::MutateWatchlist(WatchMutation::SetGroupMembers { group, codes, checked: true })
+                    if group == "滚动分组 39" && codes == &["scroll-47"])));
+            }
             WindowKind::Settings => {
                 cx.update_window(handle, |_, window, cx| {
                     window.click("refresh.debug_ignore_trading_time", cx)

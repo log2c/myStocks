@@ -166,17 +166,7 @@ impl AppView {
                 input_validation_error(key, &text, &fields, &view.groups)
             })
             .collect();
-        let mut navigation = div()
-            .id("settings-nav")
-            .h_full()
-            .v_flex()
-            .w(px(210.))
-            .flex_shrink_0()
-            .p_3()
-            .gap_1()
-            .overflow_y_scroll()
-            .border_r_1()
-            .border_color(rgb(BORDER));
+        let mut navigation = div().v_flex().p_3().gap_1();
         let pages = [
             ("watchlist", "自选股票"),
             ("indexes", "常用指数"),
@@ -201,6 +191,7 @@ impl AppView {
                     .when(selected, |button| button.primary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_section = id.clone();
+                        this.settings_body_scroll.set_offset(Point::default());
                         cx.notify();
                     })),
             );
@@ -348,23 +339,43 @@ impl AppView {
                     .items_stretch()
                     .flex_1()
                     .min_h_0()
-                    .child(navigation)
                     .child(
+                        scroll_area(
+                            "settings-nav",
+                            "settings-nav-scrollbar",
+                            &self.settings_nav_scroll,
+                            navigation,
+                        )
+                        .h_full()
+                        .w(px(210.))
+                        .flex_none()
+                        .border_r_1()
+                        .border_color(rgb(BORDER)),
+                    )
+                    .child(if self.selected_section == "groups" {
                         div()
-                            .id("settings-body")
+                            .child(
+                                div()
+                                    .id("settings-body")
+                                    .size_full()
+                                    .v_flex()
+                                    .overflow_hidden()
+                                    .p_5()
+                                    .child(body),
+                            )
                             .h_full()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .when(self.selected_section == "groups", |body| {
-                                body.v_flex().overflow_hidden()
-                            })
-                            .when(self.selected_section != "groups", |body| {
-                                body.overflow_y_scroll()
-                            })
-                            .p_5()
-                            .child(body),
-                    ),
+                    } else {
+                        scroll_area(
+                            "settings-body",
+                            "settings-body-scrollbar",
+                            &self.settings_body_scroll,
+                            div().p_5().child(body),
+                        )
+                        .h_full()
+                    }),
             )
             .child(
                 div()
@@ -1248,13 +1259,7 @@ impl AppView {
         if self.selected_settings_group.is_none() {
             self.selected_settings_group = groups.first().map(|group| group.name.clone());
         }
-        let mut list = div()
-            .id("settings-group-list")
-            .v_flex()
-            .gap_1()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+        let mut list = div().v_flex().gap_1();
         for group in &groups {
             let name = group.name.clone();
             let selected = self.selected_settings_group.as_deref() == Some(&name);
@@ -1267,6 +1272,8 @@ impl AppView {
                     .when(selected, |button| button.primary())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.selected_settings_group = Some(name.clone());
+                        this.settings_group_members_scroll
+                            .set_offset(Point::default());
                         this.selected_group_members.clear();
                         this.confirm_group_delete = None;
                         this.group_member_search
@@ -1324,7 +1331,12 @@ impl AppView {
                         cx.notify();
                     })),
             )
-            .child(list);
+            .child(scroll_area(
+                "settings-group-list",
+                "settings-group-list-scrollbar",
+                &self.settings_group_list_scroll,
+                list,
+            ));
         let mut editor = div().v_flex().gap_2().flex_1().min_w_0().min_h_0();
         if let Some((position, group)) = groups
             .iter()
@@ -1561,13 +1573,7 @@ impl AppView {
                                 })),
                         ),
                 );
-            let mut members = div()
-                .id("settings-group-members")
-                .v_flex()
-                .gap_1()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll();
+            let mut members = div().v_flex().gap_1();
             for (index, code) in group
                 .codes
                 .iter()
@@ -1656,7 +1662,12 @@ impl AppView {
                     },
                 ));
             }
-            editor = editor.child(members);
+            editor = editor.child(scroll_area(
+                "settings-group-members",
+                "settings-group-members-scrollbar",
+                &self.settings_group_members_scroll,
+                members,
+            ));
         } else {
             editor = editor.child("新建或选择一个分组");
         }
@@ -1828,6 +1839,7 @@ struct GroupAddDialog {
     parent: WeakEntity<AppView>,
     group: String,
     search: Entity<InputState>,
+    candidates_scroll: ScrollHandle,
     selected: std::collections::BTreeSet<String>,
     _subscriptions: Vec<Subscription>,
     error: Option<String>,
@@ -1841,8 +1853,9 @@ impl GroupAddDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索自选代码或名称"));
-        let subscription = cx.subscribe(&search, |_, _, event, cx| {
+        let subscription = cx.subscribe(&search, |this: &mut Self, _, event, cx| {
             if matches!(event, InputEvent::Change) {
+                this.candidates_scroll.set_offset(Point::default());
                 cx.notify();
             }
         });
@@ -1854,6 +1867,7 @@ impl GroupAddDialog {
             parent,
             group,
             search,
+            candidates_scroll: ScrollHandle::new(),
             selected: Default::default(),
             _subscriptions: subscriptions,
             error: None,
@@ -1942,13 +1956,7 @@ impl Render for GroupAddDialog {
             .collect();
         let all_selected =
             !eligible.is_empty() && eligible.iter().all(|code| self.selected.contains(code));
-        let mut rows = div()
-            .id("group-add-candidates")
-            .v_flex()
-            .gap_1()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+        let mut rows = div().v_flex().gap_1();
         for entry in &visible {
             let existing = group.is_some_and(|group| group.codes.contains(&entry.code));
             let code = entry.code.clone();
@@ -2028,7 +2036,12 @@ impl Render for GroupAddDialog {
                         cx.notify();
                     })),
             )
-            .child(rows)
+            .child(scroll_area(
+                "group-add-candidates",
+                "group-add-candidates-scrollbar",
+                &self.candidates_scroll,
+                rows,
+            ))
             .when(self.error.is_some(), |body| {
                 body.child(
                     div()

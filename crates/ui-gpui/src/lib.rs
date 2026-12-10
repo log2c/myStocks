@@ -55,6 +55,10 @@ struct AppView {
     floating_size: Size<Pixels>,
     flashes: BTreeMap<String, Instant>,
     selected_section: String,
+    settings_nav_scroll: ScrollHandle,
+    settings_body_scroll: ScrollHandle,
+    settings_group_list_scroll: ScrollHandle,
+    settings_group_members_scroll: ScrollHandle,
     selected_settings_group: Option<String>,
     pending_settings_group: Option<String>,
     selected_group_members: BTreeSet<String>,
@@ -89,13 +93,17 @@ impl AppView {
         let new_group = cx.new(|cx| InputState::new(window, cx).placeholder("新分组名称"));
         let group_member_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前组代码或名称"));
-        let group_search_subscription = cx.subscribe(&group_member_search, |_, _, event, cx| {
-            if matches!(event, input::InputEvent::Change) {
-                cx.notify();
-            }
-        });
+        let group_search_subscription =
+            cx.subscribe(&group_member_search, |this: &mut Self, _, event, cx| {
+                if matches!(event, input::InputEvent::Change) {
+                    this.settings_group_members_scroll
+                        .set_offset(Point::default());
+                    cx.notify();
+                }
+            });
         let subscription = cx.subscribe(&search, |this: &mut Self, input, event, cx| {
             if matches!(event, input::InputEvent::Change) {
+                this.settings_body_scroll.set_offset(Point::default());
                 components::send(
                     &this.bridge,
                     UiCommand::Search(input.read(cx).value().to_string()),
@@ -122,6 +130,10 @@ impl AppView {
             floating_size: size(px(1.), px(1.)),
             flashes: BTreeMap::new(),
             selected_section: "refresh".into(),
+            settings_nav_scroll: ScrollHandle::new(),
+            settings_body_scroll: ScrollHandle::new(),
+            settings_group_list_scroll: ScrollHandle::new(),
+            settings_group_members_scroll: ScrollHandle::new(),
             selected_settings_group: None,
             pending_settings_group: None,
             selected_group_members: BTreeSet::new(),

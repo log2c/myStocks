@@ -1,4 +1,9 @@
-use gpui_kit::component::{StyledExt, button::*, *};
+use gpui_kit::component::{
+    StyledExt,
+    button::*,
+    scroll::{Scrollbar, ScrollbarMode},
+    *,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mystocks_application::ui::{Tone, UiBridge, UiCommand, WindowKind};
@@ -77,6 +82,35 @@ pub(crate) fn empty_state(
                 .text_sm()
                 .text_color(rgb(MUTED))
                 .child(detail.into()),
+        )
+}
+
+/// 固定外壳约束 viewport；滚动条独立覆盖在右侧预留空间中。
+pub(crate) fn scroll_area(
+    viewport_id: &'static str,
+    bar_id: &'static str,
+    handle: &ScrollHandle,
+    content: Div,
+) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .id(viewport_id)
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(handle)
+                .pr(px(16.))
+                .child(content),
+        )
+        .child(
+            Scrollbar::vertical(handle)
+                .id(bar_id)
+                .mode(ScrollbarMode::Always),
         )
 }
 
