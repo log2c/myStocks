@@ -104,6 +104,10 @@ fn resolve(
 // GPUI/other libraries. One allocation survives every temporary NativeWindow.
 const SUBCLASS_ID: usize = 0x4d53_535a;
 
+// Private message: reapply the frame after the subclass is installed. Posting
+// keeps WM_NCCALCSIZE out of the GPUI callback that installed the subclass.
+const WM_APP_FRAME_REFRESH: u32 = WM_APP + 0x535a;
+
 struct State {
     constraints: SizeConstraints,
     api: &'static SubclassApi,
@@ -134,6 +138,13 @@ impl Window {
                 "install size constraints subclass",
                 "SetWindowSubclass failed",
             ));
+        }
+        // 子类刚安装，已有窗口仍按旧的非客户区布局。投递消息异步触发一次
+        // 边框重算，避免在 GPUI 回调内同步发送 WM_NCCALCSIZE 造成重入。
+        // SAFETY: 只向本线程的已验证 HWND 投递无参数通知；失败时保留旧布局，
+        // 下次系统重算边框时自然生效。
+        unsafe {
+            PostMessageW(self.hwnd, WM_APP_FRAME_REFRESH, 0, 0);
         }
         Ok(())
     }
@@ -243,6 +254,37 @@ unsafe extern "system" fn subclass(
             (api.remove)(hwnd, Some(subclass), id);
             drop(Box::from_raw(data as *mut State));
             return (api.default)(hwnd, message, wparam, lparam);
+        }
+    }
+    if message == WM_NCCALCSIZE && wparam != 0 && lparam != 0 {
+        // GPUI 只把上边距并入客户区，左右和底部仍保留系统绘制的非客户区，
+        // 透明图表窗口会露出白边。这里让客户区等于整个窗口；WS_THICKFRAME
+        // 仍在，缩放命中和 GPUI 的边缘检测不变。最大化时系统会外扩窗口，
+        // 交给默认处理，避免内容被屏幕边缘裁掉。
+        // SAFETY: 查询窗口状态无指针参数，只读当前 HWND。
+        if unsafe { IsZoomed(hwnd) } == 0 {
+            return 0;
+        }
+    }
+    if message == WM_APP_FRAME_REFRESH {
+        // 子类安装后异步触发一次边框重算：WM_NCCALCSIZE 在 GPUI 回调之外执行，
+        // 不会重入它持有的窗口借用。
+        // SAFETY: 只让系统重算非客户区，不移动、不缩放、不改变层级和激活状态。
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOZORDER
+                    | SWP_NOACTIVATE
+                    | SWP_NOOWNERZORDER
+                    | SWP_FRAMECHANGED,
+            );
         }
     }
     if message == WM_SIZING
