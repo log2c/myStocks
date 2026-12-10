@@ -71,7 +71,7 @@ impl AppView {
             latest_index.and_then(|index| candle_reference(&chart, index))
         };
         let change = chart_change(latest_price, reference);
-        let (period_label, change_label) = chart_period_labels(chart.period);
+        let (_, change_label) = chart_period_labels(chart.period);
         let selected = (!chart.period.is_timeline())
             .then(|| {
                 self.chart_state
@@ -133,37 +133,26 @@ impl AppView {
                                     ),
                             )
                             .child(
-                                div()
-                                    .v_flex()
-                                    .flex_shrink_0()
-                                    .when(!chart.period.is_timeline(), |this| {
-                                        this.child(
+                                div().v_flex().flex_shrink_0().child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .text_color(chart_change_color(&chart, change))
+                                        .child(
                                             div()
-                                                .text_xs()
-                                                .text_color(rgb(MUTED))
-                                                .child(format!("最新价 · 最新{period_label}收盘")),
+                                                .id("chart-latest-price")
+                                                .text_2xl()
+                                                .when(hover, |this| this.text_lg())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(number(latest_price, 3)),
                                         )
-                                    })
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_3()
-                                            .text_color(chart_change_color(&chart, change))
-                                            .child(
-                                                div()
-                                                    .id("chart-latest-price")
-                                                    .text_2xl()
-                                                    .when(hover, |this| this.text_lg())
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(number(latest_price, 3)),
-                                            )
-                                            .child(
-                                                div().id("chart-period-change").text_xs().child(
-                                                    format!("{change_label} {}", percent(change)),
-                                                ),
+                                        .child(
+                                            div().id("chart-period-change").text_xs().child(
+                                                format!("{change_label} {}", percent(change)),
                                             ),
-                                    ),
+                                        ),
+                                ),
                             ),
                     )
                     .child(
