@@ -134,8 +134,21 @@ pub(crate) fn window_header(
         kind,
         bridge,
         on_drag,
-        action_button("window-close", "关闭", bridge, close_command(kind)),
+        close_button("window-close", bridge, kind),
     )
+}
+
+pub(crate) fn close_button(
+    id: impl Into<ElementId>,
+    bridge: &UiBridge,
+    kind: WindowKind,
+) -> Button {
+    let bridge = bridge.clone();
+    Button::new(id)
+        .small()
+        .ghost()
+        .child(div().text_color(rgb(0xffffff)).child("✕"))
+        .on_click(move |_, _, _| send(&bridge, close_command(kind)))
 }
 
 pub(crate) fn window_header_with_close(

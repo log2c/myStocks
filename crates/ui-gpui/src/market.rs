@@ -136,16 +136,11 @@ impl AppView {
                                     .text_color(rgb(MUTED))
                                     .child(format!("更新于 {}", market_text(&summary.updated_at))),
                             )
-                            .child(
-                                action_button(
-                                    "window-close",
-                                    "关闭",
-                                    &self.bridge,
-                                    close_command(WindowKind::Market),
-                                )
-                                .ghost()
-                                .xsmall(),
-                            ),
+                            .child(crate::components::close_button(
+                                "window-close",
+                                &self.bridge,
+                                WindowKind::Market,
+                            )),
                     ),
             )
             .child(div().h(px(8.)).flex_shrink_0())
@@ -528,11 +523,10 @@ impl AppView {
                                     visible: true,
                                 },
                             ))
-                            .child(action_button(
+                            .child(crate::components::close_button(
                                 "window-close",
-                                "关闭",
                                 &self.bridge,
-                                close_command(WindowKind::Constituents),
+                                WindowKind::Constituents,
                             )),
                     ),
             )

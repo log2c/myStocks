@@ -229,15 +229,11 @@ impl AppView {
                             ),
                     )
                     .when(!hover, |this| {
-                        this.child(
-                            action_button(
-                                "chart-close",
-                                "关闭",
-                                &self.bridge,
-                                UiCommand::CloseChart { hover },
-                            )
-                            .ghost(),
-                        )
+                        this.child(crate::components::close_button(
+                            "chart-close",
+                            &self.bridge,
+                            WindowKind::Chart,
+                        ))
                     }),
             )
             .child(

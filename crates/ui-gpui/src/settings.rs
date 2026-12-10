@@ -566,8 +566,9 @@ impl AppView {
                 &self.bridge,
                 drag,
                 Button::new("window-close")
-                    .label("关闭")
                     .small()
+                    .ghost()
+                    .child(div().text_color(rgb(0xffffff)).child("✕"))
                     .on_click(cx.listener(|this, _, _, cx| this.request_close(cx))),
             ))
             .child(
