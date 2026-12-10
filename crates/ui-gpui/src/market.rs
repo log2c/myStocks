@@ -223,8 +223,7 @@ impl AppView {
                         .child(div().text_color(rgb(DOWN)).child(format!(
                             "● 下跌 {} 家",
                             count(latest.and_then(|point| point.down))
-                        )))
-                        .child(div().text_color(rgb(MUTED)).child("最新采样 · 单位：家")),
+                        ))),
                 )
                 .child(
                     div()

@@ -1783,6 +1783,19 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
             let session_axis = same_day
                 && market_session_fraction(first).is_some()
                 && market_session_fraction(last).is_some();
+            // 午休被压缩成画布中心一点：用白色半透明虚线分隔上下午。
+            if session_axis {
+                let at = x0 + px(plot_width * 0.5);
+                let mut path = PathBuilder::stroke(px(1.));
+                for (start, end) in crate::cost_line::dash_segments(plot_height.into(), 4., 3.) {
+                    path.move_to(point(at, y0 + px(start)));
+                    path.line_to(point(at, y0 + px(end)));
+                }
+                if let Ok(path) = path.build() {
+                    let color: Hsla = rgba(0xffffff59).into();
+                    window.paint_path(path, color);
+                }
+            }
             let span = last - first;
             let x = |timestamp: i64| {
                 let fraction = if session_axis {
