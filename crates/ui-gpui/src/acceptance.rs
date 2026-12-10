@@ -62,6 +62,36 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
     };
     settings.sections.extend([
         SettingsSection {
+            id: "appearance".into(),
+            title: "悬浮窗外观".into(),
+            fields: vec![
+                SettingField {
+                    key: "appearance.opacity".into(),
+                    label: "窗口透明度".into(),
+                    help: String::new(),
+                    value: serde_json::json!(0.9),
+                    kind: FieldKind::Number {
+                        min: 0.2,
+                        max: 1.,
+                        step: 0.05,
+                    },
+                    enabled: true,
+                },
+                SettingField {
+                    key: "appearance.transparent_background_opacity".into(),
+                    label: "背景透明度".into(),
+                    help: String::new(),
+                    value: serde_json::json!(60),
+                    kind: FieldKind::Number {
+                        min: 0.,
+                        max: 100.,
+                        step: 1.,
+                    },
+                    enabled: true,
+                },
+            ],
+        },
+        SettingsSection {
             id: "network".into(),
             title: "网络".into(),
             fields: vec![
@@ -689,6 +719,59 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     }
                     assert!(window.find("window-close").visible());
                 })?;
+                // Slider smoke：两份 Number schema 走持久实体；重复渲染不重复订阅。
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("nav-appearance", cx);
+                    window.render_frame(cx);
+                    let subscriptions = view.read(cx)._subscriptions.len();
+                    window.render_frame(cx);
+                    window.render_frame(cx);
+                    assert_eq!(view.read(cx)._subscriptions.len(), subscriptions);
+                    assert_eq!(view.read(cx).settings_sliders.len(), 2);
+                    for key in [
+                        "appearance.opacity",
+                        "appearance.transparent_background_opacity",
+                    ] {
+                        assert!(!view.read(cx).inputs.contains_key(key));
+                        assert!(
+                            window
+                                .find(SharedString::from(format!("{key}-percent")))
+                                .visible()
+                        );
+                    }
+                    view.update(cx, |view, cx| {
+                        let mut next = (*view.snapshot).clone();
+                        for field in next
+                            .settings
+                            .sections
+                            .iter_mut()
+                            .flat_map(|section| &mut section.fields)
+                        {
+                            match field.key.as_str() {
+                                "appearance.opacity" => field.value = serde_json::json!(0.65),
+                                "appearance.transparent_background_opacity" => {
+                                    field.value = serde_json::json!(21)
+                                }
+                                _ => {}
+                            }
+                        }
+                        view.set_snapshot(Arc::new(next), cx);
+                    });
+                    window.render_frame(cx);
+                    for (key, percent) in [
+                        ("appearance.opacity", 65.),
+                        ("appearance.transparent_background_opacity", 21.),
+                    ] {
+                        assert_eq!(
+                            view.read(cx).settings_sliders[key].read(cx).value().end(),
+                            percent
+                        );
+                    }
+                })?;
+                assert!(
+                    commands.try_recv().is_err(),
+                    "programmatic snapshot must not submit or save"
+                );
                 cx.update_window(handle, |_, window, cx| window.click("nav-network", cx))?;
                 // 直接修改输入实体，刻意不触发 Enter/Blur，以验证按钮自身 flush。
                 cx.update_window(handle, |_, window, cx| {

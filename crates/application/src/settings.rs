@@ -213,7 +213,7 @@ fn bounds(field: &str) -> (f64, f64, f64) {
         "market_breadth_refresh_secs" => (10., 3600., 1.),
         "daily_kline_days" => (1., 800., 1.),
         "timeline_chart_hover_delay_ms" => (0., 10000., 100.),
-        "opacity" => (0., 1., 0.05),
+        "opacity" => (0.2, 1., 0.05),
         "transparent_background_opacity" => (0., 100., 1.),
         "floating_window_font_size" => (0., 72., 1.),
         "floating_window_padding_px" => (0., 120., 1.),
@@ -444,6 +444,25 @@ fn english_choice(field: &str, value: &str, fallback: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opacity_fields_keep_numeric_schema_and_domain_bounds() {
+        let fields: Vec<_> = sections(&Config::default())
+            .into_iter()
+            .flat_map(|section| section.fields)
+            .collect();
+        for (key, expected) in [
+            ("appearance.opacity", (0.2, 1., 0.05)),
+            ("appearance.transparent_background_opacity", (0., 100., 1.)),
+        ] {
+            let field = fields.iter().find(|field| field.key == key).unwrap();
+            let FieldKind::Number { min, max, step } = &field.kind else {
+                panic!("opacity schema must stay Number");
+            };
+            assert_eq!((*min, *max, *step), expected);
+        }
+    }
+
     #[test]
     fn invalid_setting_does_not_mutate_config() {
         let mut config = Config::default();

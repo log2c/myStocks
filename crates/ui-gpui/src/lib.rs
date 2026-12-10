@@ -18,7 +18,7 @@ mod windows;
 use gpui_kit::Size;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    component::{input::InputState, *},
+    component::{input::InputState, slider::SliderState, *},
     *,
 };
 use mystocks_application::ui::WindowKind;
@@ -69,6 +69,8 @@ struct AppView {
     confirm_watch_delete: Option<String>,
     inputs: BTreeMap<String, Entity<InputState>>,
     settings_input_baselines: BTreeMap<String, String>,
+    settings_sliders: BTreeMap<String, Entity<SliderState>>,
+    settings_slider_baselines: BTreeMap<String, settings::SettingsSliderBaseline>,
     _subscriptions: Vec<Subscription>,
     search: Entity<InputState>,
     new_group: Entity<InputState>,
@@ -144,6 +146,8 @@ impl AppView {
             confirm_watch_delete: None,
             inputs: BTreeMap::new(),
             settings_input_baselines: BTreeMap::new(),
+            settings_sliders: BTreeMap::new(),
+            settings_slider_baselines: BTreeMap::new(),
             _subscriptions: vec![subscription, group_search_subscription],
             search,
             new_group,

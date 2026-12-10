@@ -7,6 +7,7 @@ use gpui_kit::{
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
         notification::Notification,
+        slider::{Slider, SliderEvent, SliderState, SliderValue},
         *,
     },
     *,
@@ -28,6 +29,151 @@ const COLUMN_TITLES: [&str; 10] = [
     "涨速",
 ];
 const COST_SORT_COLUMN: usize = 6;
+
+#[derive(Clone, Copy)]
+struct SettingsSliderSpec {
+    min: i32,
+    step: i32,
+    fractional: bool,
+}
+impl SettingsSliderSpec {
+    fn for_key(key: &str) -> Option<Self> {
+        match key {
+            "appearance.opacity" => Some(Self {
+                min: 20,
+                step: 5,
+                fractional: true,
+            }),
+            "appearance.transparent_background_opacity" => Some(Self {
+                min: 0,
+                step: 1,
+                fractional: false,
+            }),
+            _ => None,
+        }
+    }
+    fn percent(self, value: f64) -> i32 {
+        let clamped = value.clamp(f64::from(self.min), 100.);
+        let steps = ((clamped - f64::from(self.min)) / f64::from(self.step)).round() as i32;
+        (self.min + steps * self.step).clamp(self.min, 100)
+    }
+    fn snapshot_percent(self, value: &Value) -> i32 {
+        self.percent(value.as_f64().unwrap_or_default() * if self.fractional { 100. } else { 1. })
+    }
+    fn value(self, percent: i32) -> Value {
+        if self.fractional {
+            json!(f64::from(percent) / 100f64)
+        } else {
+            json!(percent)
+        }
+    }
+}
+
+// 只记录这两个字段的本地 Change，依次确认回传；中间/旧快照不覆盖最新拖动值。
+// pending 同时处理拖回原值，以及 watch channel 合并中间快照的情况。
+pub(super) struct SettingsSliderBaseline {
+    snapshot: i32,
+    pending: Vec<i32>,
+}
+impl SettingsSliderBaseline {
+    fn new(snapshot: i32) -> Self {
+        Self {
+            snapshot,
+            pending: Vec::new(),
+        }
+    }
+    fn current(&self) -> i32 {
+        self.pending.last().copied().unwrap_or(self.snapshot)
+    }
+    fn sync(&mut self, snapshot: i32) -> i32 {
+        if snapshot != self.snapshot {
+            if self.pending.is_empty() {
+                self.snapshot = snapshot;
+            } else if let Some(index) = self.pending.iter().position(|value| *value == snapshot) {
+                self.pending.drain(..=index);
+                self.snapshot = snapshot;
+            }
+        }
+        self.current()
+    }
+    fn command(&mut self, key: &str, event: &SliderEvent) -> Option<UiCommand> {
+        let SliderEvent::Change(SliderValue::Single(raw)) = event else {
+            return None;
+        };
+        if !raw.is_finite() {
+            return None;
+        }
+        let spec = SettingsSliderSpec::for_key(key)?;
+        let percent = spec.percent(f64::from(*raw));
+        if percent == self.current() {
+            return None;
+        }
+        self.pending.push(percent);
+        Some(UiCommand::SetSetting {
+            key: key.into(),
+            value: spec.value(percent),
+        })
+    }
+}
+
+#[cfg(test)]
+mod slider_tests {
+    use super::{SettingsSliderBaseline, SettingsSliderSpec};
+    use gpui_kit::component::slider::{SliderEvent, SliderValue};
+    use mystocks_application::ui::UiCommand;
+    use serde_json::json;
+
+    #[test]
+    fn percentages_quantize_and_keep_domain_types() {
+        let opacity = SettingsSliderSpec::for_key("appearance.opacity").unwrap();
+        for (raw, expected) in [(0., 20), (22.4, 20), (22.5, 25), (99., 100), (120., 100)] {
+            assert_eq!(opacity.percent(raw), expected);
+        }
+        assert_eq!(opacity.snapshot_percent(&json!(0.9)), 90);
+        assert_eq!(opacity.value(25), json!(0.25));
+        let background =
+            SettingsSliderSpec::for_key("appearance.transparent_background_opacity").unwrap();
+        for (raw, expected) in [(-1., 0), (0., 0), (60.6, 61), (100., 100)] {
+            assert_eq!(background.percent(raw), expected);
+        }
+        assert_eq!(background.value(61), json!(61));
+        assert!(background.value(61).is_i64());
+        assert!(SettingsSliderSpec::for_key("network.proxy_port").is_none());
+    }
+
+    #[test]
+    fn slider_commands_deduplicate_and_snapshots_preserve_latest_change() {
+        let key = "appearance.opacity";
+        let change = |value| SliderEvent::Change(SliderValue::Single(value));
+        let mut baseline = SettingsSliderBaseline::new(90);
+        assert!(baseline.command(key, &change(90.)).is_none());
+        assert!(matches!(baseline.command(key, &change(69.9)),
+            Some(UiCommand::SetSetting { value, .. }) if value == json!(0.7)));
+        assert!(baseline.command(key, &change(70.1)).is_none());
+        assert!(baseline.command(key, &change(80.)).is_some());
+        assert_eq!(baseline.sync(90), 80);
+        assert_eq!(baseline.sync(70), 80);
+        assert_eq!(baseline.sync(80), 80);
+        assert!(baseline.pending.is_empty());
+        assert!(
+            baseline
+                .command(key, &SliderEvent::Release(SliderValue::Single(80.)))
+                .is_none()
+        );
+        assert_eq!(baseline.sync(60), 60); // 闲置时接受程序回填。
+        assert!(baseline.command(key, &change(60.)).is_none());
+        assert!(baseline.command(key, &change(70.)).is_some());
+        assert!(baseline.command(key, &change(60.)).is_some());
+        assert_eq!(baseline.sync(60), 60); // 回到原值也不能被旧回传拉走。
+        assert_eq!(baseline.sync(70), 60);
+        assert_eq!(baseline.sync(60), 60);
+        assert!(baseline.pending.is_empty());
+        assert!(baseline.command(key, &change(75.)).is_some());
+        assert!(baseline.command(key, &change(85.)).is_some());
+        assert_eq!(baseline.sync(85), 85); // watch 可以合并中间值。
+        assert!(baseline.pending.is_empty());
+    }
+}
 
 #[derive(Clone, Copy)]
 enum InputScope {
@@ -456,6 +602,28 @@ impl AppView {
             );
         }
         match field.kind.clone() {
+            FieldKind::Number { .. } if SettingsSliderSpec::for_key(&key).is_some() => {
+                let slider = self.settings_bound_slider(&field, window, cx);
+                let percent = slider.read(cx).value().end() as i32;
+                row = row.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            Slider::new(&slider)
+                                .accessibility_label(field.label.clone())
+                                .disabled(!field.enabled),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{key}-percent")))
+                                .w(px(48.))
+                                .flex_shrink_0()
+                                .child(format!("{percent}%")),
+                        ),
+                );
+            }
             FieldKind::Bool => {
                 let bridge = self.bridge.clone();
                 row = row.child(
@@ -583,6 +751,61 @@ impl AppView {
             }
         }
         row
+    }
+
+    fn settings_bound_slider(
+        &mut self,
+        field: &SettingField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SliderState> {
+        let spec = SettingsSliderSpec::for_key(&field.key).expect("slider field");
+        let percent = spec.snapshot_percent(&field.value);
+        if let Some(slider) = self.settings_sliders.get(&field.key).cloned() {
+            let next = self
+                .settings_slider_baselines
+                .get_mut(&field.key)
+                .expect("slider baseline")
+                .sync(percent);
+            if slider.read(cx).value() != SliderValue::Single(next as f32) {
+                // set_value 只 notify，不 emit Change；在 render 中取得 Window 后回填。
+                slider.update(cx, |slider, cx| slider.set_value(next as f32, window, cx));
+            }
+            return slider;
+        }
+        let slider = cx.new(|_| {
+            SliderState::new()
+                .min(spec.min as f32)
+                .max(100.)
+                .step(spec.step as f32)
+                .default_value(percent as f32)
+        });
+        self.settings_slider_baselines
+            .insert(field.key.clone(), SettingsSliderBaseline::new(percent));
+        let key = field.key.clone();
+        // 每个实体仅在创建时订阅一次，沿用 AppView 的 Subscription 生命周期。
+        self._subscriptions
+            .push(cx.subscribe(&slider, move |this, _, event, cx| {
+                let enabled = this
+                    .snapshot
+                    .settings
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.fields)
+                    .any(|field| field.key == key && field.enabled);
+                if enabled
+                    && let Some(command) = this
+                        .settings_slider_baselines
+                        .get_mut(&key)
+                        .and_then(|baseline| baseline.command(&key, event))
+                {
+                    this.command(command); // 复用应用层 300ms 防抖；Release 不强制保存。
+                }
+                cx.notify(); // 百分比标签跟随本地值，无额外 timer。
+            }));
+        self.settings_sliders
+            .insert(field.key.clone(), slider.clone());
+        slider
     }
 
     fn settings_value(&self, key: &str) -> Option<&Value> {
