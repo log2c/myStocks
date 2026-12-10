@@ -1009,21 +1009,17 @@ fn price_axis_range(
     }
 }
 
-/// Readable percent steps for the timeline axis. Mainstream terminals keep 0%
-/// centered and grow symmetrically, so the curve's height tracks the session
-/// amplitude instead of a fixed price window.
-const TIMELINE_PERCENT_STEPS: [f64; 9] = [0.5, 1., 2., 3., 5., 10., 20., 30., 50.];
-
-/// Symmetric timeline axis around the previous close. The span is the larger of
-/// the observed deviation and a readable minimum (the price limit when fixed),
-/// rounded up to the next step so tick labels stay clean. Without a valid
-/// baseline the raw data range is returned unchanged.
+/// Timeline percent-axis behavior follows the Qt popup: collect price and
+/// average-price extrema around the previous close, add 8% breathing room and
+/// keep at least a half-percent span. When fixed range is enabled, A-share
+/// stocks use their board's normal limit (main board 10%, STAR/ChiNext 20%,
+/// Beijing 30%) as a minimum; non-A-share instruments have no inferred limit.
 fn timeline_axis(
     pre_close: Option<f64>,
     low: f64,
     high: f64,
     fixed_range: bool,
-    limit_pct: f64,
+    limit_pct: Option<f64>,
 ) -> (f64, f64) {
     let Some(close) = pre_close.filter(|close| close.is_finite() && *close > 0.) else {
         return (low, high);
@@ -1031,18 +1027,14 @@ fn timeline_axis(
     if !low.is_finite() || !high.is_finite() {
         return (low, high);
     }
-    let deviation = ((high - close).abs().max((low - close).abs()) / close * 100.).clamp(0., 100.);
-    let minimum = if fixed_range {
-        limit_pct.clamp(0.5, 100.)
-    } else {
-        1.
-    };
-    let needed = deviation.max(minimum);
-    let step = TIMELINE_PERCENT_STEPS
-        .into_iter()
-        .find(|step| *step >= needed)
-        .unwrap_or(needed);
-    let span = close * step / 100.;
+    let deviation = (high - close).abs().max((low - close).abs()) / close * 100.;
+    let mut half_span_pct = (deviation * 1.08).max(0.5);
+    if fixed_range
+        && let Some(limit_pct) = limit_pct.filter(|limit| limit.is_finite() && *limit > 0.)
+    {
+        half_span_pct = half_span_pct.max(limit_pct);
+    }
+    let span = close * half_span_pct / 100.;
     (close - span, close + span)
 }
 
@@ -1084,15 +1076,8 @@ fn paint_chart(
         let (low, high) = timeline_data_range(chart);
         let limit = mystocks_domain::SecurityId::parse(&chart.code)
             .ok()
-            .and_then(|security| security.price_limit_pct())
-            .unwrap_or(10.);
-        timeline_axis(
-            chart.pre_close,
-            low,
-            high,
-            chart.style.fixed_range,
-            f64::from(limit),
-        )
+            .and_then(|security| security.price_limit_pct());
+        timeline_axis(chart.pre_close, low, high, chart.style.fixed_range, limit)
     } else {
         (
             bars.iter()
@@ -1901,29 +1886,52 @@ mod tests {
     use mystocks_application::ui::{TimelinePoint, WindowKind};
 
     #[test]
-    fn timeline_axis_stays_centered_and_scales_with_the_session_amplitude() {
-        // Quiet session: a readable 1% floor, still symmetric around pre-close.
-        let (low, high) = timeline_axis(Some(100.), 99.9, 100.2, false, 10.);
-        assert_eq!((low, high), (99., 101.));
-        // A 3.4% deviation snaps to the next readable 5% step.
-        let (low, high) = timeline_axis(Some(100.), 96.6, 100., false, 10.);
-        assert_eq!((low, high), (95., 105.));
-        // Fixed range never shrinks below the price limit.
-        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, 10.);
+    fn timeline_axis_matches_qt_data_padding_and_board_limit_floor() {
+        // Quiet session: Qt keeps at least a symmetric ±0.5% view.
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.2, false, None);
+        assert_eq!((low, high), (99.5, 100.5));
+        // Data drives the dynamic span, with 8% padding; do not round 3.672% to 5%.
+        let (low, high) = timeline_axis(Some(100.), 96.6, 100., false, None);
+        assert!((low - 96.328).abs() < 1e-9);
+        assert!((high - 103.672).abs() < 1e-9);
+        // When fixed-range mode is enabled, the A-share board limit is a floor.
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, Some(10.));
         assert_eq!((low, high), (90., 110.));
-        // 20% boards and extreme moves stay finite and symmetric.
-        let (low, high) = timeline_axis(Some(50.), 10., 60., true, 20.);
-        assert_eq!((low, high), (10., 90.));
-        let (low, high) = timeline_axis(Some(50.), 45., 53., true, 20.);
-        assert_eq!((low, high), (40., 60.));
-        let (low, high) = timeline_axis(Some(1.), 0.01, 1.02, false, 10.);
-        assert!(low.is_finite() && high.is_finite() && low < high);
-        assert!(((low + high) / 2. - 1.).abs() < 1e-9);
-        // Missing or invalid baselines fall back to the data range unchanged.
-        for pre_close in [None, Some(0.), Some(-1.), Some(f64::NAN)] {
-            assert_eq!(timeline_axis(pre_close, 9., 11., true, 10.), (9., 11.));
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, Some(20.));
+        assert_eq!((low, high), (80., 120.));
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, Some(30.));
+        assert_eq!((low, high), (70., 130.));
+        // Real data beyond the daily limit expands the axis rather than clipping.
+        let (low, high) = timeline_axis(Some(50.), 10., 60., true, Some(20.));
+        assert!((low - 6.8).abs() < 1e-9);
+        assert!((high - 93.2).abs() < 1e-9);
+        // An index / non-A-share instrument has no inferred price-limit floor.
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, None);
+        assert_eq!((low, high), (99.5, 100.5));
+        for (code, limit) in [
+            ("tdx:main:1:600000", Some(10.)),
+            ("tdx:main:0:300750", Some(20.)),
+            ("tdx:main:1:688981", Some(20.)),
+            ("tdx:main:2:920001", Some(30.)),
+            ("tdx:main:1:000001", None),
+            ("tdx:ex:27:HSI", None),
+        ] {
+            assert_eq!(
+                mystocks_domain::SecurityId::parse(code)
+                    .ok()
+                    .and_then(|security| security.price_limit_pct()),
+                limit,
+                "{code}"
+            );
         }
-        let (low, high) = timeline_axis(Some(100.), f64::NAN, 101., false, 10.);
+        // Missing or invalid baselines retain the original data range.
+        for pre_close in [None, Some(0.), Some(-1.), Some(f64::NAN)] {
+            assert_eq!(
+                timeline_axis(pre_close, 9., 11., true, Some(10.)),
+                (9., 11.)
+            );
+        }
+        let (low, high) = timeline_axis(Some(100.), f64::NAN, 101., false, None);
         assert!(low.is_nan() && high == 101.);
     }
 
