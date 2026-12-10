@@ -39,22 +39,39 @@ fn defaults_and_persisted_column_ids_match_old_app() {
 
 #[test]
 fn chart_geometry_defaults_for_legacy_configs_and_normalizes_invalid_sizes() {
-    let default = Rect::new(120, 120, 860, 580);
+    let default = Rect::new(120, 120, 810, 510);
     let legacy: Config = serde_json::from_value(serde_json::json!({"appearance": {}})).unwrap();
     assert_eq!(legacy.appearance.chart_window_rect, default);
-    for (width, height) in [(0, 580), (860, -1), (100, 580), (860, 50)] {
+    for (width, height) in [(0, 580), (860, -1)] {
         let mut config = Config::default();
         config.appearance.chart_window_rect = Rect::new(-900, -400, width, height);
         config.normalize();
         assert_eq!(config.appearance.chart_window_rect, default);
+    }
+    for (width, height) in [(100, 580), (400, 50), (539, 339), (540, 340)] {
+        let mut config = Config::default();
+        config.appearance.chart_window_rect = Rect::new(-900, -400, width, height);
+        config.normalize();
+        assert_eq!(
+            config.appearance.chart_window_rect,
+            Rect::new(-900, -400, 540, 340)
+        );
     }
     let mut config = Config::default();
     config.appearance.chart_window_rect = Rect::new(-900, -400, 920, 640);
     config.normalize();
     assert_eq!(
         config.appearance.chart_window_rect,
-        Rect::new(-900, -400, 920, 640)
+        Rect::new(-900, -400, 920, 579)
     );
+    let once = config.appearance.chart_window_rect;
+    config.normalize();
+    assert_eq!(config.appearance.chart_window_rect, once);
+    assert_eq!(normalize_chart_window_size(810., 999.), (810., 510.));
+    for invalid in [0., -1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(normalize_chart_window_size(invalid, 340.), (810., 510.));
+        assert_eq!(normalize_chart_window_size(540., invalid), (810., 510.));
+    }
 }
 
 #[test]

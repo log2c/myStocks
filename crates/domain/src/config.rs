@@ -339,15 +339,13 @@ impl Default for AppearanceConfig {
             tray_icon_path: String::new(),
             window_rect: Rect::new(120, 120, 760, 280),
             market_breadth_window_rect: Rect::default(),
-            chart_window_rect: Rect::new(120, 120, 860, 580),
+            chart_window_rect: Rect::new(120, 120, 810, 510),
         }
     }
 }
 impl AppearanceConfig {
     pub fn normalize(&mut self) {
-        if self.chart_window_rect.width <= 100 || self.chart_window_rect.height <= 50 {
-            self.chart_window_rect = Self::default().chart_window_rect;
-        }
+        self.chart_window_rect = crate::normalize_chart_window_rect(self.chart_window_rect);
         self.opacity = clamp_finite(self.opacity, 0.2, 1.0, 0.9);
         self.language = normalize_language(&self.language).into();
         self.transparent_background_opacity = self.transparent_background_opacity.clamp(0, 100);

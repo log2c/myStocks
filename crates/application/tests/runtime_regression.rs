@@ -1817,8 +1817,8 @@ async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_r
     let rect = WindowRect {
         x: -320.,
         y: 240.,
-        width: 940.,
-        height: 620.,
+        width: 945.,
+        height: 595.,
     };
     for x in [200., 300., rect.x] {
         bridge
@@ -1838,7 +1838,7 @@ async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_r
         mock.config().appearance.chart_window_rect.x == -320
             && snapshot.chart_rect == Some(rect)
             && setting(snapshot, "appearance.chart_window_rect")
-                == json!({"x":-320,"y":240,"width":940,"height":620})
+                == json!({"x":-320,"y":240,"width":945,"height":595})
     })
     .await;
     let saved: Vec<_> = mock
@@ -1910,8 +1910,8 @@ async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
     let rect = WindowRect {
         x: 380.,
         y: 260.,
-        width: 980.,
-        height: 660.,
+        width: 972.,
+        height: 612.,
     };
     bridge
         .send_async(UiCommand::SaveWindowRect {
@@ -1936,7 +1936,7 @@ async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
     assert_eq!(snapshot.chart_rect, Some(rect));
     assert_eq!(
         setting(&snapshot, "appearance.chart_window_rect"),
-        json!({"x":380,"y":260,"width":980,"height":660})
+        json!({"x":380,"y":260,"width":972,"height":612})
     );
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.55));
     let notice = notice_sequence(&bridge);
@@ -1951,7 +1951,7 @@ async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
     let config = mock.config();
     assert_eq!(
         config.appearance.chart_window_rect,
-        mystocks_domain::Rect::new(380, 260, 980, 660)
+        mystocks_domain::Rect::new(380, 260, 972, 612)
     );
     assert_eq!(
         mock.count(|call| matches!(call, Call::Configure(_))),
@@ -1978,8 +1978,8 @@ async fn invalid_chart_geometry_and_hover_geometry_are_ignored() {
     let default = WindowRect {
         x: 120.,
         y: 120.,
-        width: 860.,
-        height: 580.,
+        width: 810.,
+        height: 510.,
     };
     assert_eq!(bridge.snapshot().chart_rect, Some(default));
     let configured = mock.count(|call| matches!(call, Call::Configure(_)));

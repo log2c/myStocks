@@ -119,6 +119,36 @@ impl Rect {
     }
 }
 
+pub const CHART_WINDOW_RATIO: (f32, f32) = (27., 17.);
+pub const CHART_WINDOW_MIN_SIZE: (f32, f32) = (540., 340.);
+pub const CHART_WINDOW_DEFAULT_SIZE: (f32, f32) = (810., 510.);
+
+/// Content size in logical pixels. Preserve a valid width, derive height from
+/// 27:17, then enforce the minimum. Invalid sizes use the default. Use the same
+/// policy for configuration migration, GPUI restore, and saved window bounds.
+pub fn normalize_chart_window_size(width: f64, height: f64) -> (f64, f64) {
+    if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+        return (
+            f64::from(CHART_WINDOW_DEFAULT_SIZE.0),
+            f64::from(CHART_WINDOW_DEFAULT_SIZE.1),
+        );
+    }
+    let width = width.clamp(f64::from(CHART_WINDOW_MIN_SIZE.0), f64::from(i32::MAX));
+    let height = width * f64::from(CHART_WINDOW_RATIO.1) / f64::from(CHART_WINDOW_RATIO.0);
+    (width, height)
+}
+
+/// Persisted integer bounds round only at the storage boundary (at most half a
+/// logical pixel of ratio error); width-based normalization remains idempotent.
+pub fn normalize_chart_window_rect(rect: Rect) -> Rect {
+    if rect.is_empty() {
+        return Rect::new(120, 120, 810, 510);
+    }
+    let (width, height) =
+        normalize_chart_window_size(f64::from(rect.width), f64::from(rect.height));
+    Rect::new(rect.x, rect.y, width.round() as i32, height.round() as i32)
+}
+
 /// 用于图表几何计算的浮点逻辑像素位置。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Point {

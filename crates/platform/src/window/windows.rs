@@ -19,6 +19,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+mod sizing;
+
 static WINDOW_DRAGGING: AtomicBool = AtomicBool::new(false);
 static BORDER_COLOR_UNAVAILABLE_LOGGED: AtomicBool = AtomicBool::new(false);
 static CORNER_PREFERENCE_UNAVAILABLE_LOGGED: AtomicBool = AtomicBool::new(false);

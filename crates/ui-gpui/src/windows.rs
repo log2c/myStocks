@@ -6,6 +6,10 @@ use gpui_kit::{
 };
 use mystocks_application::ui::WindowKind;
 use mystocks_application::ui::*;
+use mystocks_domain::{
+    CHART_WINDOW_DEFAULT_SIZE, CHART_WINDOW_MIN_SIZE, CHART_WINDOW_RATIO,
+    normalize_chart_window_size,
+};
 use mystocks_platform::{
     hotkey::{HotkeyAction, HotkeyManager, HotkeyState},
     modifiers::{self, Modifier},
@@ -599,8 +603,8 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         WindowKind::Floating => (760., 280.),
         WindowKind::Market => (1240., 820.),
         WindowKind::Settings => (960., 680.),
-        WindowKind::Chart => (860., 580.),
-        WindowKind::HoverChart => (540., 340.),
+        WindowKind::Chart => CHART_WINDOW_DEFAULT_SIZE,
+        WindowKind::HoverChart => CHART_WINDOW_MIN_SIZE,
         WindowKind::Constituents => (920., 680.),
         WindowKind::Update => (620., 520.),
     };
@@ -624,6 +628,13 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
     } else {
         saved
             .filter(valid_rect)
+            .map(|rect| {
+                if kind == WindowKind::Chart {
+                    normalize_chart_rect(rect)
+                } else {
+                    rect
+                }
+            })
             .map(|r| Bounds::new(point(px(r.x), px(r.y)), size(px(r.width), px(r.height))))
             .unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx))
     };
@@ -639,19 +650,29 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         .or_else(|| cx.primary_display())
     {
         let available = display.visible_bounds();
-        bounds.size.width = bounds.size.width.min(available.size.width);
-        bounds.size.height = bounds.size.height.min(available.size.height);
+        if matches!(kind, WindowKind::Chart | WindowKind::HoverChart) {
+            bounds.size = chart_size_for_display(kind, bounds.size, available.size);
+        } else {
+            bounds.size.width = bounds.size.width.min(available.size.width);
+            bounds.size.height = bounds.size.height.min(available.size.height);
+        }
         if kind == WindowKind::HoverChart
             && bounds.origin.x + bounds.size.width > available.origin.x + available.size.width
             && let Some(anchor) = snapshot.floating_rect
         {
             bounds.origin.x = px(anchor.x) - bounds.size.width - px(8.);
         }
-        bounds = clamp_bounds(bounds, available);
+        if matches!(kind, WindowKind::Chart | WindowKind::HoverChart) {
+            bounds = clamp_origin(bounds, available);
+        } else {
+            bounds = clamp_bounds(bounds, available);
+        }
     }
     let floating = matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
+            .then(|| size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1))),
         // Every myStocks window draws its own header. Hide native controls on
         // macOS/Windows, including the floating window's unwanted close button.
         titlebar: None,
@@ -676,6 +697,49 @@ fn options(kind: WindowKind, snapshot: &AppSnapshot, cx: &App) -> WindowOptions 
         ),
         ..Default::default()
     }
+}
+
+pub(crate) fn normalize_chart_rect(mut rect: WindowRect) -> WindowRect {
+    let (width, height) =
+        normalize_chart_window_size(f64::from(rect.width), f64::from(rect.height));
+    rect.width = width as f32;
+    rect.height = height as f32;
+    rect
+}
+
+fn chart_size_for_display(
+    kind: WindowKind,
+    requested: Size<Pixels>,
+    available: Size<Pixels>,
+) -> Size<Pixels> {
+    if kind == WindowKind::HoverChart {
+        return size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1));
+    }
+    let available_width: f32 = available.width.into();
+    let available_height: f32 = available.height.into();
+    let requested_width: f32 = requested.width.into();
+    // Fit proportionally when possible. A display smaller than the native
+    // minimum cannot satisfy both requirements; keep the minimum and place the
+    // top-left on screen rather than breaking the ratio or shrinking Hover.
+    let fitting_width =
+        available_width.min(available_height * CHART_WINDOW_RATIO.0 / CHART_WINDOW_RATIO.1);
+    let (width, height) = normalize_chart_window_size(
+        f64::from(requested_width.min(fitting_width)),
+        f64::from(CHART_WINDOW_MIN_SIZE.1),
+    );
+    size(px(width as f32), px(height as f32))
+}
+
+fn clamp_origin(mut bounds: Bounds<Pixels>, available: Bounds<Pixels>) -> Bounds<Pixels> {
+    bounds.origin.x = bounds.origin.x.clamp(
+        available.origin.x,
+        available.origin.x + (available.size.width - bounds.size.width).max(px(0.)),
+    );
+    bounds.origin.y = bounds.origin.y.clamp(
+        available.origin.y,
+        available.origin.y + (available.size.height - bounds.size.height).max(px(0.)),
+    );
+    bounds
 }
 
 fn valid_rect(rect: &WindowRect) -> bool {
@@ -768,6 +832,16 @@ fn apply_native_settings(
     if let Err(error) = native_window.configure_decoration(resizable) {
         tracing::warn!(%error, ?kind, "native window decoration setup failed");
     }
+    if matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
+        && let Err(error) = native_window.set_size_constraints(
+            CHART_WINDOW_MIN_SIZE.0,
+            CHART_WINDOW_MIN_SIZE.1,
+            CHART_WINDOW_RATIO.0,
+            CHART_WINDOW_RATIO.1,
+        )
+    {
+        tracing::warn!(%error, ?kind, "native chart size constraints failed");
+    }
 }
 
 /// A newly created window has to be ordered front explicitly. `orderFront`
@@ -806,8 +880,48 @@ fn show_native(window: &mut Window, kind: WindowKind, thread: Option<&MainThread
 
 #[cfg(test)]
 mod reset_geometry_tests {
-    use super::{WindowRect, clamp_bounds, valid_rect};
+    use super::{
+        WindowKind, WindowRect, chart_size_for_display, clamp_bounds, clamp_origin,
+        normalize_chart_rect, valid_rect,
+    };
     use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn chart_restore_save_and_display_fit_keep_ratio_and_minimum() {
+        let saved = WindowRect {
+            x: -900.,
+            y: -400.,
+            width: 920.,
+            height: 640.,
+        };
+        let normalized = normalize_chart_rect(saved);
+        assert_eq!(
+            (normalized.x, normalized.y, normalized.width),
+            (-900., -400., 920.)
+        );
+        assert!((normalized.height - 920. * 17. / 27.).abs() < 0.001);
+        assert_eq!(normalize_chart_rect(normalized), normalized);
+        let minimum = normalize_chart_rect(WindowRect {
+            width: 100.,
+            height: 20.,
+            ..saved
+        });
+        assert_eq!((minimum.width, minimum.height), (540., 340.));
+        let requested = size(px(810.), px(510.));
+        let available = size(px(640.), px(480.));
+        let fitted = chart_size_for_display(WindowKind::Chart, requested, available);
+        assert_eq!(fitted.width, px(640.));
+        let height: f32 = fitted.height.into();
+        assert!((height - 640. * 17. / 27.).abs() < 0.001);
+        let tiny = Bounds::new(point(px(-300.), px(40.)), size(px(320.), px(200.)));
+        for kind in [WindowKind::Chart, WindowKind::HoverChart] {
+            let size = chart_size_for_display(kind, requested, tiny.size);
+            assert_eq!(size, gpui_kit::size(px(540.), px(340.)));
+            let placed = clamp_origin(Bounds::new(point(px(100.), px(100.)), size), tiny);
+            assert_eq!(placed.origin, tiny.origin);
+            assert_eq!(placed.size, size);
+        }
+    }
 
     #[test]
     fn empty_market_and_nonfinite_saved_rects_fall_back() {

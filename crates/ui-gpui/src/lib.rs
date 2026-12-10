@@ -554,12 +554,15 @@ impl Render for AppView {
             self.kind,
             WindowKind::Floating | WindowKind::Market | WindowKind::Chart
         ) {
-            let rect = WindowRect {
+            let mut rect = WindowRect {
                 x: bounds.origin.x.into(),
                 y: bounds.origin.y.into(),
                 width: bounds.size.width.into(),
                 height: bounds.size.height.into(),
             };
+            if self.kind == WindowKind::Chart {
+                rect = windows::normalize_chart_rect(rect);
+            }
             if self.last_rect.is_some_and(|previous| previous != rect) && !self.dragging {
                 self.command(UiCommand::SaveWindowRect {
                     window: self.kind,

@@ -3,6 +3,9 @@ use crate::{Error, Result, threading::MainThread};
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use std::{ffi::c_void, marker::PhantomData};
 
+mod sizing;
+pub use sizing::SizeConstraints;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -281,6 +284,32 @@ impl<'a> NativeWindow<'a> {
         {
             let _ = resizable;
             Err(Error::unsupported("native window resizing"))
+        }
+    }
+
+    /// Constrain the content/client area in logical pixels, excluding decorations.
+    /// Call after decoration setup. This does not resize an existing window;
+    /// normalize creation/restoration bounds separately before handing them to GPUI.
+    /// On Windows the subclass belongs to the HWND until WM_NCDESTROY, not this
+    /// temporary borrow. Reapplying updates the existing state. Interactive resize
+    /// uses WM_SIZING; programmatic resize, snap and maximize are not intercepted.
+    pub fn set_size_constraints(
+        &self,
+        min_width: f32,
+        min_height: f32,
+        ratio_width: f32,
+        ratio_height: f32,
+    ) -> Result<()> {
+        self.thread.check("set native window size constraints")?;
+        let constraints = SizeConstraints::new(min_width, min_height, ratio_width, ratio_height)?;
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            self.inner.set_size_constraints(constraints)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = constraints;
+            Err(Error::unsupported("native window size constraints"))
         }
     }
 

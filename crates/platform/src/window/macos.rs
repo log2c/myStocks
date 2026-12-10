@@ -8,6 +8,7 @@ use objc2_app_kit::{
     NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
 };
 use objc2_core_graphics::{kCGFloatingWindowLevel, kCGNormalWindowLevel, kCGPopUpMenuWindowLevel};
+use objc2_foundation::NSSize;
 use std::{ffi::c_void, ptr::NonNull};
 
 pub(super) struct Window {
@@ -84,6 +85,23 @@ impl Window {
         let mut mask = self.window.styleMask();
         mask.set(NSWindowStyleMask::Resizable, resizable);
         self.window.setStyleMask(mask);
+        Ok(())
+    }
+
+    pub(super) fn set_size_constraints(&self, constraints: super::SizeConstraints) -> Result<()> {
+        // Also enforce the main-thread contract at this native entry point.
+        MainThread::new()?.check("set NSWindow content size constraints")?;
+        let (width, height) = constraints.aspect_size();
+        let aspect = NSSize::new(width, height);
+        let (width, height) = constraints.minimum_size();
+        let minimum = NSSize::new(width, height);
+        // Avoid repeatedly changing AppKit state during snapshot reconciliation.
+        if self.window.contentAspectRatio() != aspect {
+            self.window.setContentAspectRatio(aspect);
+        }
+        if self.window.contentMinSize() != minimum {
+            self.window.setContentMinSize(minimum);
+        }
         Ok(())
     }
 

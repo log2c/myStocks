@@ -54,11 +54,13 @@ impl ChartState {
 }
 
 impl AppView {
-    pub(crate) fn render_chart(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_chart(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let chart = self.current_chart().clone();
         let (display_name, display_code) = chart_identity(&chart);
         self.chart_state.update(&chart);
         let hover = self.kind == WindowKind::HoverChart;
+        let viewport = window.bounds().size;
+        let compact = chart_compact(self.kind, viewport.width.into(), viewport.height.into());
         let latest_index = chart.candles.len().checked_sub(1);
         let latest_price = if chart.period.is_timeline() {
             chart.timeline.last().map(|point| point.price)
@@ -96,7 +98,7 @@ impl AppView {
                     .gap_3()
                     .px_4()
                     .py_3()
-                    .when(hover, |this| this.px_3().py_1())
+                    .when(compact, |this| this.px_3().py_1())
                     .child(
                         div()
                             .id("chart-drag-region")
@@ -118,7 +120,7 @@ impl AppView {
                                         div()
                                             .id("chart-name")
                                             .text_lg()
-                                            .when(hover, |this| this.text_sm())
+                                            .when(compact, |this| this.text_sm())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
                                             .child(display_name),
@@ -143,7 +145,7 @@ impl AppView {
                                             div()
                                                 .id("chart-latest-price")
                                                 .text_2xl()
-                                                .when(hover, |this| this.text_lg())
+                                                .when(compact, |this| this.text_lg())
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(number(latest_price, 3)),
                                         )
@@ -174,7 +176,7 @@ impl AppView {
                     .gap_1()
                     .px_4()
                     .py_1()
-                    .when(hover, |this| this.px_3())
+                    .when(compact, |this| this.px_3())
                     .border_t_1()
                     .border_b_1()
                     .border_color(rgb(BORDER))
@@ -211,10 +213,10 @@ impl AppView {
                     ),
             )
             .when(chart.period.is_timeline() || chart.cost.is_some(), |this| {
-                this.child(chart_summary(&chart, hover))
+                this.child(chart_summary(&chart, compact))
             })
             .when(!chart.period.is_timeline(), |this| {
-                this.child(chart_selection(&chart, selected, hover))
+                this.child(chart_selection(&chart, selected, compact))
             });
         let has_data = if chart.period.is_timeline() {
             !chart.timeline.is_empty()
@@ -247,7 +249,7 @@ impl AppView {
                                 .child("可切换周期查看已有行情"),
                         ),
                 )
-                .child(chart_footer(&chart, &self.chart_state, hover));
+                .child(chart_footer(&chart, &self.chart_state, compact));
         }
         let mut root = root;
         let state = self.chart_state.clone();
@@ -375,8 +377,13 @@ impl AppView {
                     cx.stop_propagation();
                 })),
         );
-        root.child(chart_footer(&chart, &self.chart_state, hover))
+        root.child(chart_footer(&chart, &self.chart_state, compact))
     }
+}
+
+// Presentation density is independent of the hover command target.
+fn chart_compact(kind: WindowKind, width: f32, height: f32) -> bool {
+    kind == WindowKind::HoverChart || (kind == WindowKind::Chart && (width < 700. || height < 450.))
 }
 
 fn chart_identity(chart: &ChartView) -> (String, String) {
@@ -1534,7 +1541,25 @@ mod tests {
         candle_change_to_latest, candle_reference, chart_change, chart_identity,
         chart_period_labels, price_axis_range, timeline_data_range, timeline_price_extrema,
     };
-    use mystocks_application::ui::TimelinePoint;
+    use mystocks_application::ui::{TimelinePoint, WindowKind};
+
+    #[test]
+    fn compact_chart_layout_uses_strict_size_thresholds_and_keeps_window_kind() {
+        for (width, height, compact) in [
+            (810., 510., false),
+            (700., 450., false),
+            (699., 450., true),
+            (700., 449., true),
+            (540., 340., true),
+        ] {
+            assert_eq!(
+                super::chart_compact(WindowKind::Chart, width, height),
+                compact
+            );
+        }
+        assert!(super::chart_compact(WindowKind::HoverChart, 810., 510.));
+        assert!(!super::chart_compact(WindowKind::Settings, 540., 340.));
+    }
 
     #[test]
     fn chart_identity_never_uses_internal_ids_as_name_or_display_code() {
