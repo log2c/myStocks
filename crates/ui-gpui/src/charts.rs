@@ -1345,12 +1345,11 @@ fn paint_chart(
         }
     }
     if let Some(cost) = chart.cost.filter(|cost| *cost >= low && *cost <= high) {
-        line(
+        crate::cost_line::paint_cost_line(
             window,
             point(x0, y(cost)),
             point(x1, y(cost)),
             rgba(chart.style.cost).into(),
-            1.,
         );
         text(
             window,

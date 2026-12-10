@@ -9,6 +9,7 @@ mod charts;
 #[cfg(feature = "visual-tests")]
 pub use acceptance::render_acceptance;
 mod components;
+mod cost_line;
 mod floating;
 mod market;
 mod quote_age;
