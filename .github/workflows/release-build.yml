@@ -4,12 +4,38 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag; must equal v + Cargo workspace version'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  resolve-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Resolve and validate release
+        id: release
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        run: bash scripts/release.sh resolve
+
   build-release:
+    needs: resolve-release
     strategy:
       fail-fast: false
       matrix:
@@ -23,8 +49,12 @@ jobs:
             target: x86_64-pc-windows-msvc
             package_platform: windows
     runs-on: ${{ matrix.os }}
+    env:
+      MYSTOCKS_TAG: ${{ needs.resolve-release.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'
@@ -33,19 +63,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
-      - name: Resolve package version
-        id: package
-        shell: pwsh
-        env:
-          BUILD_REF_TYPE: ${{ github.ref_type }}
-          BUILD_REF_NAME: ${{ github.ref_name }}
-        run: |
-          $manifest = Get-Content -Raw Cargo.toml
-          $version = [regex]::Match($manifest, '(?m)^version = "([^"]+)"').Groups[1].Value
-          if (!$version) { throw 'Workspace version was not found.' }
-          $label = if ($env:BUILD_REF_TYPE -eq 'tag') { $env:BUILD_REF_NAME } else { 'v' + $version }
-          if ($label -notmatch '^[A-Za-z0-9._-]+$') { throw 'Invalid release label.' }
-          "label=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       - name: Format and business regression
         run: |
           cargo fmt --all -- --check
@@ -54,46 +71,37 @@ jobs:
         run: cargo build -p mystocks --release --locked --target ${{ matrix.target }}
       - name: Package macOS
         if: runner.os == 'macOS'
-        env:
-          MYSTOCKS_TAG: ${{ steps.package.outputs.label }}
         run: bash scripts/package-macos.sh '${{ matrix.arch }}' --no-build
       - name: Package Windows
         if: runner.os == 'Windows'
-        env:
-          MYSTOCKS_TAG: ${{ steps.package.outputs.label }}
         shell: pwsh
         run: ./scripts/package-windows.ps1 -NoBuild
       - uses: actions/upload-artifact@v4
         with:
-          name: MyStocks-${{ matrix.package_platform }}-release-${{ steps.package.outputs.label }}-${{ matrix.arch }}
-          path: target/package/*.zip
+          name: MyStocks-${{ matrix.package_platform }}-release-${{ needs.resolve-release.outputs.tag }}-${{ matrix.arch }}
+          path: target/package/MyStocks-${{ matrix.package_platform }}-release-${{ needs.resolve-release.outputs.tag }}-${{ matrix.arch }}.zip
           if-no-files-found: error
           compression-level: 9
 
   create-release:
-    needs: build-release
+    needs: [resolve-release, build-release]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
-          pattern: MyStocks-*-release-*
+          pattern: MyStocks-*-release-${{ needs.resolve-release.outputs.tag }}-*
+          path: release-assets
           merge-multiple: true
-      - name: Detect prerelease
-        id: version
+      - name: Publish GitHub Release
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if [[ "$RELEASE_TAG" == *beta* || "$RELEASE_TAG" == *alpha* || "$RELEASE_TAG" == *rc* ]]; then
-            printf 'prerelease=true\n' >> "$GITHUB_OUTPUT"
-          else
-            printf 'prerelease=false\n' >> "$GITHUB_OUTPUT"
-          fi
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: myStocks ${{ github.ref_name }}
-          prerelease: ${{ steps.version.outputs.prerelease }}
-          files: MyStocks-*-release-*.zip
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          BUILD_SHA: ${{ needs.resolve-release.outputs.sha }}
+          ASSET_DIR: release-assets
+        run: bash scripts/release.sh publish

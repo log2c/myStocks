@@ -67,6 +67,12 @@ pwsh -File scripts/package-windows.ps1
 
 脚本只生成本地产物，未运行发布或上传。macOS 默认 ad-hoc 签名，不代表 Developer ID 签名或公证。Windows 需要按实际运行环境检查系统运行库。发布资产保留 macos/windows 关键字，同时标识 CPU，避免下载错误架构。
 
+## 发布
+
+`release-build.yml` 同时接受 `v*` 标签推送和手动 `workflow_dispatch`。两者都先由 `scripts/release.sh resolve` 读取构建提交中的 workspace 版本，要求标签等于 `v<版本>`，并检查远端同名标签不存在或已指向同一提交，否则在构建前失败，绝不移动既有标签或覆盖既有附件。
+
+两个平台固定构建该提交；发布前再次检查标签，缺失时创建 annotated 标签，然后创建 Release 并上传两个 ZIP。附件同名且 SHA-256 相同则视为成功，内容不同则失败；Release 先以 draft 创建，确认资产齐全后公开。发布新版本需先提升 `Cargo.toml` 版本（同步 `Cargo.lock` 与 README），再推送标签或手动运行工作流；已发布版本不能复用。
+
 ## 桌面验收
 
 在两种桌面上分别验证：透明/阅读主题、置顶/置底、托盘常驻、热键冲突、物理 Ctrl/Command、穿透点击、拖动/右键/双击/悬停、日周月切换、图表滚轮与 pinch、多屏负坐标及缩放、退出与重新启动。关闭窗口不等于退出应用。

@@ -6,7 +6,7 @@
 
 **常驻桌面的轻量看盘悬浮窗**
 
-<img src="https://img.shields.io/badge/version-1.0.0--beta.1-609bff" alt="1.0.0-beta.1" />
+<img src="https://img.shields.io/badge/version-1.0.0--beta.2-609bff" alt="1.0.0-beta.2" />
 <img src="https://img.shields.io/badge/platform-macOS%20ARM64%20%7C%20Windows%20x64-0f766e" alt="macOS ARM64 and Windows x64" />
 <img src="https://img.shields.io/badge/Rust-1.100-CE422B" alt="Rust" />
 <img src="https://img.shields.io/badge/UI-GPUI%20Kit-609bff" alt="GPUI Kit" />
@@ -22,7 +22,7 @@ myStocks 使用 **Rust + [longbridge/gpui-kit](https://github.com/longbridge/gpu
 
 ## 1.0.0 Beta
 
-当前版本为 **1.0.0-beta.1**，发布包面向 **macOS Apple Silicon（ARM64）** 和 **Windows x64**。前往 [GitHub Releases](https://github.com/log2c/myStocks/releases) 选择带有 Beta 标识、与系统和架构匹配的安装包；测试版可能继续调整交互和配置，升级前建议备份 `data.yaml` 与 `settings.ini`。
+当前版本为 **1.0.0-beta.2**，发布包面向 **macOS Apple Silicon（ARM64）** 和 **Windows x64**。前往 [GitHub Releases](https://github.com/log2c/myStocks/releases) 选择带有 Beta 标识、与系统和架构匹配的安装包；测试版可能继续调整交互和配置，升级前建议备份 `data.yaml` 与 `settings.ini`。
 
 本次 Beta 包含设置自动保存、两栏分组与批量成员管理、可见滚动条、大盘和行情详情新布局、5日分时、日/周/月 K 成本线与至今涨幅、图表窗口尺寸记忆，以及本地崩溃日志和诊断导出。Windows 指定网卡连接同时约束接口与源地址，网络改选后会重新验证启动线路。
 
