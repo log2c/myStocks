@@ -190,6 +190,7 @@ impl AppView {
             .test_support()
             .flex_1()
             .min_h_0()
+            .overflow_hidden()
             .child(
                 div()
                     .h_flex()
@@ -260,6 +261,7 @@ impl AppView {
                         .flex_1()
                         .min_h_0()
                         .gap_3()
+                        .overflow_hidden()
                         .child(limit_pool_column(
                             "limit-up-scroll",
                             "涨停",
@@ -342,6 +344,7 @@ impl AppView {
                 .gap(px(6.))
                 .flex_1()
                 .min_h_0()
+                .h_full()
                 .overflow_y_scroll()
                 .when(rows.is_empty(), |this| {
                     this.child(empty_state("暂无热度排行", "等待服务端返回热度数据", cx))
@@ -821,6 +824,8 @@ fn limit_pool_column(
 ) -> Div {
     let column = div()
         .v_flex()
+        .h_full()
+        .overflow_hidden()
         .flex_1()
         .min_w_0()
         .min_h_0()
@@ -849,6 +854,7 @@ fn limit_pool_column(
                 .test_support()
                 .flex_1()
                 .min_h_0()
+                .h_full()
                 .overflow_y_scroll()
                 .when(rows.is_empty(), |this| {
                     this.child(div().text_xs().text_color(rgb(MUTED)).child("暂无记录"))

@@ -25,6 +25,7 @@ struct MockState {
     charts: Mutex<VecDeque<oneshot::Receiver<ServiceResult<ChartData>>>>,
     configurations: Mutex<VecDeque<oneshot::Receiver<ServiceResult<()>>>>,
     quotes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<QuoteBatch>>>>,
+    quote_items: Mutex<Vec<Vec<WatchItem>>>,
     probes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<Vec<RankedRow>>>>>,
     markets: Mutex<VecDeque<oneshot::Receiver<ServiceResult<MarketView>>>>,
     remotes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<RemoteData>>>>,
@@ -79,6 +80,7 @@ impl Mock {
             charts: Mutex::new(VecDeque::new()),
             configurations: Mutex::new(VecDeque::new()),
             quotes: Mutex::new(VecDeque::new()),
+            quote_items: Mutex::new(vec![]),
             probes: Mutex::new(VecDeque::new()),
             markets: Mutex::new(VecDeque::new()),
             remotes: Mutex::new(VecDeque::new()),
@@ -138,6 +140,11 @@ impl Mock {
     fn hold_quotes(&self) -> Reply<QuoteBatch> {
         let (tx, rx) = oneshot::channel();
         self.0.quotes.lock().unwrap().push_back(rx);
+        tx
+    }
+    fn hold_market(&self) -> Reply<MarketView> {
+        let (tx, rx) = oneshot::channel();
+        self.0.markets.lock().unwrap().push_back(rx);
         tx
     }
     fn hold_probe(&self) -> Reply<Vec<RankedRow>> {
@@ -227,6 +234,7 @@ impl AppServices for Mock {
     }
     async fn quotes(&self, items: &[WatchItem], _force: bool) -> ServiceResult<QuoteBatch> {
         self.0.calls.lock().unwrap().push(Call::Quotes);
+        self.0.quote_items.lock().unwrap().push(items.to_vec());
         if let Some(result) = gated(&self.0.quotes).await {
             return result;
         }
@@ -1684,6 +1692,253 @@ async fn incremental_members_apply_to_latest_draft_keep_candidate_order_and_allo
         .await;
     }
     assert_eq!(members(&bridge.snapshot(), "A"), expected);
+    stop(bridge, task).await;
+}
+
+fn fixed_market_snapshot(price: f64) -> MarketView {
+    // 与服务现有 TDX 固定请求一致；快照独立于用户的 indexes/watchlist。
+    let codes = [
+        "tdx:main:1:000001",
+        "tdx:main:0:399001",
+        "tdx:main:0:399006",
+        "tdx:main:1:000680",
+        "tdx:ex:27:HSI",
+        "tdx:ex:27:HZ5017",
+        "tdx:ex:10:USDCNH",
+        "tdx:ex:12:A_IXIC",
+        "tdx:ex:74:DJIA",
+        "tdx:main:1:880003",
+        "tdx:ex:30:AUL8",
+        "tdx:ex:12:CNY0",
+        "tdx:ex:17:BZ00W",
+    ];
+    MarketView {
+        indexes: codes
+            .into_iter()
+            .map(|code| QuoteRow {
+                code: code.into(),
+                name: format!("market {code}"),
+                is_index: true,
+                cells: vec![Cell {
+                    value: Some(price),
+                    text: price.to_string(),
+                    ..Cell::default()
+                }],
+                ..QuoteRow::default()
+            })
+            .collect(),
+        ..MarketView::default()
+    }
+}
+
+#[tokio::test]
+async fn fixed_market_indexes_survive_publish_polling_and_reload_without_changing_user_lists() {
+    for empty_user_lists in [true, false] {
+        let mock = Mock::new();
+        {
+            let mut disk = mock.0.disk.lock().unwrap();
+            disk.config.refresh.debug_ignore_trading_time = true;
+            disk.config.refresh.poll_ms = 500;
+            if empty_user_lists {
+                disk.watchlist = Watchlist::new(vec![], vec![]);
+            } else {
+                disk.indexes = vec![WatchItem::new(
+                    SecurityId::parse("tdx:main:1:000300").unwrap(),
+                    "my index alias",
+                )];
+                disk.watchlist.stocks[0].cost = Some(8.0);
+            }
+        }
+        let original = mock.0.disk.lock().unwrap().clone();
+        let expected_items: Vec<_> = original
+            .indexes
+            .iter()
+            .chain(&original.watchlist.stocks)
+            .cloned()
+            .collect();
+        let first_quote = mock.hold_quotes();
+        let next_quote = mock.hold_quotes();
+        let _pending_quote = mock.hold_quotes();
+        let first_market = mock.hold_market();
+        let next_market = mock.hold_market();
+        let last_market = mock.hold_market();
+        let (bridge, task) = ready(&mock, true).await;
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Quotes)) == 1
+        })
+        .await;
+        bridge
+            .send_async(UiCommand::SetWindowVisible {
+                window: WindowKind::Market,
+                visible: true,
+            })
+            .await
+            .unwrap();
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Market)) == 1
+        })
+        .await;
+        // 市场快照可以先于报价完成；后续发布不能用用户指数覆盖它。
+        let first = fixed_market_snapshot(100.0);
+        first_market.send(Ok(first.clone())).unwrap();
+        let published = wait_for(&bridge, |snapshot| snapshot.market.indexes.len() == 13).await;
+        bridge
+            .send_async(UiCommand::SelectGroup("所有".into()))
+            .await
+            .unwrap();
+        let republished =
+            wait_for(&bridge, |snapshot| snapshot.revision > published.revision).await;
+        assert_eq!(
+            serde_json::to_value(&republished.market.indexes).unwrap(),
+            serde_json::to_value(&first.indexes).unwrap()
+        );
+
+        let quote_batch = |price| QuoteBatch {
+            // 固定指数 patch 不要求进入 runtime 的普通自选 map。
+            patches: expected_items
+                .iter()
+                .map(|item| item.security.clone())
+                .chain(
+                    first
+                        .indexes
+                        .iter()
+                        .map(|row| SecurityId::parse(&row.code).unwrap()),
+                )
+                .map(|security| QuotePatch::price_only(security, Some(price)))
+                .collect(),
+            ..QuoteBatch::default()
+        };
+        first_quote.send(Ok(quote_batch(101.0))).unwrap();
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Market)) == 2
+        })
+        .await;
+        next_market.send(Ok(fixed_market_snapshot(101.0))).unwrap();
+        wait_for(&bridge, |snapshot| {
+            snapshot
+                .market
+                .indexes
+                .first()
+                .is_some_and(|row| row.cells[0].value == Some(101.0))
+        })
+        .await;
+        // 不发送 Refresh，验证空用户列表也会继续轮询报价并重读市场快照。
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Quotes)) == 2
+        })
+        .await;
+        next_quote.send(Ok(quote_batch(102.0))).unwrap();
+        wait_for(&bridge, |_| {
+            mock.count(|call| matches!(call, Call::Market)) == 3
+        })
+        .await;
+        let latest = fixed_market_snapshot(102.0);
+        last_market.send(Ok(latest.clone())).unwrap();
+        wait_for(&bridge, |snapshot| {
+            snapshot
+                .market
+                .indexes
+                .first()
+                .is_some_and(|row| row.cells[0].value == Some(102.0))
+        })
+        .await;
+
+        // 离线重新加载触发 refresh_quote_items，且不会再产生网络请求覆盖快照。
+        bridge.send_async(UiCommand::WorkOffline).await.unwrap();
+        wait_for(&bridge, |snapshot| {
+            matches!(snapshot.startup, StartupState::Offline)
+        })
+        .await;
+        bridge.send_async(UiCommand::Reload).await.unwrap();
+        let reloaded = wait_for(&bridge, |snapshot| {
+            mock.count(|call| matches!(call, Call::Load)) == 2
+                && matches!(snapshot.startup, StartupState::Offline)
+        })
+        .await;
+        assert_eq!(
+            serde_json::to_value(&reloaded.market.indexes).unwrap(),
+            serde_json::to_value(&latest.indexes).unwrap()
+        );
+        assert_eq!(reloaded.rows.len(), expected_items.len());
+        for (row, item) in reloaded.rows.iter().zip(&expected_items) {
+            assert_eq!(row.code, item.security.canonical());
+            assert_eq!(row.name, item.name);
+            assert_eq!(row.cells[2].value, Some(102.0));
+        }
+        assert_eq!(reloaded.settings.indexes.len(), original.indexes.len());
+        assert_eq!(
+            reloaded.settings.watchlist.len(),
+            original.watchlist.stocks.len()
+        );
+        if !empty_user_lists {
+            assert_eq!(reloaded.settings.indexes[0].name, "my index alias");
+            assert_eq!(reloaded.settings.watchlist[0].cost, Some(8.0));
+        }
+        for items in mock.0.quote_items.lock().unwrap().iter() {
+            assert_eq!(items, &expected_items);
+        }
+        assert_eq!(saves(&mock), 0);
+        assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+        {
+            let disk = mock.0.disk.lock().unwrap();
+            assert_eq!(disk.config, original.config);
+            assert_eq!(disk.indexes, original.indexes);
+            assert_eq!(disk.watchlist, original.watchlist);
+        }
+        stop(bridge, task).await;
+    }
+}
+
+#[tokio::test]
+async fn quote_completion_during_market_request_reads_a_followup_snapshot() {
+    let mock = Mock::new();
+    let quote = mock.hold_quotes();
+    let first_market = mock.hold_market();
+    let next_market = mock.hold_market();
+    let (bridge, task) = ready(&mock, false).await;
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::Market)) == 1
+    })
+    .await;
+    // 用状态水印确认报价事件已消费，再让先前读取的旧市场快照返回。
+    quote
+        .send(Ok(QuoteBatch {
+            errors: vec!["fixed quote cache updated".into()],
+            ..QuoteBatch::default()
+        }))
+        .unwrap();
+    wait_for(&bridge, |snapshot| {
+        snapshot.status == "fixed quote cache updated"
+    })
+    .await;
+    assert_eq!(mock.count(|call| matches!(call, Call::Market)), 1);
+    first_market.send(Ok(fixed_market_snapshot(100.0))).unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::Market)) == 2
+    })
+    .await;
+    let latest = fixed_market_snapshot(101.0);
+    next_market.send(Ok(latest.clone())).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        !snapshot.market.loading
+            && snapshot
+                .market
+                .indexes
+                .first()
+                .is_some_and(|row| row.cells[0].value == Some(101.0))
+    })
+    .await;
+    assert_eq!(
+        serde_json::to_value(&snapshot.market.indexes).unwrap(),
+        serde_json::to_value(&latest.indexes).unwrap()
+    );
     stop(bridge, task).await;
 }
 

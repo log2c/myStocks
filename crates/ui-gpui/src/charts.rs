@@ -4,6 +4,7 @@ use crate::{
     components::*,
     quote_age::{now_ms, quote_age_text},
 };
+use chrono::Timelike as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{button::*, *},
@@ -15,6 +16,7 @@ use mystocks_application::ui::{
 use mystocks_domain::{ViewWindow, moving_average_values};
 
 const PLOT_SIDE: f32 = 55.;
+const CANDLE_BODY_GAP: f32 = 4.;
 
 /// Canvas-local coordinates shared by candle painting and input.
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +44,9 @@ impl CandleGeometry {
     }
 
     fn body_width(self) -> f32 {
-        mystocks_domain::candle_width(f64::from(self.slot)) as f32
+        // Candle and volume widths grow with zoom while the inter-bar gap stays
+        // fixed. Clamp only when the slot is too dense to fit the minimum gap.
+        (self.slot - CANDLE_BODY_GAP).max(1.).min(self.slot)
     }
 
     fn hit_index(self, x: f32) -> Option<usize> {
@@ -1009,16 +1013,13 @@ fn price_axis_range(
     }
 }
 
-/// Timeline percent-axis behavior follows the Qt popup: collect price and
-/// average-price extrema around the previous close, add 8% breathing room and
-/// keep at least a half-percent span. When fixed range is enabled, A-share
-/// stocks use their board's normal limit (main board 10%, STAR/ChiNext 20%,
-/// Beijing 30%) as a minimum; non-A-share instruments have no inferred limit.
+/// A-share axes use the exact normal daily limit when it is known. Other
+/// instruments keep the Qt-style data-driven range with 8% padding and a 0.5%
+/// minimum span. Invalid/missing pre-close falls back to the raw data range.
 fn timeline_axis(
     pre_close: Option<f64>,
     low: f64,
     high: f64,
-    fixed_range: bool,
     limit_pct: Option<f64>,
 ) -> (f64, f64) {
     let Some(close) = pre_close.filter(|close| close.is_finite() && *close > 0.) else {
@@ -1027,13 +1028,12 @@ fn timeline_axis(
     if !low.is_finite() || !high.is_finite() {
         return (low, high);
     }
-    let deviation = (high - close).abs().max((low - close).abs()) / close * 100.;
-    let mut half_span_pct = (deviation * 1.08).max(0.5);
-    if fixed_range
-        && let Some(limit_pct) = limit_pct.filter(|limit| limit.is_finite() && *limit > 0.)
-    {
-        half_span_pct = half_span_pct.max(limit_pct);
+    if let Some(limit_pct) = limit_pct.filter(|limit| limit.is_finite() && *limit > 0.) {
+        let span = close * limit_pct / 100.;
+        return (close - span, close + span);
     }
+    let deviation = (high - close).abs().max((low - close).abs()) / close * 100.;
+    let half_span_pct = (deviation * 1.08).max(0.5);
     let span = close * half_span_pct / 100.;
     (close - span, close + span)
 }
@@ -1077,7 +1077,7 @@ fn paint_chart(
         let limit = mystocks_domain::SecurityId::parse(&chart.code)
             .ok()
             .and_then(|security| security.price_limit_pct());
-        timeline_axis(chart.pre_close, low, high, chart.style.fixed_range, limit)
+        timeline_axis(chart.pre_close, low, high, limit)
     } else {
         (
             bars.iter()
@@ -1487,7 +1487,7 @@ fn paint_chart(
             rgba(chart.style.cost).into(),
         );
     }
-    // K 线当前价参考线：与成本线同粗细、同虚线节奏，仅颜色为白色。
+    // K 线当前价参考线使用更细的白色实线，避免与成本线竞争视觉权重。
     if !chart.period.is_timeline()
         && let Some(current) = chart
             .candles
@@ -1496,11 +1496,12 @@ fn paint_chart(
             .filter(|value| value.is_finite() && *value >= low && *value <= high)
     {
         let current_y = y(current);
-        crate::cost_line::paint_cost_line(
+        line(
             window,
             point(x0, current_y),
             point(x1, current_y),
             rgba(0xffffffff).into(),
+            0.5,
         );
         // 与成本标签错开，避免两条参考线接近时文字重叠。
         let cost_near = chart
@@ -1633,6 +1634,29 @@ pub(crate) fn distribution_canvas(buckets: Vec<DistributionBucket>) -> impl Into
     .size_full()
 }
 
+/// Map an A-share market timestamp onto compressed trading time: 09:30–11:30
+/// occupies the first half and 13:00–15:00 the second. Lunch is a single point.
+fn market_session_fraction(timestamp: i64) -> Option<f32> {
+    let time = chrono_time(timestamp)?.time();
+    let minute = time.hour() as i32 * 60 + time.minute() as i32;
+    let morning_open = 9 * 60 + 30;
+    let morning_close = 11 * 60 + 30;
+    let afternoon_open = 13 * 60;
+    let afternoon_close = 15 * 60;
+    let fraction = if minute <= morning_open {
+        0.
+    } else if minute < morning_close {
+        (minute - morning_open) as f32 / (morning_close - morning_open) as f32 * 0.5
+    } else if minute < afternoon_open {
+        0.5
+    } else if minute < afternoon_close {
+        0.5 + (minute - afternoon_open) as f32 / (afternoon_close - afternoon_open) as f32 * 0.5
+    } else {
+        1.
+    };
+    Some(fraction)
+}
+
 pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -1715,22 +1739,49 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                 );
                 return;
             };
-            let span = last - first;
-            let x = |timestamp: i64| {
-                x0 + px(if span == 0 {
-                    plot_width / 2.
-                } else {
-                    plot_width * ((timestamp - first) as f64 / span as f64) as f32
-                })
-            };
             let same_day = chrono_time(first).map(|time| time.date_naive())
                 == chrono_time(last).map(|time| time.date_naive());
-            let intervals = (plot_width / if same_day { 85. } else { 130. })
-                .floor()
-                .clamp(1., 4.) as usize;
+            let session_axis = same_day
+                && market_session_fraction(first).is_some()
+                && market_session_fraction(last).is_some();
+            let span = last - first;
+            let x = |timestamp: i64| {
+                let fraction = if session_axis {
+                    market_session_fraction(timestamp).unwrap_or(0.5)
+                } else if span == 0 {
+                    0.5
+                } else {
+                    ((timestamp - first) as f64 / span as f64) as f32
+                };
+                x0 + px(plot_width * fraction.clamp(0., 1.))
+            };
+            let intervals = if session_axis {
+                2
+            } else {
+                (plot_width / if same_day { 85. } else { 130. })
+                    .floor()
+                    .clamp(1., 4.) as usize
+            };
             let ticks = if span == 0 { 0 } else { intervals };
             for tick in 0..=ticks {
-                let timestamp = first + (span as f64 * tick as f64 / intervals as f64) as i64;
+                let (timestamp, label_override) = if session_axis {
+                    let date = chrono_time(first).map(|time| time.date_naive());
+                    let (hour, minute, label) = match tick {
+                        0 => (9, 30, None),
+                        1 => (13, 0, Some("11:30/13:00")),
+                        _ => (15, 0, None),
+                    };
+                    let timestamp = date
+                        .and_then(|date| date.and_hms_opt(hour, minute, 0))
+                        .map(|time| time.and_utc().timestamp_millis())
+                        .unwrap_or(first);
+                    (timestamp, label)
+                } else {
+                    (
+                        first + (span as f64 * tick as f64 / intervals.max(1) as f64) as i64,
+                        None,
+                    )
+                };
                 let at = x(timestamp);
                 line(
                     window,
@@ -1740,9 +1791,10 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                     1.,
                 );
                 if let Some(time) = chrono_time(timestamp) {
-                    let label = time
-                        .format(if same_day { "%H:%M" } else { "%m-%d %H:%M" })
-                        .to_string();
+                    let label = label_override.map(str::to_owned).unwrap_or_else(|| {
+                        time.format(if same_day { "%H:%M" } else { "%m-%d %H:%M" })
+                            .to_string()
+                    });
                     // 使用与 text 相同的字号量取宽度，首尾刻度不会越出画布。
                     let label_width = window
                         .text_system()
@@ -1886,28 +1938,52 @@ mod tests {
     use mystocks_application::ui::{TimelinePoint, WindowKind};
 
     #[test]
-    fn timeline_axis_matches_qt_data_padding_and_board_limit_floor() {
-        // Quiet session: Qt keeps at least a symmetric ±0.5% view.
-        let (low, high) = timeline_axis(Some(100.), 99.9, 100.2, false, None);
+    fn market_session_axis_compresses_midday_break_to_the_midpoint() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let timestamp = |hour, minute| {
+            date.and_hms_opt(hour, minute, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis()
+                - 8 * 60 * 60 * 1000
+        };
+        for (hour, minute, expected) in [
+            (9, 0, 0.),
+            (9, 30, 0.),
+            (10, 30, 0.25),
+            (11, 30, 0.5),
+            (12, 15, 0.5),
+            (13, 0, 0.5),
+            (14, 0, 0.75),
+            (15, 0, 1.),
+            (16, 0, 1.),
+        ] {
+            assert_eq!(
+                super::market_session_fraction(timestamp(hour, minute)),
+                Some(expected),
+                "{hour:02}:{minute:02}"
+            );
+        }
+    }
+
+    #[test]
+    fn timeline_axis_clamps_known_a_share_limits_and_keeps_other_markets_dynamic() {
+        // Without a known A-share limit, use Qt's 8% data padding and 0.5% floor.
+        let (low, high) = timeline_axis(Some(100.), 99.9, 100.2, None);
         assert_eq!((low, high), (99.5, 100.5));
-        // Data drives the dynamic span, with 8% padding; do not round 3.672% to 5%.
-        let (low, high) = timeline_axis(Some(100.), 96.6, 100., false, None);
+        let (low, high) = timeline_axis(Some(100.), 96.6, 100., None);
         assert!((low - 96.328).abs() < 1e-9);
         assert!((high - 103.672).abs() < 1e-9);
-        // When fixed-range mode is enabled, the A-share board limit is a floor.
-        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, Some(10.));
-        assert_eq!((low, high), (90., 110.));
-        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, Some(20.));
-        assert_eq!((low, high), (80., 120.));
-        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, Some(30.));
-        assert_eq!((low, high), (70., 130.));
-        // Real data beyond the daily limit expands the axis rather than clipping.
-        let (low, high) = timeline_axis(Some(50.), 10., 60., true, Some(20.));
-        assert!((low - 6.8).abs() < 1e-9);
-        assert!((high - 93.2).abs() < 1e-9);
-        // An index / non-A-share instrument has no inferred price-limit floor.
-        let (low, high) = timeline_axis(Some(100.), 99.9, 100.1, true, None);
-        assert_eq!((low, high), (99.5, 100.5));
+        // Known A-share board limits fix the axis exactly to the limit prices.
+        for (limit, expected) in [(10., (90., 110.)), (20., (80., 120.)), (30., (70., 130.))] {
+            assert_eq!(
+                timeline_axis(Some(100.), 99.9, 100.1, Some(limit)),
+                expected
+            );
+        }
+        // Data beyond the board limit is clipped to the exact daily-limit bounds.
+        assert_eq!(timeline_axis(Some(50.), 10., 60., Some(20.)), (40., 60.));
+        // Actual A-share security classification supplies 10/20/30, but not indices.
         for (code, limit) in [
             ("tdx:main:1:600000", Some(10.)),
             ("tdx:main:0:300750", Some(20.)),
@@ -1924,14 +2000,11 @@ mod tests {
                 "{code}"
             );
         }
-        // Missing or invalid baselines retain the original data range.
+        // Missing/invalid baseline or data falls back to the raw range.
         for pre_close in [None, Some(0.), Some(-1.), Some(f64::NAN)] {
-            assert_eq!(
-                timeline_axis(pre_close, 9., 11., true, Some(10.)),
-                (9., 11.)
-            );
+            assert_eq!(timeline_axis(pre_close, 9., 11., Some(10.)), (9., 11.));
         }
-        let (low, high) = timeline_axis(Some(100.), f64::NAN, 101., false, None);
+        let (low, high) = timeline_axis(Some(100.), f64::NAN, 101., None);
         assert!(low.is_nan() && high == 101.);
     }
 
@@ -2003,7 +2076,8 @@ mod tests {
         let geometry = super::CandleGeometry::new(910., view).unwrap();
         assert_eq!(geometry.width, 800.);
         assert_eq!(geometry.slot, 80.);
-        assert_eq!(geometry.body_width(), 56.);
+        assert_eq!(geometry.body_width(), 76.);
+        assert_eq!(geometry.slot - geometry.body_width(), 4.);
         for index in view.start..view.end() {
             let center = geometry.center(index);
             assert_eq!(geometry.hit_index(center), Some(index));
@@ -2025,6 +2099,8 @@ mod tests {
 
         let zoomed = view.zoom(100, geometry.zoom_anchor(255.).unwrap(), 0.6, 1);
         let after = super::CandleGeometry::new(910., zoomed).unwrap();
+        assert_eq!(after.body_width(), after.slot - 4.);
+        assert!(after.body_width() > geometry.body_width());
         assert_eq!(
             zoomed,
             super::ViewWindow {

@@ -296,6 +296,7 @@ struct Runtime {
     reload_requested: bool,
     quote_pending: bool,
     market_pending: bool,
+    market_refresh_needed: bool,
     configuring: bool,
     probe_pending: bool,
     mainland_probe: TradingProbe,
@@ -390,6 +391,7 @@ impl Runtime {
             reload_requested: false,
             quote_pending: false,
             market_pending: false,
+            market_refresh_needed: false,
             configuring: false,
             probe_pending: false,
             mainland_probe: TradingProbe::new(past),
@@ -521,18 +523,7 @@ impl Runtime {
             || self.draft != self.config
             || self.draft_watchlist != self.watchlist
             || self.draft_indexes != self.indexes;
-        self.state.market.indexes = self
-            .indexes
-            .iter()
-            .filter_map(|item| {
-                self.quotes.get(&item.security).map(|quote| {
-                    let mut quote = quote.clone();
-                    quote.name =
-                        item.display_name(presentation::market_name(&item.security, &quote.name));
-                    presentation::quote_row(&quote, true, false)
-                })
-            })
-            .collect();
+        // 大盘固定指数由市场服务快照提供，与用户自选指数和报价缓存独立。
         let watched: BTreeSet<_> = self
             .watchlist
             .stocks
@@ -578,6 +569,7 @@ impl Runtime {
         self.generation = self.generation.wrapping_add(1);
         self.quote_pending = false;
         self.market_pending = false;
+        self.market_refresh_needed = false;
         self.state.market.loading = false;
         self.mainland_probe.pending = false;
         self.hong_kong_probe.pending = false;
@@ -1081,6 +1073,7 @@ impl Runtime {
             WindowKind::Market => {
                 self.state.visibility.market = visible;
                 if visible && self.loaded {
+                    self.fetch_quotes(false);
                     self.fetch_market(false);
                 }
             }
@@ -1163,9 +1156,10 @@ impl Runtime {
                 self.fetch_quotes(false);
             }
             if self.state.visibility.market
-                && ((self.state.market.loading
-                    && now.saturating_duration_since(self.last_market)
-                        >= Duration::from_millis(500))
+                && (self.market_refresh_needed
+                    || (self.state.market.loading
+                        && now.saturating_duration_since(self.last_market)
+                            >= Duration::from_millis(500))
                     || (self.should_poll_market_at(market_now)
                         && now.saturating_duration_since(self.last_market)
                             >= Duration::from_secs(
@@ -1290,18 +1284,33 @@ impl Runtime {
         if self.config.refresh.debug_ignore_trading_time {
             return true;
         }
-        let items = self.merged_items();
-        let mainland = items.iter().any(|item| {
-            matches!(
-                mystocks_domain::timeline_market(&item.security),
-                mystocks_domain::TimelineMarket::Ashare | mystocks_domain::TimelineMarket::Sector
+        let securities: Vec<_> = self
+            .merged_items()
+            .into_iter()
+            .map(|item| item.security)
+            .chain(
+                self.state
+                    .market
+                    .indexes
+                    .iter()
+                    .filter(|_| self.state.visibility.market)
+                    .filter_map(|row| SecurityId::parse(&row.code).ok()),
             )
-        });
-        let hong_kong = items.iter().any(|item| item.security.is_hong_kong());
-        let future = items.iter().any(|item| {
-            !item.security.is_hong_kong()
-                && item.security.family() == MarketFamily::Ex
-                && security_trading_time(&item.security, now)
+            .collect();
+        // 冷启动市场快照尚无指数时，也要在 A 股时段驱动固定指数请求。
+        let mainland = self.state.visibility.market
+            || securities.iter().any(|security| {
+                matches!(
+                    mystocks_domain::timeline_market(security),
+                    mystocks_domain::TimelineMarket::Ashare
+                        | mystocks_domain::TimelineMarket::Sector
+                )
+            });
+        let hong_kong = securities.iter().any(SecurityId::is_hong_kong);
+        let future = securities.iter().any(|security| {
+            !security.is_hong_kong()
+                && security.family() == MarketFamily::Ex
+                && security_trading_time(security, now)
         });
         let mainland_time = mainland && mystocks_domain::is_ashare_trading_time(now);
         let hk_time = hong_kong && mystocks_domain::is_hong_kong_trading_time(now, None);
@@ -1368,6 +1377,7 @@ impl Runtime {
                 .into_iter()
                 .filter_map(|chart| SecurityId::parse(&chart.code).ok()),
         );
+        // 只清理 runtime 的自选/图表缓存；固定指数保存在服务报价缓存中。
         self.quotes.retain(|security, _| active.contains(security));
         for item in items {
             let quote = self
@@ -1401,10 +1411,8 @@ impl Runtime {
         {
             return;
         }
+        // 服务会追加大盘固定指数，用户列表为空时仍需请求行情。
         let items = self.merged_items();
-        if items.is_empty() {
-            return;
-        }
         self.quote_pending = true;
         self.last_poll = Instant::now();
         let services = self.services.clone();
@@ -1430,6 +1438,7 @@ impl Runtime {
             return;
         }
         self.market_pending = true;
+        self.market_refresh_needed = false;
         self.last_market = Instant::now();
         self.state.market.loading = true;
         let services = self.services.clone();
@@ -2431,6 +2440,11 @@ impl Runtime {
                         if !batch.errors.is_empty() {
                             self.state.status = batch.errors.join("；");
                         }
+                        // 服务已合并固定指数报价；重新读取快照，不能从用户列表重建。
+                        if self.state.visibility.market {
+                            self.market_refresh_needed = true;
+                            self.fetch_market(false);
+                        }
                     }
                     Err(error) => self.state.error = Some(error.message),
                 }
@@ -2495,6 +2509,10 @@ impl Runtime {
                         self.state.market = *market;
                     }
                     Err(error) => self.state.market.error = Some(error.message),
+                }
+                // 报价可能在旧市场请求执行期间完成，合并为一次后续快照读取。
+                if self.market_refresh_needed && self.state.visibility.market {
+                    self.fetch_market(false);
                 }
             }
             Event::Constituents(generation, result)
