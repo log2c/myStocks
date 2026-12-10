@@ -24,7 +24,11 @@ case "${1:-}" in
   resolve)
     SHA="$(git rev-parse HEAD)"
     [[ "$SHA" == "${GITHUB_SHA:?}" ]] || die 'Checkout does not match the triggering commit'
-    TAG="${REQUESTED_TAG:-$EXPECTED_TAG}"
+    TAG="${REQUESTED_TAG:-}"
+    # GitHub Actions may expose an omitted string input as the literal null.
+    if [[ -z "$TAG" || "$TAG" == "null" ]]; then
+      TAG="$EXPECTED_TAG"
+    fi
     [[ "$TAG" == "$EXPECTED_TAG" ]] || die "Release tag must equal $EXPECTED_TAG"
     if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
       [[ "$GITHUB_REF" == "refs/tags/$TAG" ]] || die 'Pushed tag does not match the workspace version'
