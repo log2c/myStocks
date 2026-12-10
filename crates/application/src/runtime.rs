@@ -2328,7 +2328,10 @@ impl Runtime {
                     self.indexes = loaded.indexes;
                     if first {
                         self.reset_draft();
-                        self.state.active_group = "所有".into();
+                        self.state.active_group = presentation::groups(&self.watchlist)
+                            .first()
+                            .map(|group| group.name.clone())
+                            .unwrap_or_else(|| "所有".into());
                         self.state.visibility.floating =
                             self.config.appearance.startup_show_floating_window;
                         self.state.visibility.market = self.options.show_market;

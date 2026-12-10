@@ -3774,3 +3774,298 @@ async fn choosing_offline_rejects_late_prepared_result() {
     assert_eq!(mock.count(|call| matches!(call, Call::Quotes)), 0);
     stop(bridge, task).await;
 }
+
+fn new4_watchlist(names: &[&str], all_position: usize, empty_a: bool) -> Watchlist {
+    let mut watchlist = Watchlist::new(
+        vec![
+            WatchItem::new(SecurityId::parse("600519").unwrap(), "Mock A"),
+            WatchItem::new(SecurityId::parse("000001").unwrap(), "Mock B"),
+        ],
+        names
+            .iter()
+            .map(|name| mystocks_domain::StockGroup {
+                name: (*name).into(),
+                stock_codes: match *name {
+                    "A" if !empty_a => vec![SecurityId::parse("600519").unwrap()],
+                    "B" => vec![SecurityId::parse("000001").unwrap()],
+                    _ => vec![],
+                },
+            })
+            .collect(),
+    );
+    // 不预先 normalize 此字段：让真实 Event::Loaded / remote 安装路径归一化。
+    watchlist.group_all_position = all_position;
+    watchlist
+}
+
+fn new4_mock(names: &[&str], all_position: usize, empty_a: bool) -> Mock {
+    let mock = Mock::new();
+    {
+        let mut disk = mock.0.disk.lock().unwrap();
+        disk.watchlist = new4_watchlist(names, all_position, empty_a);
+        disk.indexes.clear();
+        // 故意与 YAML 的位置不同；首组选取依据实际安装的 watchlist。
+        disk.config.watch.group_all_position = 0;
+        disk.config.watch.all_group_show_ungrouped_only = false;
+    }
+    mock
+}
+
+fn new4_order(snapshot: &AppSnapshot, names: &[&str]) -> bool {
+    snapshot
+        .groups
+        .iter()
+        .map(|group| group.name.as_str())
+        .eq(names.iter().copied())
+}
+
+async fn new4_select(bridge: &UiBridge, name: &str) {
+    bridge
+        .send_async(UiCommand::SelectGroup(name.into()))
+        .await
+        .unwrap();
+    wait_for(bridge, |snapshot| snapshot.active_group == name).await;
+}
+
+#[tokio::test]
+async fn new4_cold_start_selects_first_presented_group_online_and_offline() {
+    let mut cases = tokio::task::JoinSet::new();
+    for offline in [false, true] {
+        // all_position 0 => 所有；1/2 => A；首空 A 仍应选中；无组 => 所有。
+        for (names, position, empty_a, expected, expected_rows, order) in [
+            (vec!["A", "B"], 0, false, "所有", 2, vec!["所有", "A", "B"]),
+            (vec!["A", "B"], 1, false, "A", 1, vec!["A", "所有", "B"]),
+            (vec!["A", "B"], 2, false, "A", 1, vec!["A", "B", "所有"]),
+            (vec!["A", "B"], 1, true, "A", 0, vec!["A", "所有", "B"]),
+            (vec![], 99, false, "所有", 2, vec!["所有"]),
+        ] {
+            cases.spawn(async move {
+                let mock = new4_mock(&names, position, empty_a);
+                let (bridge, task) = if offline {
+                    Application::new(
+                        Arc::new(mock.clone()),
+                        ApplicationOptions {
+                            offline: true,
+                            disable_cloud_sync: true,
+                            ..ApplicationOptions::default()
+                        },
+                    )
+                    .start()
+                } else {
+                    start(&mock, false)
+                };
+                let snapshot = wait_for(&bridge, |snapshot| {
+                    if offline {
+                        matches!(snapshot.startup, StartupState::Offline)
+                    } else {
+                        matches!(snapshot.startup, StartupState::Ready)
+                    }
+                })
+                .await;
+                // 不把 active_group 放进 wait 条件：原实现应在这里直接失败。
+                assert!(new4_order(&snapshot, &order));
+                assert_eq!(
+                    snapshot.active_group, expected,
+                    "offline={offline}, position={position}, empty_a={empty_a}"
+                );
+                assert_eq!(snapshot.rows.len(), expected_rows);
+                assert_eq!(mock.count(|call| matches!(call, Call::Load)), 1);
+                assert_eq!(
+                    mock.count(|call| matches!(call, Call::Prepare(false))),
+                    usize::from(!offline)
+                );
+                assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+                stop(bridge, task).await;
+            });
+        }
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn new4_save_refresh_reload_keep_current_group_and_deleted_current_falls_back_to_all() {
+    let mut cases = tokio::task::JoinSet::new();
+    for selected in ["A", "B", "所有"] {
+        cases.spawn(async move {
+            let mock = new4_mock(&["A", "B"], 1, false);
+            let (bridge, task) = ready(&mock, true).await;
+            new4_select(&bridge, selected).await;
+
+            // Save 改顺序且把所有移到尾部；current 即使不是首组也必须保留。
+            let notice = notice_sequence(&bridge);
+            mutate(
+                &bridge,
+                WatchMutation::SaveGroups {
+                    groups: vec![group("B", &["000001"]), group("A", &["600519"])],
+                    all_position: 2,
+                    ungrouped_only: false,
+                },
+            )
+            .await;
+            bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+            let snapshot = wait_for(&bridge, |snapshot| {
+                new4_order(snapshot, &["B", "A", "所有"])
+                    && !snapshot.settings.dirty
+                    && notice_sequence(&bridge) > notice
+            })
+            .await;
+            assert_eq!(
+                snapshot.active_group, selected,
+                "Save must preserve current"
+            );
+
+            // 用可控报价返回值确认 Refresh 已完成，不能只检查发送前的快照。
+            let quote = mock.hold_quotes();
+            let quotes = mock.count(|call| matches!(call, Call::Quotes));
+            bridge.send_async(UiCommand::Refresh).await.unwrap();
+            wait_for(&bridge, |_| {
+                mock.count(|call| matches!(call, Call::Quotes)) > quotes
+            })
+            .await;
+            let visible_code = if selected == "B" { "000001" } else { "600519" };
+            let visible_id = SecurityId::parse(visible_code).unwrap();
+            let visible_canonical = visible_id.canonical();
+            let mut patch = QuotePatch::new(visible_id);
+            patch.price = Some(42.0);
+            quote
+                .send(Ok(QuoteBatch {
+                    patches: vec![patch],
+                    ..Default::default()
+                }))
+                .unwrap();
+            wait_for(&bridge, |snapshot| {
+                snapshot
+                    .rows
+                    .iter()
+                    .any(|row| row.code == visible_canonical && row.cells[2].value == Some(42.0))
+            })
+            .await;
+            assert_eq!(
+                bridge.snapshot().active_group,
+                selected,
+                "Refresh must preserve current"
+            );
+
+            // Reload 换成另一种顺序；等待新 groups + Ready，而非仅等 Call::Load。
+            mock.0.disk.lock().unwrap().watchlist = new4_watchlist(&["A", "B"], 0, false);
+            bridge.send_async(UiCommand::Reload).await.unwrap();
+            let snapshot = wait_for(&bridge, |snapshot| {
+                new4_order(snapshot, &["所有", "A", "B"])
+                    && matches!(snapshot.startup, StartupState::Ready)
+            })
+            .await;
+            assert_eq!(
+                snapshot.active_group, selected,
+                "Reload must preserve current"
+            );
+
+            // Save 删除当前自定义组，首组改为 C；仍回退所有，不能跳到 C。
+            let notice = notice_sequence(&bridge);
+            mutate(
+                &bridge,
+                WatchMutation::SaveGroups {
+                    groups: vec![group("C", &[])],
+                    all_position: 1,
+                    ungrouped_only: false,
+                },
+            )
+            .await;
+            bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+            let snapshot = wait_for(&bridge, |snapshot| {
+                new4_order(snapshot, &["C", "所有"])
+                    && !snapshot.settings.dirty
+                    && notice_sequence(&bridge) > notice
+            })
+            .await;
+            assert_eq!(
+                snapshot.active_group, "所有",
+                "deleted current falls back to all"
+            );
+
+            // Reload 删除当前组也保持原回退规则；复用同一个已启动实例。
+            mock.0.disk.lock().unwrap().watchlist = new4_watchlist(&["A", "B"], 1, false);
+            bridge.send_async(UiCommand::Reload).await.unwrap();
+            wait_for(&bridge, |snapshot| {
+                new4_order(snapshot, &["A", "所有", "B"])
+                    && matches!(snapshot.startup, StartupState::Ready)
+            })
+            .await;
+            new4_select(&bridge, selected).await;
+            mock.0.disk.lock().unwrap().watchlist = new4_watchlist(&["C"], 1, false);
+            bridge.send_async(UiCommand::Reload).await.unwrap();
+            let snapshot = wait_for(&bridge, |snapshot| {
+                new4_order(snapshot, &["C", "所有"])
+                    && matches!(snapshot.startup, StartupState::Ready)
+            })
+            .await;
+            assert_eq!(
+                snapshot.active_group, "所有",
+                "Reload deletion falls back to all"
+            );
+            stop(bridge, task).await;
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn new4_remote_reorder_keeps_current_and_remote_deletion_falls_back_to_all() {
+    let mut cases = tokio::task::JoinSet::new();
+    for selected in ["A", "B", "所有"] {
+        for deleted in [false, true] {
+            cases.spawn(async move {
+                let mock = new4_mock(&["A", "B"], 1, false);
+                {
+                    let mut disk = mock.0.disk.lock().unwrap();
+                    disk.config.sync.gist_id = "mock-new4-gist".into();
+                    disk.config.sync.gist_token = "mock-new4-token".into();
+                    // 与 Mock 默认远端版本一致，避免慢机器上的首次 Inspect 自动下载。
+                    disk.config.sync.gist_remote_updated_at = "remote-v2".into();
+                }
+                let (bridge, task) = Application::new(
+                    Arc::new(mock.clone()),
+                    ApplicationOptions {
+                        show_settings: true,
+                        ..ApplicationOptions::default()
+                    },
+                )
+                .start();
+                wait_for(&bridge, |snapshot| {
+                    matches!(snapshot.startup, StartupState::Ready)
+                })
+                .await;
+                new4_select(&bridge, selected).await;
+                let names: &[&str] = if deleted { &["C"] } else { &["B", "A"] };
+                *mock.0.remote_watch.lock().unwrap() = Some(new4_watchlist(names, 1, false));
+                bridge
+                    .send_async(UiCommand::Sync(SyncChoice::Download))
+                    .await
+                    .unwrap();
+                let expected_order: &[&str] = if deleted {
+                    &["C", "所有"]
+                } else {
+                    &["B", "所有", "A"]
+                };
+                let snapshot = wait_for(&bridge, |snapshot| {
+                    new4_order(snapshot, expected_order)
+                        && snapshot.settings.status == "已使用远端自选"
+                        && mock.count(|call| matches!(call, Call::RemoteApply)) == 1
+                })
+                .await;
+                assert_eq!(
+                    snapshot.active_group,
+                    if deleted { "所有" } else { selected },
+                    "remote: selected={selected}, deleted={deleted}"
+                );
+                stop(bridge, task).await;
+            });
+        }
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
+    }
+}
