@@ -53,7 +53,7 @@ PY
 plutil -lint "$BUNDLE/Contents/Info.plist"
 codesign --force --sign - "$BUNDLE"
 codesign --verify --strict "$BUNDLE"
-RELEASE_LABEL="${MYSTOCKS_TAG:-v${WORKSPACE_VERSION/-beta./.beta}}"
+RELEASE_LABEL="${MYSTOCKS_TAG:-v${WORKSPACE_VERSION}}"
 RELEASE_LABEL="${RELEASE_LABEL//\//-}"
 ARCHIVE="$PACKAGE_ROOT/MyStocks-macos-release-$RELEASE_LABEL-$CPU_ARCH.zip"
 if [[ -e "$ARCHIVE" ]]; then

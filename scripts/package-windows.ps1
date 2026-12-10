@@ -21,7 +21,7 @@ Copy-Item (Join-Path $ProjectRoot 'LICENSE') (Join-Path $Bundle 'LICENSE')
 Copy-Item (Join-Path $ProjectRoot 'crates/tdx/LICENSE') (Join-Path $Bundle 'gotdx-LICENSE.txt')
 Copy-Item (Join-Path $ProjectRoot 'assets/icons/icon-runtime.png') (Join-Path $Bundle 'icon-runtime.png')
 Copy-Item -Recurse (Join-Path $ProjectRoot 'assets/tray') (Join-Path $Bundle 'tray')
-$Label = if ($env:MYSTOCKS_TAG) { $env:MYSTOCKS_TAG } else { 'v' + $Version.Replace('-beta.', '.beta') }
+$Label = if ($env:MYSTOCKS_TAG) { $env:MYSTOCKS_TAG } else { 'v' + $Version }
 $Label = $Label -replace '[^A-Za-z0-9._-]', '-'
 $Archive = Join-Path $PackageRoot "MyStocks-windows-release-$Label-x86_64.zip"
 if (Test-Path $Archive) { throw "Archive already exists: $Archive" }
