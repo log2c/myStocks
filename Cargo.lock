@@ -4611,7 +4611,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mystocks"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4633,7 +4633,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-application"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4648,7 +4648,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-domain"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "chrono",
  "serde",
@@ -4658,7 +4658,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-infrastructure"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "chrono",
  "futures",
@@ -4681,7 +4681,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-platform"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "block2 0.6.2",
  "global-hotkey",
@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-tdx"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4721,7 +4721,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-ui-gpui"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "anyhow",
  "chrono",
