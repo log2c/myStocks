@@ -32,18 +32,20 @@ anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 flate2 = "1"
-futures = "0.3"
+# HTTP 流读取只使用 StreamExt。
+futures = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "socks", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "io-util", "fs", "net"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 tempfile = "3"
-gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+# 当前桌面发布目标为 macOS / Windows，不启用 X11 后端。
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 
 [profile.dev]
 # 保留行号与函数名（panic 回溯、断点可用），但不生成完整变量/类型信息，显著缩小 PDB 与增量产物。

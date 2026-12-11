@@ -196,10 +196,10 @@ fn check_candidates(url: &Url) -> Vec<Url> {
         return candidates;
     }
     for prefix in ACCELERATION_PREFIXES {
-        if let Ok(proxied) = Url::parse(&accelerated_url_with(prefix, url.as_str())) {
-            if !candidates.contains(&proxied) {
-                candidates.push(proxied);
-            }
+        if let Ok(proxied) = Url::parse(&accelerated_url_with(prefix, url.as_str()))
+            && !candidates.contains(&proxied)
+        {
+            candidates.push(proxied);
         }
     }
     candidates
@@ -214,10 +214,11 @@ fn download_candidates(url: &Url, accelerate: bool) -> Vec<Url> {
     }
     let mut accelerated = Vec::new();
     for prefix in ACCELERATION_PREFIXES {
-        if let Ok(proxied) = Url::parse(&accelerated_url_with(prefix, url.as_str())) {
-            if proxied != direct && !accelerated.contains(&proxied) {
-                accelerated.push(proxied);
-            }
+        if let Ok(proxied) = Url::parse(&accelerated_url_with(prefix, url.as_str()))
+            && proxied != direct
+            && !accelerated.contains(&proxied)
+        {
+            accelerated.push(proxied);
         }
     }
     if accelerate {

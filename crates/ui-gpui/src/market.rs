@@ -822,7 +822,7 @@ fn limit_pool_column(
     rows: &[LimitPoolRow],
     bridge: &UiBridge,
 ) -> Div {
-    let column = div()
+    div()
         .v_flex()
         .h_full()
         .overflow_hidden()
@@ -899,8 +899,7 @@ fn limit_pool_column(
                             )
                         })
                 })),
-        );
-    column
+        )
 }
 
 /// 旧版摘要卡：上半 5 格涨跌家数，下半 4 格成交额。涨停/跌停沿用旧版

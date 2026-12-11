@@ -31,6 +31,38 @@ pub(crate) fn dash_segments(length: f32, dash: f32, gap: f32) -> Vec<(f32, f32)>
     segments
 }
 
+// GPUI painter: uses the application's existing dependency and line API.
+use gpui_kit::{Hsla, PathBuilder, Pixels, Point, Window, point, px};
+
+/// Paint one horizontal cost line with a single path and a single paint call.
+pub(super) fn paint_cost_line(
+    window: &mut Window,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    color: Hsla,
+) {
+    let left: f32 = from.x.into();
+    let right: f32 = to.x.into();
+    let y: f32 = from.y.into();
+    let end_y: f32 = to.y.into();
+    if ![left, right, y, end_y].into_iter().all(f32::is_finite) || y != end_y {
+        return;
+    }
+    let segments = dash_segments(right - left, 4., 3.);
+    if segments.is_empty() {
+        return;
+    }
+
+    let mut path = PathBuilder::stroke(px(0.75));
+    for (start, end) in segments {
+        path.move_to(point(from.x + px(start), from.y));
+        path.line_to(point(from.x + px(end), from.y));
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MAX_DASH_SEGMENTS, dash_segments};
@@ -66,37 +98,5 @@ mod tests {
             dash_segments(f32::MAX, f32::MAX, f32::MAX),
             [(0., f32::MAX)]
         );
-    }
-}
-
-// GPUI painter: uses the application's existing dependency and line API.
-use gpui_kit::{Hsla, PathBuilder, Pixels, Point, Window, point, px};
-
-/// Paint one horizontal cost line with a single path and a single paint call.
-pub(super) fn paint_cost_line(
-    window: &mut Window,
-    from: Point<Pixels>,
-    to: Point<Pixels>,
-    color: Hsla,
-) {
-    let left: f32 = from.x.into();
-    let right: f32 = to.x.into();
-    let y: f32 = from.y.into();
-    let end_y: f32 = to.y.into();
-    if ![left, right, y, end_y].into_iter().all(f32::is_finite) || y != end_y {
-        return;
-    }
-    let segments = dash_segments(right - left, 4., 3.);
-    if segments.is_empty() {
-        return;
-    }
-
-    let mut path = PathBuilder::stroke(px(0.75));
-    for (start, end) in segments {
-        path.move_to(point(from.x + px(start), from.y));
-        path.line_to(point(from.x + px(end), from.y));
-    }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
     }
 }

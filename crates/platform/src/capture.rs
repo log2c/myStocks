@@ -323,7 +323,7 @@ fn corner_coverage(x: u32, y: u32, width: u32, height: u32, radius: f32) -> f32 
         .clamp(0., 1.)
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::corner_coverage;
 

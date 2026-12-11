@@ -26,6 +26,6 @@
 | 日志与关闭 | app_logging、crash_logging | infrastructure/logging、apps/services | 脱敏、有界队列、排空与关闭测试 |
 | 原生交付 | CMake、Qt deploy、Go shared | Cargo、scripts/package-*、Rust CI | Mac包签名/包内启动通过；Windows平台层跨编译通过，完整GUI真机待验收 |
 
-当前保留旧 Qt/Go 源码及原测试，便于迁移对照。Cargo 不加载它们。只有完整运行回归与两平台窗口行为验收后才清理历史代码，避免把尚未验证的重写当作已经功能等价。
+旧 Qt/Go 源码及原测试已在 1.0.0-beta.8 之后从工作树移除，完整历史仍保留在 Git 中（提交 `223fe29` 及之前）。Cargo 构建从未加载它们；如需对照旧实现，用 `git show 223fe29:src/...` 等方式查阅。下表的“旧实现入口”保留为历史定位参考。
 
 测试命令及环境限制见 [rust-development.md](rust-development.md)。所有测试结果须记录实际运行输出，不能用静态审阅或未运行的 CI 配置代替。

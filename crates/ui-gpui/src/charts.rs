@@ -1924,7 +1924,7 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
             if session_axis {
                 let at = x0 + px(plot_width * 0.5);
                 let mut path = PathBuilder::stroke(px(1.));
-                for (start, end) in crate::cost_line::dash_segments(plot_height.into(), 4., 3.) {
+                for (start, end) in crate::cost_line::dash_segments(plot_height, 4., 3.) {
                     path.move_to(point(at, y0 + px(start)));
                     path.line_to(point(at, y0 + px(end)));
                 }

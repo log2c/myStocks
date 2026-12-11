@@ -126,6 +126,7 @@ impl Window {
         // SAFETY: HWND was validated above; both calls only write the supplied
         // structs and do not retain pointers.
         let cursor_ok = unsafe { GetCursorPos(&mut cursor) } != 0;
+        // SAFETY: HWND was validated above; rect is writable for this call.
         let rect_ok = unsafe { GetWindowRect(self.hwnd, &mut rect) } != 0;
         if !cursor_ok || !rect_ok {
             WINDOW_DRAGGING.store(false, Ordering::Release);
@@ -249,19 +250,26 @@ impl Window {
         self.validate()?;
         // GPUI creates a borderless window for `titlebar: None`; restore the
         // standard resize frame without bringing back the caption.
+        // SAFETY: HWND was validated above; these calls access thread-local
+        // last-error state and read the window's style without retaining pointers.
         let previous = unsafe {
             SetLastError(ERROR_SUCCESS);
             GetWindowLongPtrW(self.hwnd, GWL_STYLE)
         };
+        // SAFETY: GetLastError reads only this thread's last-error value.
         if previous == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
             return Err(last_error("read HWND style"));
         }
         let style = set_flag(previous as u32, WS_THICKFRAME, resizable);
         if style != previous as u32 {
+            // SAFETY: HWND was validated above; style contains only window-style flags.
             let result = unsafe { SetWindowLongPtrW(self.hwnd, GWL_STYLE, style as isize) };
+            // SAFETY: GetLastError reads only this thread's last-error value.
             if result == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
                 return Err(last_error("set HWND style"));
             }
+            // SAFETY: HWND is valid; the flags preserve bounds, focus and Z order,
+            // and the null insertion handle is ignored with SWP_NOZORDER.
             if unsafe {
                 SetWindowPos(
                     self.hwnd,
@@ -295,6 +303,7 @@ impl Window {
         // SAFETY: HWND was validated above; both calls only write the supplied
         // structs. GetCursorPos is read-only for the desktop state.
         let cursor_ok = unsafe { GetCursorPos(&mut cursor) } != 0;
+        // SAFETY: HWND was validated above; rect is writable for this call.
         let rect_ok = unsafe { GetWindowRect(self.hwnd, &mut rect) } != 0;
         if !cursor_ok || !rect_ok {
             return Err(last_error("read pointer containment"));

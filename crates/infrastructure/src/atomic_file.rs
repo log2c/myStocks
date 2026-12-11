@@ -164,10 +164,10 @@ fn replace_bytes(path: &Path, bytes: &[u8], permissions_from: Option<&Path>) -> 
     sync_parent(path)
 }
 
-pub(crate) fn sync_parent(path: &Path) -> Result<()> {
+pub(crate) fn sync_parent(_path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        let parent = path
+        let parent = _path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));

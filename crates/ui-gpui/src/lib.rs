@@ -327,8 +327,12 @@ impl AppView {
             .retain(|key, _| self.inputs.contains_key(key));
         self.snapshot = snapshot;
         self.reading_tick();
-        let chart = self.current_chart().clone();
-        self.chart_state.update(&chart);
+        let chart = if self.kind == WindowKind::HoverChart {
+            &self.snapshot.hover_chart
+        } else {
+            &self.snapshot.chart
+        };
+        self.chart_state.update(chart);
         cx.notify();
     }
 

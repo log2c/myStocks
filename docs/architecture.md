@@ -13,7 +13,7 @@ apps/mystocks ──组装──> application <──实现端口── infrastr
 - `domain`：纯值和规则，不读取文件、网络、系统时钟或 UI。证券身份、交易时段、价格合并、配置规范化、盈亏、指标和图表视图均可离线测试。
 - `application`：定义 `ports::AppServices` 和 `ui::UiBridge`，拥有启动、离线、刷新、保存、同步和更新的状态机。依赖领域层，与 GPUI 和具体数据源无关。
 - `tdx`：基于 vendored gotdx-rs 的行情适配、连接池策略、证券目录、独立 0x0547 推送及 TDX 聚合。只输出明确类型的 DTO，不知道界面窗口。
-- `infrastructure`：Qt INI/YAML 兼容、HTTP/THS、Gist、更新下载、日志和文件监听。对用户数据的修改只能通过显式写入方法触发。
+- `infrastructure`：Qt INI/YAML 兼容、HTTP/THS、Gist、更新下载和日志。对用户数据的修改只能通过显式写入方法触发。
 - `platform`：系统托盘、快捷键、物理修饰键、单实例、网卡绑定、窗口层级/穿透和系统打开。原生句柄不跨主线程。
 - `ui-gpui`：GPUI Kit 组件、窗口、图表坐标和输入，发送命令并展示快照。领域函数负责金融计算，UI 负责字形与绘制。
 - `apps/mystocks`：实现端口并组装服务、后台运行时和 UI，提供诊断入口。

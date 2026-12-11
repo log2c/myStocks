@@ -51,7 +51,7 @@ macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍�
 
 最终包：`target/package/MyStocks-macos-release-v0.0.7.beta7-arm64.zip`，约 13 MB，release 可执行文件约 32 MB。SHA-256：`c919c555e8c03f0361528f64add6f98a3b4a3301aff123ccade4d4deb200fb56`。
 
-旧 Qt/Go 源码及其原测试暂保留为迁移对照，不参与 Cargo 运行时。待两平台交互验收后再清理，避免删除尚需对照的实现。未提交、推送或发布。
+旧 Qt/Go 源码及其原测试已从工作树移除，完整历史保留在 Git（`223fe29` 及之前），Cargo 从未加载它们。
 
 ## gotdx-rs 迁移复验（2026-12-09）
 
@@ -83,3 +83,17 @@ macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍�
 - 网卡选择：设置页不再在代理启用时禁用网卡按钮；选择网卡会按既有配置规则关闭代理。TDX 链路实测 `en0` 正常、`lo0` 无可用服务器，启动与运行时 re-configure 均生效。
 - 托盘退出直接触发 GPUI quit，并安装菜单事件处理器与 2 秒看门狗；即使只剩托盘、轮询停摆也能退出。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`（151 passed，3 ignored）通过；Rust checks 与 Windows/macOS release 构建均成功。
+
+## 工程清理与内存分配优化（2026-12-11，Windows x64）
+
+- 移除不参与 Cargo 构建的旧 Qt/Go/CMake 实现，以及未被应用使用的 `FileWatcher` 模块；共 95 个文件、1,608,241 bytes。旧实现仍可从 `223fe29` 及之前的 Git 历史查阅。
+- 收紧 Tokio、Futures、tracing-subscriber 和 GPUI 后端特性，移除应用入口中未使用的直接依赖。锁文件包数从 893 减至 879。托盘兼容素材与 vendored 上游验证资料保留。
+- `AppView::set_snapshot` 更新图表视口时直接借用快照内的图表，取消每个窗口每次快照更新时对分时、K 线及相关字符串的深拷贝。缓存容量与图表选择规则保持原样；未测量相同负载下的 RSS 下降比例。
+- README 使用当前 Rust 版的悬浮窗、大盘和设置真实截图，保留大盘榜单接口传输失败提示；截图未填入模拟数据。
+- `cargo fmt --all -- --check`：通过。
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`：通过。补齐 Windows 原生调用的安全注释，修正测试模块 cfg 和既有 Clippy 提示。
+- `cargo test --workspace --locked --offline`：**366 passed，0 failed，3 ignored**。跳过项为两项显式联网验证及一项平台文档示例。
+- `cargo build -p mystocks --locked --offline`：通过，Windows MSVC 调试构建；本次未构建 release 包或验证 macOS。
+- README 本地链接、三张截图路径和 `git diff --check`：通过。
+
+当前 Windows/RDP 环境下，后续悬浮窗捕获曾返回停留在启动页的画面，但应用日志显示准备完成且内容渲染分支已执行。此现象的根因未确定，不能据此认定真实桌面渲染有缺陷或捕获正常。基于该现象尝试的启动状态与重绘修改已撤回，未将其作为修复保留。Windows headless 渲染测试因缺少 `HeadlessRenderer` 失败，未计入通过项；本次没有完成全部原生桌面交互验收。

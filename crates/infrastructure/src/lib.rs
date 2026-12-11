@@ -17,7 +17,6 @@ mod redaction;
 pub mod storage;
 pub mod ths;
 pub mod updater;
-pub mod watcher;
 
 pub use config::{ConfigLoad, ConfigStore, ConnectionConfig, WatchIndexes};
 pub use eastmoney::{

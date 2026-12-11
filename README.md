@@ -1,89 +1,126 @@
 <div align="center">
 
-<img src="assets/icons/icon.png" width="96" height="96" alt="myStocks" />
+<img src="assets/icons/icon.png" width="96" height="96" alt="myStocks 应用图标" />
 
 # myStocks
 
-**常驻桌面的轻量看盘悬浮窗**
+**常驻桌面的看盘悬浮窗，工作时随手看行情。**
 
-<img src="https://img.shields.io/badge/version-1.0.0--beta.8-609bff" alt="1.0.0-beta.8" />
-<img src="https://img.shields.io/badge/platform-macOS%20ARM64%20%7C%20Windows%20x64-0f766e" alt="macOS ARM64 and Windows x64" />
-<img src="https://img.shields.io/badge/Rust-1.100-CE422B" alt="Rust" />
-<img src="https://img.shields.io/badge/UI-GPUI%20Kit-609bff" alt="GPUI Kit" />
-<img src="https://img.shields.io/badge/license-Non--Commercial-orange" alt="license" />
+Rust · GPUI Kit · 通达信行情
+
+[下载安装](https://github.com/log2c/myStocks/releases) · [开发说明](docs/rust-development.md) · [旧版迁移](docs/migration.md)
 
 </div>
 
-![myStocks 悬浮自选窗与大盘行情的原版截图](docs/screenshots/main.png)
+myStocks 是面向 **Windows x64** 和 **macOS Apple Silicon（ARM64）** 的原生桌面看盘工具。自选与指数放在悬浮窗中，大盘、分时和 K 线按需打开；支持系统托盘、快捷键、置顶、鼠标穿透和阅读增强。
 
-> 此图保留原版真实截图，用于悬浮窗迁移对照；Rust 版的大盘、设置和详情页面采用新布局。原图未作修改。
+当前版本：**1.0.0-beta.8**。测试版仍在迭代，升级前请备份 `data.yaml` 和 `settings.ini`。
 
-myStocks 使用 **Rust + [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)**，业务与界面分离。行情协议、计算、配置、同步和调度独立于 GPUI，可复用到其他界面。悬浮窗沿用现有布局与操作，其他页面重新设计。
+## 界面预览
 
-## 1.0.0 Beta
+以下为 Rust 版在 Windows 上的真实窗口截图，采集于 2026-12-11；行情数字仅反映截图当时的接口响应。
 
-当前版本为 **1.0.0-beta.8**，发布包面向 **macOS Apple Silicon（ARM64）** 和 **Windows x64**。前往 [GitHub Releases](https://github.com/log2c/myStocks/releases) 选择带有 Beta 标识、与系统和架构匹配的安装包；测试版可能继续调整交互和配置，升级前建议备份 `data.yaml` 与 `settings.ini`。
+### 悬浮自选窗
 
-本次 Beta 新增窗口白色关闭按钮、分时摘要单行显示、按同花顺规则动态缩放的涨跌幅 Y 轴、大盘趋势午休分隔线，并修复热门板块/概念成分列表为空的问题。
+指数、自选价格、涨跌幅和成本收益集中展示，窗口随内容调整大小。
 
-本次 Beta 包含设置自动保存、两栏分组与批量成员管理、可见滚动条、大盘和行情详情新布局、5日分时、日/周/月 K 成本线与至今涨幅、图表窗口尺寸记忆，以及本地崩溃日志和诊断导出。Windows 指定网卡连接同时约束接口与源地址，网络改选后会重新验证启动线路。
+![myStocks 悬浮窗：指数、自选行情与成本收益](docs/screenshots/main.png)
+
+### 大盘行情
+
+涨平跌、涨跌停、成交额、全天涨跌趋势与常用指数集中查看。支持切换涨跌分布、涨跌停池、行业、概念及人气榜。
+
+![myStocks 大盘行情窗口](docs/screenshots/market.png)
+
+> 截图保留了行业和概念榜单接口的传输失败提示；其余已取得的数据继续显示。第三方接口失败或缺失的数据不会补成模拟行情。
+
+### 设置
+
+普通设置自动保存；自选股票与分组通过各自的保存按钮确认。列表区域支持独立滚动。
+
+![myStocks 设置窗口：刷新与交易时段](docs/screenshots/settings.png)
 
 ## 功能
 
-- 自选、常用指数、成本和分组；支持名称自动回填、两栏分组管理、批量加入/移出和旧证券代码迁移。
-- 通达信快照与独立价格推送；主/扩展行情使用 gotdx-rs 连接池，目录扫描不阻塞行情。
-- 单日/5日分时、日/周/月 K 线、MA、成交量、成本线、选中柱至今涨幅、十字线及缩放平移；图表窗口大小与位置自动记忆。
-- 分时最高/最低价优先使用有效接口快照；有可信 API 时间时显示行情年龄，缺失时不伪造。
-- 大盘涨平跌、涨跌停、分布与全天时间线、成交额与量能预测、行业/概念和人气榜、成分与涨跌停池。
-- 原生托盘、全局快捷键、透明浮窗、置顶/置底、鼠标穿透和阅读增强。
-- HTTP CONNECT/SOCKS5 代理或指定网卡，两者互斥；失效网卡显式报错，启动错误保留节点与失败阶段。
-- 兼容原 Qt INI 和 YAML，写入备份与原子替换；普通设置自动保存，自选和分组手动确认；Gist 仅同步 data.yaml。
-- 版本检查、稳定/测试版选择、普通及国内加速下载、进度和取消。
-- 按日期/大小滚动的普通日志、Rust panic 和 Windows 原生异常记录，以及只在本机生成的诊断资料导出。
+| 场景 | 支持内容 |
+|---|---|
+| 自选管理 | 自选、常用指数、自定义名称、成本、分组和批量成员管理；缺少名称时从行情回填显示 |
+| 图表 | 单日与最近最多 5 个有效交易日分时；日、周、月 K 线；MA、成交量、成本线、十字线、缩放与平移 |
+| 行情信息 | 分时极值优先使用有效接口快照；可信行情时间可显示数据年龄；K 线支持选中柱至今涨幅 |
+| 大盘 | 涨跌家数、涨跌停、分布、全天趋势、成交额及预测、热门行业/概念、个股人气、成分列表 |
+| 桌面交互 | 托盘常驻、全局快捷键、透明悬浮、置顶/置底、鼠标穿透、悬停图表和阅读增强 |
+| 网络 | 通达信主/扩展行情连接池与独立价格推送；HTTP CONNECT、SOCKS5 或指定网卡 |
+| 数据 | 兼容旧 Qt INI 与 YAML；配置原子写入和备份；GitHub Gist 仅同步自选文件 |
+| 维护 | 稳定版/测试版更新检查、下载进度与取消；滚动日志、崩溃记录、本地诊断导出 |
 
-各功能的实现和验收边界见 [行为对照](docs/behavior-parity.md)。平台原生交互需真机验收，构建成功不代表所有桌面行为已验证。
+代理与指定网卡互斥；失效网卡直接报错。行情身份使用 `tdx:main|ex:市场号:代码`。K 线使用不复权价格，最多加载 1049 根历史用于显示和均线预热。完整行为与验收边界见 [行为对照](docs/behavior-parity.md)。
 
-## 快速开始
+## 下载与运行
 
-安装 Rust 1.100.0。macOS 需要完整 Xcode 和 Metal 工具；Windows 需要 MSVC C++ Build Tools 与 Windows SDK。
+在 [GitHub Releases](https://github.com/log2c/myStocks/releases) 下载与系统及架构匹配的压缩包，解压后运行。macOS 本地打包默认采用 ad-hoc 签名，未做 Developer ID 公证。
+
+关闭功能窗口后，应用仍可通过系统托盘运行；退出请使用托盘菜单。
+
+## 从源码构建
+
+- **Rust 1.100.0**，版本由 `rust-toolchain.toml` 固定。
+- **Windows**：Visual Studio C++ Build Tools、Windows SDK、MSVC 工具链。
+- **macOS**：完整 Xcode、Command Line Tools 和 Metal 编译工具。
+- 图形界面需要可用的 GPU 与图形驱动。
 
 ```sh
 cargo build -p mystocks --locked
 cargo run -p mystocks --locked
 ```
 
-调试建议使用隔离目录，避免接触已有用户配置：
+推荐使用隔离目录调试，自动禁用 Gist 自动同步与自动更新检查：
 
 ```sh
-cargo run -p mystocks --locked -- --data-dir /tmp/mystocks-dev --offline --settings
-cargo run -p mystocks --locked -- --data-dir /tmp/mystocks-dev --market --no-cloud-sync
+# 离线打开设置，不连接行情服务器
+cargo run -p mystocks --locked -- --data-dir ./target/dev-data --offline --settings
+
+# 在线打开大盘
+cargo run -p mystocks --locked -- --data-dir ./target/dev-data --market
+
+# 只验证配置及真实行情链路，不打开窗口
+cargo run -p mystocks --locked -- --data-dir ./target/dev-data --check
 ```
 
-`--data-dir` 自动禁用云同步及自动更新检查。`--check` 运行行情/配置诊断而不打开界面，配合 `--offline` 只验证本地数据。
+隔离模式的文件分别位于 `<目录>/data/data.yaml`、`<目录>/config/settings.ini` 和 `<目录>/logs/`。`--check --offline` 只验证本地配置与自选。
+
+### 检查与打包
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo build -p mystocks --release --locked
 ```
 
-本地打包：
-
 ```sh
+# macOS ARM64
 bash scripts/package-macos.sh arm64
 ```
 
 ```powershell
+# Windows x64
 pwsh -File scripts/package-windows.ps1
 ```
 
-详细依赖和桌面验收步骤见 [Rust 开发说明](docs/rust-development.md)，本次实际执行结果见 [验收记录](docs/rust-validation.md)。gotdx-rs 的 vendored 补丁与同步方式见 [`vendor/gotdx-rs/VENDORED.md`](vendor/gotdx-rs/VENDORED.md)。发布版仍在 [GitHub Releases](https://github.com/log2c/myStocks/releases)，历史发布包可能采用 Qt/Go 技术栈。
+打包产物位于 `target/package/`。更多环境要求与桌面验收步骤见 [开发说明](docs/rust-development.md)，实际执行记录见 [验证记录](docs/rust-validation.md)。
 
-## 数据与配置
+## 自选与配置
 
-自选固定保存在 `~/.myStocks/data.yaml`。常用指数独立存于 settings 的 `watch/indexes`。程序兼容原平台 QSettings 路径、旧配置键、颜色/矩形/列表编码，以及科创50和科创综指迁移。
+默认数据位置：
 
-证券的 `name` 可以省略。界面优先使用自定义名称，否则显示行情或图表接口返回的名称；暂未取得名称时显示短代号（如 `688256`）。接口名称和显示兜底不会自动写成用户名称，内部证券 ID 仍保留完整 `tdx:...` 格式用于请求和持久化。
+| 内容 | 位置 |
+|---|---|
+| 自选与分组 | `~/.myStocks/data.yaml`（Windows 为用户主目录下的 `.myStocks`） |
+| Windows 设置 | 通常为 `%LOCALAPPDATA%/myStocks/myStocks/cache/settings.ini` |
+| macOS 设置 | 通常为 `~/Library/Caches/myStocks/myStocks/settings.ini` |
+| 常用指数 | `settings.ini` 中的 `watch/indexes`，独立于自选文件 |
+
+自选示例：
 
 ```yaml
 ver: 1
@@ -98,46 +135,51 @@ groups:
 group_all_position: 0
 ```
 
-未支持的数据源条目保留在文件中，保存其他修改不会删除。普通设置与常用指数自动保存，文本在按 Enter 或结束编辑且校验通过后提交；保存完成后窗口底部显示提示。自选股票、分组仍通过各自的保存按钮写入，普通设置自动保存不会提交这些草稿。市场页加减自选和手动 Gist 操作立即生效。迁移细节见 [迁移说明](docs/migration.md)。
+`name` 和 `cost` 可以省略。名称优先显示自定义别名，其次使用接口名称；名称暂缺时显示证券短代码。接口名称不会自动写成用户别名。
 
-行情身份使用 `tdx:main|ex:市场号:代码`，不把不同服务的市场号混用。竞价结合本机上海时区和服务端时间戳，未知数值保持缺失；K 线使用不复权价格，加载 1049 根历史用于视图和 MA 预热。
+普通设置和常用指数自动保存，文本在按 Enter 或结束编辑且校验通过后提交。自选和分组草稿分别点击“保存自选”“保存分组”写入。未支持的数据源条目会保留，保存其他内容不会删除它们。
 
-设置成本后，日 K、周 K、月 K 都显示成本线；成本超出当前可见行情范围时会扩展价格轴。选中 K 柱信息栏的“至今涨幅”以选中柱收盘价对比完整已加载数据的最新收盘价计算，沿用当前不复权口径。分时最高／最低价优先使用所展示交易日的有效接口快照，缺失的一侧才从分钟价格回退，均价不参与这组极值计算。
-
-“5日”为最近最多五个有效交易日的分时线，仅展示服务器实际返回的数据。分时角落的“行情 1s前”等提示基于可信 API 行情时间持续计时，刷新失败或缓存命中不会让时间归零；接口未提供时间、日期无法关联或时间位于未来时隐藏。
+Gist 仅同步 `data.yaml`，不包含网络、令牌或普通设置。旧证券代码、Qt 配置键和编码兼容规则见 [迁移说明](docs/migration.md)。
 
 ## 日志与诊断
 
-设置 → 关于提供“打开日志目录”和“导出诊断资料”。普通日志覆盖启动、主要操作及失败，按日期和约 10 MiB 大小分段，保留 14 天、目标总量约 100 MiB。Windows 日志位于 `%LOCALAPPDATA%/myStocks/logs`，macOS 位于 `~/Library/Logs/myStocks`；`--data-dir` 模式仅写指定目录下的 `logs`。
+设置 → 关于可打开日志目录或导出诊断资料：
 
-Rust panic 单独记录线程、源码位置和 backtrace。Windows 原生未处理异常另写异常码、地址及进程/线程信息；崩溃文本最多保留 20 份。macOS 原生异常可在系统 Console 的 Crash Reports 或 `~/Library/Logs/DiagnosticReports` 查看。强制终止、断电或严重内存损坏不能保证生成完整记录。
+- Windows 日志：`%LOCALAPPDATA%/myStocks/logs`。
+- macOS 日志：`~/Library/Logs/myStocks`。
+- 隔离模式：指定目录下的 `logs/`。
 
-“导出诊断资料”在本机生成并打开诊断目录，包含最近 7 天日志的受限尾部、崩溃文本和版本/平台摘要。导出会再次脱敏，排除原始配置、自选文件、环境变量和内存转储；不自动上传。文件及总量截断情况记录在 `manifest.json`。
+普通日志按日期和约 10 MiB 大小滚动，保留 14 天，目标总量约 100 MiB；Rust panic 和 Windows 原生未处理异常单独记录。macOS 原生崩溃报告可在系统 Console 中查看。
 
-## 工程结构
+诊断导出在本机生成，不自动上传；包含近期日志的受限尾部、崩溃文本及版本/平台摘要。导出会再次脱敏，不收集原始配置、自选、环境变量或内存转储。
+
+## 工程结构与资源控制
 
 | 路径 | 职责 |
 |---|---|
-| `crates/domain` | 证券、配置、交易时段、报价合并、金融与图表算法 |
-| `crates/application` | 端口、用例、状态机、命令与中立快照 |
-| `crates/tdx` | gotdx-rs 适配、连接池策略、推送及 TDX 聚合 |
-| `vendor/gotdx-rs` | 上游 gotdx `rust-port` 客户端（少量本地补丁，见 `VENDORED.md`） |
-| `crates/infrastructure` | INI/YAML、HTTP、THS、Gist、更新、日志与监听 |
-| `crates/platform` | 托盘、热键、窗口、网卡、单实例与系统服务 |
-| `crates/ui-gpui` | GPUI Kit 窗口、组件、绘图和输入 |
-| `apps/mystocks` | 桌面入口及服务组装 |
+| `apps/mystocks` | 桌面入口、服务组装和启动诊断 |
+| `crates/domain` | 证券、配置、交易时段、报价合并、金融及图表计算 |
+| `crates/application` | 业务端口、状态机、命令和 UI 快照 |
+| `crates/tdx` | gotdx-rs 适配、连接池策略、推送及行情聚合 |
+| `crates/infrastructure` | INI/YAML、HTTP、Gist、更新与日志 |
+| `crates/platform` | 托盘、热键、窗口、网卡和系统服务 |
+| `crates/ui-gpui` | GPUI 窗口、控件、图表绘制与输入 |
+| `vendor/gotdx-rs` | MIT 许可的上游 Rust 行情客户端及本地补丁 |
 
-架构与线程约束见 [architecture.md](docs/architecture.md)。迁移期间原 `src/include/bridge/tests/cmake` 作为行为对照保留，不参与 Cargo 运行时；清理以完整验收为条件。
+业务层与 UI 分离；界面通过 `Arc` 共享快照，更新视口时直接借用图表数据，避免每个窗口重复复制分时和 K 线数组。图表缓存最多保留 32 项，命令、事件及日志队列均有容量上限。
+
+工程已移除不参与 Cargo 构建的旧 Qt/Go 源码、CMake 构建文件，以及未接入应用的文件监听模块；同时收紧 Tokio、Futures、tracing-subscriber 和 UI 后端特性。旧实现保留在 Git 历史中，托盘兼容素材仍保留供旧配置使用。源码和依赖清理会减少维护及构建负担；运行内存下降比例需要在相同负载下另行测量。
+
+架构见 [architecture.md](docs/architecture.md)，上游补丁和同步步骤见 [VENDORED.md](vendor/gotdx-rs/VENDORED.md)。
 
 ## 授权与鸣谢
 
-项目使用仓库 [LICENSE](LICENSE)，允许个人、学习和其他非商业用途，禁止商业用途。它属于源码公开项目，Rust 重写不改变原授权。
+项目采用 [仓库 LICENSE](LICENSE)，允许个人、学习和其他非商业用途，禁止商业用途。
 
-- [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)：原生 Rust 界面组件及 GPUI 集成。
-- [bensema/gotdx](https://github.com/bensema/gotdx)：协议实现和测试参考；Rust 客户端来自 [log2c/gotdx `rust-port`](https://github.com/log2c/gotdx/tree/rust-port)，以 MIT 许可 vendored 在 `vendor/gotdx-rs`。
-- 通达信：实时行情、分时、K 线和板块数据。
-- 同花顺：涨跌分布、成交额、涨跌停池及个股人气数据。
+- [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)：原生 Rust UI 与组件。
+- [bensema/gotdx](https://github.com/bensema/gotdx)、[log2c/gotdx rust-port](https://github.com/log2c/gotdx/tree/rust-port)：行情协议参考与 Rust 客户端；vendored 部分保留 MIT 许可。
+- 通达信、同花顺与东方财富：行情及市场统计数据。
 - 爱盯盘、摸鱼看盘：产品形态与体验参考。
-- 原托盘素材的版权归各自作者所有，沿用资源保留原来源说明。
+- 托盘素材版权归各自作者所有。
 
 本项目与上述服务和品牌无官方关联。行情展示不构成投资建议，第三方接口可用性由对应服务决定。
