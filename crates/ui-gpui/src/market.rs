@@ -118,14 +118,20 @@ impl AppView {
                             .items_center()
                             .gap(px(6.))
                             .child(
-                                action_button(
-                                    "window-refresh",
-                                    "刷新",
-                                    &self.bridge,
-                                    UiCommand::Refresh,
-                                )
-                                .ghost()
-                                .xsmall(),
+                                Button::new("window-refresh")
+                                    .small()
+                                    .ghost()
+                                    .child(
+                                        svg()
+                                            .path(gpui_kit::assets::IconName::RefreshCw.path())
+                                            .size(px(12.))
+                                            .text_color(rgb(0xffffff)),
+                                    )
+                                    .tooltip("刷新")
+                                    .on_click({
+                                        let bridge = self.bridge.clone();
+                                        move |_, _, _| send(&bridge, UiCommand::Refresh)
+                                    }),
                             )
                             .child(
                                 div()

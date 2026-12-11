@@ -42,23 +42,28 @@ pub fn run(bridge: UiBridge) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 组件默认资产源只内嵌组件用到的图标；分享按钮还需要 share 图标。
+/// 默认组件资产之外只额外内嵌窗口用到的分享、刷新图标。
 struct AppAssets;
+
+const WINDOW_ICONS: [(&str, &[u8]); 2] = [
+    gpui_kit::assets::__private::Share2,
+    gpui_kit::assets::__private::RefreshCw,
+];
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        let share = gpui_kit::assets::__private::Share2;
-        if path == share.0 {
-            return Ok(Some(std::borrow::Cow::Borrowed(share.1)));
+        if let Some((_, bytes)) = WINDOW_ICONS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
         }
         gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
-        let share = gpui_kit::assets::__private::Share2;
-        if share.0.starts_with(path) && !paths.iter().any(|entry| entry.as_ref() == share.0) {
-            paths.push(share.0.into());
+        for (name, _) in WINDOW_ICONS {
+            if name.starts_with(path) && !paths.iter().any(|entry| entry.as_ref() == name) {
+                paths.push(name.into());
+            }
         }
         Ok(paths)
     }

@@ -341,7 +341,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         }
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
-            Arc::new(gpui_kit::assets::Assets),
+            Arc::new(AppAssets),
             gpui_kit::platform::current_headless_renderer,
         );
         cx.update(|cx| {
@@ -547,6 +547,13 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 assert!(window.find("market-updated").visible());
                 assert!(window.find("window-refresh").visible());
                 assert!(window.find("window-close").visible());
+                let refresh = window.find("window-refresh").bounds();
+                let close = window.find("window-close").bounds();
+                assert!((refresh.size.height - close.size.height).abs() < px(1.));
+                assert!(
+                    (refresh.size.width - close.size.width).abs() < px(3.),
+                    "refresh={refresh:?} close={close:?}"
+                );
                 assert!(window.try_find("window-settings").is_none());
                 assert!(window.try_find("market-content-scroll").is_none());
                 let left = window.find("market-left").bounds();
@@ -1483,7 +1490,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         }
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
-            Arc::new(gpui_kit::assets::Assets),
+            Arc::new(AppAssets),
             gpui_kit::platform::current_headless_renderer,
         );
         cx.update(|cx| {
