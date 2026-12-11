@@ -1041,6 +1041,7 @@ fn chart_footer(
             this.child(
                 div()
                     .id("chart-quote-age")
+                    .test_support()
                     .flex_shrink_0()
                     .child(format!("行情 {age}")),
             )
@@ -1066,6 +1067,64 @@ fn timeline_position(chart: &ChartView, timestamp: i64) -> Option<f32> {
             )
         });
     (total > 0).then(|| (elapsed as f64 / total as f64).clamp(0., 1.) as f32)
+}
+
+/// A 股小时线沿用价格曲线的交易区间坐标，午休两端只占一个刻度。
+fn ashare_hour_ticks(chart: &ChartView) -> Vec<(f32, &'static str)> {
+    let is_stock = mystocks_domain::SecurityId::parse(&chart.code).is_ok_and(|security| {
+        security.family() == mystocks_domain::MarketFamily::Main
+            && security.symbol().len() == 6
+            && security.symbol().bytes().all(|byte| byte.is_ascii_digit())
+            && match security.market() {
+                0 => ["000", "001", "002", "003", "300", "301"]
+                    .iter()
+                    .any(|prefix| security.symbol().starts_with(prefix)),
+                1 => ["600", "601", "603", "605", "688", "689"]
+                    .iter()
+                    .any(|prefix| security.symbol().starts_with(prefix)),
+                2 => {
+                    security.symbol().starts_with(['4', '8']) || security.symbol().starts_with("92")
+                }
+                _ => false,
+            }
+    });
+    if !chart.period.is_timeline() || !is_stock {
+        return Vec::new();
+    }
+    let dates: std::collections::BTreeSet<_> = chart
+        .trade_periods
+        .iter()
+        .filter(|period| period.end_ms > period.begin_ms)
+        .filter_map(|period| chrono_time(period.begin_ms).map(|time| time.date_naive()))
+        .collect();
+    dates
+        .into_iter()
+        .flat_map(|date| {
+            [
+                (9, 30, "09:30"),
+                (10, 30, "10:30"),
+                (11, 30, "11:30/13:00"),
+                (14, 0, "14:00"),
+                (15, 0, "15:00"),
+            ]
+            .into_iter()
+            .filter_map(move |(hour, minute, label)| {
+                let timestamp = date
+                    .and_hms_opt(hour, minute, 0)?
+                    .and_local_timezone(mystocks_domain::china_offset())
+                    .single()?
+                    .timestamp_millis();
+                if !chart
+                    .trade_periods
+                    .iter()
+                    .any(|period| timestamp >= period.begin_ms && timestamp <= period.end_ms)
+                {
+                    return None;
+                }
+                Some((timeline_position(chart, timestamp)?, label))
+            })
+        })
+        .collect()
 }
 
 fn timeline_positions(chart: &ChartView) -> Vec<f32> {
@@ -1278,6 +1337,49 @@ fn paint_chart(
             .unwrap_or(1.)
             .max(1.);
         let x = |index: usize| x0 + px(plot_width * positions.get(index).copied().unwrap_or(0.));
+        for (fraction, label) in ashare_hour_ticks(chart) {
+            let at = x0 + px(plot_width * fraction);
+            if label != "09:30" {
+                let mut top = y0;
+                while top < vol_bottom {
+                    line(
+                        window,
+                        point(at, top),
+                        point(at, (top + px(4.)).min(vol_bottom)),
+                        hsla(0., 0., 1., 0.5),
+                        1.,
+                    );
+                    top += px(7.);
+                }
+            }
+            if chart.period == ChartPeriod::Timeline {
+                let color = rgba(chart.style.foreground).into();
+                let label_width = window
+                    .text_system()
+                    .shape_line(
+                        label.into(),
+                        px(11.),
+                        &[TextRun {
+                            len: label.len(),
+                            font: Font::default(),
+                            color,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    )
+                    .width;
+                let left = (at - label_width / 2.).max(x0).min(x1 - label_width);
+                text(
+                    window,
+                    cx,
+                    point(left, vol_bottom + px(5.)),
+                    label.into(),
+                    color,
+                );
+            }
+        }
         if chart.period == ChartPeriod::FiveDay {
             for (index, (session, (begin, end))) in chart
                 .timeline_sessions
@@ -2185,6 +2287,91 @@ mod tests {
                 "{hour:02}:{minute:02}"
             );
         }
+    }
+
+    #[test]
+    fn ashare_hour_ticks_use_full_session_and_exclude_other_instruments() {
+        use mystocks_application::ui::ChartTradePeriod;
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let stamp = |day: chrono::NaiveDate, hour, minute| {
+            day.and_hms_opt(hour, minute, 0)
+                .unwrap()
+                .and_local_timezone(mystocks_domain::china_offset())
+                .unwrap()
+                .timestamp_millis()
+        };
+        let periods = |day| {
+            vec![
+                ChartTradePeriod {
+                    begin_ms: stamp(day, 9, 30),
+                    end_ms: stamp(day, 11, 30),
+                },
+                ChartTradePeriod {
+                    begin_ms: stamp(day, 13, 0),
+                    end_ms: stamp(day, 15, 0),
+                },
+            ]
+        };
+        let mut chart = ChartView {
+            code: "tdx:main:1:600519".into(),
+            period: ChartPeriod::Timeline,
+            trade_periods: periods(date),
+            // 仅开盘第一个点，也不能把未来的小时线挤到已有数据里。
+            timeline: vec![TimelinePoint {
+                timestamp: stamp(date, 9, 30),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let expected = vec![
+            (0., "09:30"),
+            (0.25, "10:30"),
+            (0.5, "11:30/13:00"),
+            (0.75, "14:00"),
+            (1., "15:00"),
+        ];
+        for code in [
+            "tdx:main:1:600519",
+            "tdx:main:1:688256",
+            "tdx:main:0:000001",
+            "tdx:main:0:301000",
+            "tdx:main:2:920001",
+            "tdx:main:2:830799",
+        ] {
+            chart.code = code.into();
+            assert_eq!(super::ashare_hour_ticks(&chart), expected, "{code}");
+        }
+        assert_eq!(
+            super::timeline_position(&chart, stamp(date, 13, 0)),
+            Some(0.5)
+        );
+        for code in [
+            "tdx:main:1:000001",
+            "tdx:main:0:399006",
+            "tdx:main:1:881190",
+            "tdx:main:1:510300",
+            "tdx:main:0:159915",
+            "tdx:ex:31:00700",
+            "tdx:ex:30:AUL8",
+        ] {
+            chart.code = code.into();
+            assert!(super::ashare_hour_ticks(&chart).is_empty(), "{code}");
+        }
+        chart.code = "tdx:main:1:600519".into();
+        chart.period = ChartPeriod::Day;
+        assert!(super::ashare_hour_ticks(&chart).is_empty());
+        chart.period = ChartPeriod::FiveDay;
+        chart
+            .trade_periods
+            .extend(periods(date.succ_opt().unwrap()));
+        let ticks = super::ashare_hour_ticks(&chart);
+        assert_eq!(ticks.len(), 10);
+        assert_eq!(ticks[1], (0.125, "10:30"));
+        assert_eq!(ticks[2], (0.25, "11:30/13:00"));
+        assert_eq!(ticks[6], (0.625, "10:30"));
+        assert_eq!(ticks[9], (1., "15:00"));
+        chart.trade_periods.clear();
+        assert!(super::ashare_hour_ticks(&chart).is_empty());
     }
 
     #[test]

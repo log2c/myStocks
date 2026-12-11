@@ -334,6 +334,12 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             720.,
         ),
         (WindowKind::HoverChart, "hover-chart.png", 540., 340.),
+        (
+            WindowKind::HoverChart,
+            "hover-ashare-hourly.png",
+            540.,
+            340.,
+        ),
         (WindowKind::Constituents, "constituents.png", 920., 680.),
     ] {
         if !filter.is_empty() && !filename.starts_with(&filter) {
@@ -449,7 +455,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         }));
                 }
             }
-            "chart-timeline-api-extrema.png" => {
+            "chart-timeline-api-extrema.png" | "hover-ashare-hourly.png" => {
                 scenario.chart.period = ChartPeriod::Timeline;
                 scenario.chart.timeline_high = Some(1460.);
                 scenario.chart.timeline_low = Some(1410.);
@@ -462,7 +468,21 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         volume: 10000. + index as f64 * 100.,
                     })
                     .collect();
+                let begin = scenario.chart.timeline[0].timestamp;
+                scenario.chart.trade_periods = vec![
+                    ChartTradePeriod {
+                        begin_ms: begin,
+                        end_ms: begin + 120 * 60_000,
+                    },
+                    ChartTradePeriod {
+                        begin_ms: begin + 210 * 60_000,
+                        end_ms: begin + 330 * 60_000,
+                    },
+                ];
                 scenario.chart.candles.clear();
+                if kind == WindowKind::HoverChart {
+                    scenario.hover_chart = scenario.chart.clone();
+                }
             }
             _ => {}
         }
