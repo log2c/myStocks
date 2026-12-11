@@ -4,7 +4,7 @@ use crate::{Error, Result, threading::MainThread};
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, rc::Retained};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSColor, NSPanel, NSView, NSWindow,
+    NSApplication, NSApplicationActivationPolicy, NSColor, NSEvent, NSPanel, NSView, NSWindow,
     NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
 };
 use objc2_core_graphics::{kCGFloatingWindowLevel, kCGNormalWindowLevel, kCGPopUpMenuWindowLevel};
@@ -103,6 +103,18 @@ impl Window {
             self.window.setContentMinSize(minimum);
         }
         Ok(())
+    }
+
+    pub(super) fn pointer_inside(&self) -> Result<bool> {
+        let frame = self.window.frame();
+        // `mouseLocation` is a class method without arguments that only reads
+        // the current cursor location in screen coordinates. Screen points and
+        // NSWindow.frame use the same bottom-left-origin space.
+        let mouse = NSEvent::mouseLocation();
+        Ok(mouse.x >= frame.origin.x
+            && mouse.x < frame.origin.x + frame.size.width
+            && mouse.y >= frame.origin.y
+            && mouse.y < frame.origin.y + frame.size.height)
     }
 
     pub(super) fn set_opacity(&self, opacity: f32) -> Result<()> {

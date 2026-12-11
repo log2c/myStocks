@@ -280,6 +280,31 @@ impl Window {
         Ok(())
     }
 
+    /// Live cursor containment in physical screen coordinates. Unlike a cached
+    /// UI-thread mouse position, this stays correct after the pointer leaves the
+    /// window without generating further input events.
+    pub(super) fn pointer_inside(&self) -> Result<bool> {
+        self.validate()?;
+        let mut cursor = POINT { x: 0, y: 0 };
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: HWND was validated above; both calls only write the supplied
+        // structs. GetCursorPos is read-only for the desktop state.
+        let cursor_ok = unsafe { GetCursorPos(&mut cursor) } != 0;
+        let rect_ok = unsafe { GetWindowRect(self.hwnd, &mut rect) } != 0;
+        if !cursor_ok || !rect_ok {
+            return Err(last_error("read pointer containment"));
+        }
+        Ok(cursor.x >= rect.left
+            && cursor.x < rect.right
+            && cursor.y >= rect.top
+            && cursor.y < rect.bottom)
+    }
+
     pub(super) fn set_opacity(&self, opacity: f32) -> Result<()> {
         self.validate()?;
         let previous = self.ex_style()?;

@@ -315,6 +315,20 @@ impl<'a> NativeWindow<'a> {
 
     /// Change only native alpha; preserve input flags, existing layered state,
     /// decorations, sizing, level and the transparent GPUI root surface.
+    /// Whether the OS cursor is inside the window rect right now. Polled UI
+    /// state must use this instead of a cached mouse position: after the pointer
+    /// leaves, no further input events update the cache, which would keep hover
+    /// state (reading enhancement, previews) stuck.
+    pub fn pointer_inside(&self) -> Result<bool> {
+        self.thread.check("query pointer containment")?;
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            self.inner.pointer_inside()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        Err(Error::unsupported("pointer containment query"))
+    }
+
     pub fn set_opacity(&self, opacity: f32) -> Result<()> {
         self.thread.check("set window opacity")?;
         if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {

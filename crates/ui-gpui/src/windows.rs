@@ -522,12 +522,17 @@ impl UiRuntime {
             .update(cx, |_, window, _| {
                 let raw = HasWindowHandle::window_handle(window).ok()?;
                 let native = NativeWindow::from_handle(raw, thread).ok()?;
-                let mouse = window.mouse_position();
-                let size = window.bounds().size;
-                let inside = mouse.x >= px(0.)
-                    && mouse.y >= px(0.)
-                    && mouse.x <= size.width
-                    && mouse.y <= size.height;
+                // Cached `window.mouse_position()` stops updating once the
+                // pointer leaves, so containment must come from the live OS
+                // cursor. Fall back to the cached value only on native errors.
+                let inside = native.pointer_inside().unwrap_or_else(|_| {
+                    let mouse = window.mouse_position();
+                    let size = window.bounds().size;
+                    mouse.x >= px(0.)
+                        && mouse.y >= px(0.)
+                        && mouse.x <= size.width
+                        && mouse.y <= size.height
+                });
                 let enabled = passthrough || (style.mouse_passthrough && !inside && !dragging);
                 if let Err(error) = native.set_input_passthrough(enabled) {
                     tracing::debug!(%error, "passthrough unavailable");
