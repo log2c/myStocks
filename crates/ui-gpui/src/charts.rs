@@ -4,7 +4,7 @@ use crate::{
     components::*,
     quote_age::{now_ms, quote_age_text},
 };
-use chrono::Timelike as _;
+use chrono::{TimeZone as _, Timelike as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{button::*, notification::Notification, *},
@@ -72,6 +72,27 @@ impl CandleGeometry {
     }
 }
 
+/// 滚轮按“行”给出增量，触控板按像素给出增量；统一换算成绘图区像素。
+fn scroll_delta_pixels(delta: &ScrollDelta) -> (f32, f32) {
+    match delta {
+        ScrollDelta::Pixels(pixels) => (f32::from(pixels.x), f32::from(pixels.y)),
+        ScrollDelta::Lines(lines) => (lines.x * 26., lines.y * 26.),
+    }
+}
+
+/// 每个滚动事件的平滑缩放系数：触控板按滚动距离（约 320px 缩放 15%），
+/// 鼠标滚轮每档约 9%，不再依赖累计阈值，避免缩放一顿一顿。
+fn scroll_zoom_factor(delta: &ScrollDelta) -> Option<f64> {
+    let exponent = match delta {
+        ScrollDelta::Pixels(pixels) => f64::from(f32::from(pixels.y)) / 320.,
+        ScrollDelta::Lines(lines) => f64::from(lines.y) * 0.6,
+    };
+    if !exponent.is_finite() || exponent == 0. {
+        return None;
+    }
+    Some(0.85_f64.powf(exponent.clamp(-3., 3.)))
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ChartState {
     pub view: ViewWindow,
@@ -82,7 +103,6 @@ pub(crate) struct ChartState {
     code: String,
     period: ChartPeriod,
     count: usize,
-    wheel: f32,
 }
 impl ChartState {
     pub fn update(&mut self, chart: &ChartView) {
@@ -461,31 +481,41 @@ impl AppView {
                     }
                 }))
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                    if this.current_chart().period.is_timeline() {
+                    let chart = this.current_chart();
+                    if chart.period.is_timeline() {
                         return;
                     }
-                    let delta = event.delta.pixel_delta(px(26.));
-                    let dy: f32 = delta.y.into();
-                    this.chart_state.wheel += dy / 26.;
-                    if this.chart_state.wheel.abs() >= 0.25 {
-                        let bounds = this.chart_state.bounds;
-                        let width: f32 = bounds.size.width.into();
+                    let total = chart.candles.len();
+                    let minimum = chart.style.default_count.clamp(1, 5);
+                    let bounds = this.chart_state.bounds;
+                    let width: f32 = bounds.size.width.into();
+                    let (dx, dy) = scroll_delta_pixels(&event.delta);
+                    let mut changed = false;
+                    // 触控板横向滑动平移；纵向滚动或滚轮缩放，均按增量连续生效。
+                    let Some(geometry) = CandleGeometry::new(width, this.chart_state.view) else {
+                        cx.stop_propagation();
+                        return;
+                    };
+                    let view = if dx.abs() > dy.abs() * 1.2 {
+                        let panned =
+                            this.chart_state
+                                .view
+                                .pan(total, geometry.pan_bars(dx), minimum);
+                        (panned != this.chart_state.view).then_some(panned)
+                    } else {
                         let offset: f32 = (event.position.x - bounds.origin.x).into();
-                        let Some(anchor) = CandleGeometry::new(width, this.chart_state.view)
-                            .and_then(|geometry| geometry.zoom_anchor(offset))
-                        else {
-                            this.chart_state.wheel = 0.;
-                            return;
-                        };
-                        let factor = 0.85_f64.powf(f64::from(this.chart_state.wheel));
-                        this.chart_state.wheel = 0.;
-                        this.chart_state.view = this.chart_state.view.zoom(
-                            this.current_chart().candles.len(),
-                            anchor,
-                            factor,
-                            this.current_chart().style.default_count.clamp(1, 5),
-                        );
+                        geometry.zoom_anchor(offset).and_then(|anchor| {
+                            scroll_zoom_factor(&event.delta).map(|factor| {
+                                this.chart_state.view.zoom(total, anchor, factor, minimum)
+                            })
+                        })
+                    };
+                    if let Some(view) = view.filter(|view| *view != this.chart_state.view) {
+                        this.chart_state.view = view;
                         this.chart_state.touched = true;
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                     cx.stop_propagation();
@@ -1792,14 +1822,14 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
             let y1 = bounds.origin.y + px(height - 32.);
             let plot_width: f32 = (x1 - x0).into();
             let plot_height: f32 = (y1 - y0).into();
+            // 纵轴只跟随上涨/下跌家数，顶部留 10% 余量。
             let max = points
                 .iter()
-                .flat_map(|point| [point.up, point.down, point.limit_up, point.limit_down])
+                .flat_map(|point| [point.up, point.down])
                 .flatten()
                 .max()
                 .unwrap_or(0);
-            let step = breadth_count_step(max);
-            let ceiling = step * 4;
+            let (step, ceiling, intervals) = breadth_axis(u64::from(max));
             let y = |value: u64| y1 - px(plot_height * (value as f64 / ceiling as f64) as f32);
             text(
                 window,
@@ -1808,8 +1838,8 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                 "数量（家）".into(),
                 foreground,
             );
-            for tick in 0..=4 {
-                let value = step * tick;
+            for tick in 0..=intervals {
+                let value = step * tick as u64;
                 let at = y(value);
                 line(window, point(x0, at), point(x1, at), rgb(BORDER).into(), 1.);
                 text(
@@ -1897,7 +1927,14 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                     };
                     let timestamp = date
                         .and_then(|date| date.and_hms_opt(hour, minute, 0))
-                        .map(|time| time.and_utc().timestamp_millis())
+                        // 刻度是本地的交易时间，必须按中国时区换算成时间戳；
+                        // 直接 and_utc() 会把 13:00 变成北京时间 21:00。
+                        .and_then(|local| {
+                            mystocks_domain::china_offset()
+                                .from_local_datetime(&local)
+                                .single()
+                        })
+                        .map(|time| time.timestamp_millis())
                         .unwrap_or(first);
                     (timestamp, label)
                 } else {
@@ -1940,12 +1977,11 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                     text(window, cx, point(left, y1 + px(9.)), label, foreground);
                 }
             }
-            for (series, color) in [(0usize, UP), (1, DOWN), (2, 0xbb07ae), (3, 0xfc7d02)] {
-                let value_of = |point: &BreadthPoint| match series {
-                    0 => point.up,
-                    1 => point.down,
-                    2 => point.limit_up,
-                    _ => point.limit_down,
+            // 趋势图只画上涨/下跌两条曲线；涨跌停家数是另一组数据，画在 0 值上
+            // 会变成一条压住 X 轴的橙线。
+            for (series, color) in [(0usize, UP), (1, DOWN)] {
+                let value_of = |point: &BreadthPoint| {
+                    if series == 0 { point.up } else { point.down }
                 };
                 let mut previous = None;
                 let mut previous_time = None;
@@ -1991,14 +2027,39 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
     .size_full()
 }
 
-fn breadth_count_step(max: u32) -> u64 {
-    let target = (f64::from(max) / 4.).max(1.);
-    let power = 10_f64.powf(target.log10().floor());
-    let factor = [1., 2., 5., 10.]
-        .into_iter()
-        .find(|factor| factor * power >= target)
-        .unwrap_or(10.);
-    (factor * power) as u64
+/// 纵轴刻度：顶部至少是最大涨跌家数的 1.1 倍，并落在 1/2/2.5/5 的自然刻度上。
+/// 返回（刻度步长，顶部值，区间数）；数据为空时仍给出可读的 0–4 轴。
+fn breadth_axis(max: u64) -> (u64, u64, usize) {
+    let ceiling = (max as f64 * 1.1).ceil().max(1.);
+    let mut best: Option<(f64, u64, usize)> = None;
+    let mut power = 1_f64;
+    while power <= ceiling {
+        for factor in [1_f64, 2., 2.5, 5.] {
+            let step = factor * power;
+            if step < 1. || step.fract() != 0. {
+                continue;
+            }
+            for intervals in 4..=6 {
+                let top = step * intervals as f64;
+                if top < ceiling {
+                    continue;
+                }
+                let better = match best {
+                    None => true,
+                    Some((best_top, _, best_intervals)) => {
+                        top < best_top - 0.5
+                            || ((top - best_top).abs() <= 0.5 && intervals < best_intervals)
+                    }
+                };
+                if better {
+                    best = Some((top, step as u64, intervals));
+                }
+            }
+        }
+        power *= 10.;
+    }
+    best.map(|(top, step, intervals)| (step, top as u64, intervals))
+        .unwrap_or((1, 4, 4))
 }
 
 fn breadth_count_label(value: u64) -> String {
@@ -2054,11 +2115,12 @@ fn text_sized(
 #[cfg(test)]
 mod tests {
     use super::{
-        Candle, ChartPeriod, ChartView, axis_label, breadth_count_label, breadth_count_step,
+        Candle, ChartPeriod, ChartView, axis_label, breadth_axis, breadth_count_label,
         candle_change_to_latest, candle_reference, chart_change, chart_identity,
         chart_period_labels, ma_legend_rows, price_axis_range, timeline_axis, timeline_data_range,
         timeline_price_extrema,
     };
+    use chrono::TimeZone as _;
     use mystocks_application::ui::{TimelinePoint, WindowKind};
 
     #[test]
@@ -2543,25 +2605,74 @@ mod tests {
     }
 
     #[test]
+    fn trackpad_scroll_zooms_continuously_and_pans_horizontally() {
+        use gpui_kit::{ScrollDelta, point, px};
+        // 触控板纵向像素滚动：每个事件都小幅缩放，不再等到累计阈值。
+        let small = ScrollDelta::Pixels(point(px(0.), px(32.)));
+        let factor = super::scroll_zoom_factor(&small).unwrap();
+        assert!(factor < 1.0 && factor > 0.98, "{factor}");
+        let full = ScrollDelta::Pixels(point(px(0.), px(320.)));
+        assert!((super::scroll_zoom_factor(&full).unwrap() - 0.85).abs() < 1e-9);
+        // 鼠标滚轮一档约 9%。
+        let wheel = ScrollDelta::Lines(point(0., 1.));
+        assert!((super::scroll_zoom_factor(&wheel).unwrap() - 0.85_f64.powf(0.6)).abs() < 1e-9);
+        // 横向手势按像素平移，行滚动按 26px/行换算。
+        assert_eq!(
+            super::scroll_delta_pixels(&ScrollDelta::Pixels(point(px(12.), px(3.)))),
+            (12., 3.)
+        );
+        assert_eq!(
+            super::scroll_delta_pixels(&ScrollDelta::Lines(point(1., 0.))),
+            (26., 0.)
+        );
+        assert!(
+            super::scroll_zoom_factor(&ScrollDelta::Pixels(point(px(10.), px(0.)))).is_none(),
+            "horizontal gestures must not zoom"
+        );
+    }
+
+    #[test]
     fn breadth_ticks_cover_empty_small_and_large_counts() {
-        for (max, expected_step) in [
-            (0, 1),
-            (1, 1),
-            (4, 1),
-            (5, 2),
-            (20, 5),
-            (21, 10),
-            (4_000, 1_000),
-            (4_001, 2_000),
-            (u32::MAX, 2_000_000_000),
-        ] {
-            let step = breadth_count_step(max);
-            assert_eq!(step, expected_step);
-            assert!(step > 0 && step * 4 >= u64::from(max));
+        for max in [0_u64, 1, 4, 5, 20, 21, 1_200, 4_000, 4_671, 8_800, 50_000] {
+            let (step, top, intervals) = breadth_axis(max);
+            assert!(step > 0, "max={max}");
+            assert!((4..=6).contains(&intervals), "max={max}");
+            assert_eq!(top, step * intervals as u64, "max={max}");
+            assert!(
+                top as f64 >= max as f64 * 1.1 - 0.5,
+                "max={max} top={top} must keep 10% headroom"
+            );
+            assert!(
+                top as f64 <= (max as f64 * 1.1).max(4.) * 2.5,
+                "max={max} top={top} should stay near the data"
+            );
         }
+        // 5000 家左右不再把纵轴顶到 8000。
+        assert_eq!(breadth_axis(5_000).1, 6_000);
+        assert_eq!(breadth_axis(4_671).1, 6_000);
         assert_eq!(breadth_count_label(0), "0");
         assert_eq!(breadth_count_label(9_999), "9999");
         assert_eq!(breadth_count_label(10_000), "1.0万");
         assert_eq!(breadth_count_label(100_000_000), "1.0亿");
+    }
+
+    #[test]
+    fn session_tick_timestamps_are_china_local() {
+        // 与 market_session_fraction 的测试一致：中国时间 13:00 对应 UTC 05:00。
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let stamp = |hour, minute| {
+            mystocks_domain::china_offset()
+                .from_local_datetime(&date.and_hms_opt(hour, minute, 0).unwrap())
+                .single()
+                .unwrap()
+                .timestamp_millis()
+        };
+        assert_eq!(
+            super::market_session_fraction(stamp(13, 0)),
+            Some(0.5),
+            "midday tick must land on the divider"
+        );
+        assert_eq!(super::market_session_fraction(stamp(9, 30)), Some(0.));
+        assert_eq!(super::market_session_fraction(stamp(15, 0)), Some(1.));
     }
 }
