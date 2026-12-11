@@ -143,22 +143,25 @@ impl AppView {
     }
 
     fn share_chart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 圆角外与 DIB 的底层都用窗口底色填充，复制出的图片与窗口外观一致。
+        let background = self.current_chart().style.background;
+        let corner = [
+            (background >> 24) as u8,
+            (background >> 16) as u8,
+            (background >> 8) as u8,
+        ];
         let capture = (|window: &mut Window| -> anyhow::Result<Vec<u8>> {
             let handle = HasWindowHandle::window_handle(window)
                 .map_err(|error| anyhow::anyhow!("window handle unavailable: {error}"))?;
             let radius = (CHART_CORNER_RADIUS * window.scale_factor()).round() as u32;
-            Ok(mystocks_platform::capture::window_png(handle, radius)?)
+            Ok(mystocks_platform::capture::window_png(
+                handle, radius, corner,
+            )?)
         })(window);
         match capture {
             Ok(png) => {
-                let background = self.current_chart().style.background;
-                let opaque = [
-                    (background >> 24) as u8,
-                    (background >> 16) as u8,
-                    (background >> 8) as u8,
-                ];
                 // 平台剪贴板同时写 CF_DIB 与 PNG；不支持的平台回退到 GPUI 剪贴板。
-                if mystocks_platform::capture::copy_png_to_clipboard(&png, opaque).is_err() {
+                if mystocks_platform::capture::copy_png_to_clipboard(&png, corner).is_err() {
                     let id = hash(&png);
                     cx.write_to_clipboard(ClipboardItem {
                         entries: vec![ClipboardEntry::Image(Image {

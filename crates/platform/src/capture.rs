@@ -1,21 +1,26 @@
 //! 窗口截图：把窗口内容编码为 PNG，供“分享截图”复制到剪贴板。
 //!
 //! Windows 使用 `PrintWindow` 让窗口自己绘制内容，不会把遮挡它的其他窗口拍进去；
-//! 若系统拒绝（部分合成/驱动组合），退回屏幕 `BitBlt`。四角按给定半径做透明蒙版，
-//! 使分享出去的图片与窗口圆角一致。其他平台明确返回不支持。
+//! 若系统拒绝（部分合成/驱动组合），退回屏幕 `BitBlt`。圆角外的像素用窗口底色填充，
+//! 使分享出去的图片与窗口外观一致，不会出现白色边角。其他平台明确返回不支持。
 
 use crate::{Error, Result};
 use raw_window_handle::WindowHandle;
 
-/// 捕获窗口内容并按 `corner_radius`（物理像素）裁出圆角，返回 PNG 字节。
-pub fn window_png(handle: WindowHandle<'_>, corner_radius: u32) -> Result<Vec<u8>> {
+/// 捕获窗口内容并返回 PNG 字节。`corner_radius` 为物理像素的四角半径，
+/// `corner` 为圆角外填充的窗口底色（RGB）。
+pub fn window_png(
+    handle: WindowHandle<'_>,
+    corner_radius: u32,
+    corner: [u8; 3],
+) -> Result<Vec<u8>> {
     #[cfg(windows)]
     {
-        windows_png(handle, corner_radius)
+        windows_png(handle, corner_radius, corner)
     }
     #[cfg(not(windows))]
     {
-        let _ = (handle, corner_radius);
+        let _ = (handle, corner_radius, corner);
         Err(Error::unsupported("window content capture"))
     }
 }
@@ -165,7 +170,7 @@ fn wide_png() -> [u16; 4] {
 }
 
 #[cfg(windows)]
-fn windows_png(handle: WindowHandle<'_>, corner_radius: u32) -> Result<Vec<u8>> {
+fn windows_png(handle: WindowHandle<'_>, corner_radius: u32, corner: [u8; 3]) -> Result<Vec<u8>> {
     use raw_window_handle::RawWindowHandle;
     use windows_sys::Win32::{
         Foundation::{HWND, RECT},
@@ -265,17 +270,23 @@ fn windows_png(handle: WindowHandle<'_>, corner_radius: u32) -> Result<Vec<u8>> 
             ));
         }
 
-        // DIB 是 BGRA；转换成 RGBA 后按圆角裁出透明度。
+        // DIB 是 BGRA；转换成 RGBA。圆角外的像素用窗口底色填充，与屏幕上
+        // DWM 圆角被裁掉的区域保持一致，复制出来的图片不会出现白角。
         let radius = corner_radius.min(u32::from(u16::MAX)) as f32;
         let mut rgba = vec![0u8; pixels.len()];
         for y in 0..height as u32 {
             for x in 0..width as u32 {
                 let index = ((y * width as u32 + x) * 4) as usize;
-                rgba[index] = pixels[index + 2];
-                rgba[index + 1] = pixels[index + 1];
-                rgba[index + 2] = pixels[index];
                 let coverage = corner_coverage(x, y, width as u32, height as u32, radius);
-                rgba[index + 3] = (coverage * 255.).round().clamp(0., 255.) as u8;
+                let blend = |channel: u8, back: u8| -> u8 {
+                    (f32::from(channel) * coverage + f32::from(back) * (1. - coverage))
+                        .round()
+                        .clamp(0., 255.) as u8
+                };
+                rgba[index] = blend(pixels[index + 2], corner[0]);
+                rgba[index + 1] = blend(pixels[index + 1], corner[1]);
+                rgba[index + 2] = blend(pixels[index], corner[2]);
+                rgba[index + 3] = 255;
             }
         }
         let image = image::RgbaImage::from_raw(width as u32, height as u32, rgba)
@@ -310,4 +321,22 @@ fn corner_coverage(x: u32, y: u32, width: u32, height: u32, radius: f32) -> f32 
         .map(|(cx, cy)| radius - ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() + 0.5)
         .fold(1.0_f32, f32::min)
         .clamp(0., 1.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::corner_coverage;
+
+    #[test]
+    fn corner_coverage_is_opaque_inside_and_clear_outside_the_radius() {
+        // 8×8 圆角、8px 半径：左上角外角完全不覆盖，内侧像素完全覆盖。
+        assert_eq!(corner_coverage(0, 0, 100, 100, 8.), 0.);
+        assert_eq!(corner_coverage(8, 8, 100, 100, 8.), 1.);
+        assert_eq!(corner_coverage(50, 50, 100, 100, 8.), 1.);
+        // 圆弧上的像素是部分覆盖，桌面/窗口边缘因此有抗锯齿过渡。
+        let edge = corner_coverage(2, 2, 100, 100, 8.);
+        assert!(edge > 0. && edge < 1., "{edge}");
+        // 半径 0 时不裁角。
+        assert_eq!(corner_coverage(0, 0, 100, 100, 0.), 1.);
+    }
 }
