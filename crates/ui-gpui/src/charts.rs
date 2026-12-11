@@ -1083,7 +1083,9 @@ fn ashare_hour_ticks(chart: &ChartView) -> Vec<(f32, &'static str)> {
                     .iter()
                     .any(|prefix| security.symbol().starts_with(prefix)),
                 2 => {
-                    security.symbol().starts_with(['4', '8']) || security.symbol().starts_with("92")
+                    !security.symbol().starts_with("899")
+                        && (security.symbol().starts_with(['4', '8'])
+                            || security.symbol().starts_with("92"))
                 }
                 _ => false,
             }
@@ -2348,6 +2350,8 @@ mod tests {
         for code in [
             "tdx:main:1:000001",
             "tdx:main:0:399006",
+            "tdx:main:2:899050",
+            "tdx:main:2:899001",
             "tdx:main:1:881190",
             "tdx:main:1:510300",
             "tdx:main:0:159915",
