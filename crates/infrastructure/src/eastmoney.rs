@@ -4,6 +4,7 @@
 use crate::{Error, HttpClient, Result};
 use reqwest::{RequestBuilder, Url};
 use serde_json::Value;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 const OPERATION: &str = "EastMoney 板块榜单";
@@ -90,8 +91,13 @@ pub async fn concepts(
     .await
 }
 
+/// 单次请求的尝试次数：东方财富的节点会间歇性重置 TLS/连接，
+/// 同一主机重试通常就能成功，不必等到下一个刷新周期。
+const ATTEMPTS_PER_HOST: usize = 3;
+
 /// 可配置端点及排序的榜单请求。复用调用方的网络配置和取消令牌。
-/// 东方财富的延迟行情与实时行情是两台主机，任一失败都会换另一台重试。
+/// 东方财富的行情节点会间歇性断开连接，因此在延迟、实时、历史节点之间轮换，
+/// 每个节点重试数次，任一成功即返回。
 pub async fn boards(
     http: &HttpClient,
     endpoints: &EastMoneyEndpoints,
@@ -99,45 +105,69 @@ pub async fn boards(
     sort: EastMoneyBoardSort,
     cancel: &CancellationToken,
 ) -> Result<Vec<EastMoneyBoardItem>> {
+    let hosts = clist_candidates(&endpoints.clist);
     let mut last_error = None;
-    for candidate in clist_candidates(&endpoints.clist) {
-        if cancel.is_cancelled() {
-            return Err(Error::Canceled);
-        }
-        let request = board_request(http, &candidate, kind, sort);
-        match http.json::<Value>(request, OPERATION, cancel).await {
-            Ok(payload) => match parse_boards_payload(&payload) {
-                Ok(rows) => return Ok(rows),
+    let mut saw_empty = false;
+    for attempt in 0..ATTEMPTS_PER_HOST {
+        for candidate in &hosts {
+            if cancel.is_cancelled() {
+                return Err(Error::Canceled);
+            }
+            let request = board_request(http, candidate, kind, sort);
+            match http.json::<Value>(request, OPERATION, cancel).await {
+                Ok(payload) => match parse_boards_payload(&payload) {
+                    Ok(rows) if !rows.is_empty() => return Ok(rows),
+                    Ok(_) => {
+                        // Qt 行业/概念榜单正常应有数据；空响应可能是 EastMoney 某节点
+                        // 假成功，继续尝试其它主机，避免把空表当作有效缓存。
+                        tracing::debug!(attempt, host = %candidate, "board host returned an empty list; trying fallback");
+                        saw_empty = true;
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, host = %candidate, "board payload rejected");
+                        last_error = Some(error);
+                    }
+                },
+                Err(Error::Canceled) => return Err(Error::Canceled),
                 Err(error) => {
-                    tracing::debug!(%error, host = %candidate, "board payload rejected");
+                    tracing::debug!(%error, attempt, host = %candidate, "board request failed");
                     last_error = Some(error);
                 }
-            },
-            Err(Error::Canceled) => return Err(Error::Canceled),
-            Err(error) => {
-                tracing::debug!(%error, host = %candidate, "board request failed");
-                last_error = Some(error);
+            }
+            if attempt + 1 < ATTEMPTS_PER_HOST {
+                tokio::time::sleep(Duration::from_millis(150)).await;
             }
         }
+    }
+    if saw_empty {
+        return Err(Error::payload(
+            OPERATION,
+            "所有东方财富榜单节点均返回空列表，稍后将自动重试",
+        ));
     }
     Err(last_error.unwrap_or_else(|| Error::payload(OPERATION, "没有可用的榜单主机")))
 }
 
-/// 东方财富榜单主机候选：优先使用配置的端点，再回落到同一域名的另一台主机。
+/// 东方财富榜单主机候选：按可用性排列的公开行情节点。
 fn clist_candidates(clist: &Url) -> Vec<Url> {
-    let mut candidates = vec![clist.clone()];
-    let alternate = match clist
+    let configured = clist
         .host_str()
         .map(|host| host.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("push2delay.eastmoney.com") => Some("push2.eastmoney.com"),
-        Some("push2.eastmoney.com") => Some("push2delay.eastmoney.com"),
-        _ => None,
-    };
-    if let Some(alternate) = alternate {
+        .unwrap_or_default();
+    const HOSTS: [&str; 3] = [
+        "push2delay.eastmoney.com",
+        "push2.eastmoney.com",
+        "push2his.eastmoney.com",
+    ];
+    let known = HOSTS.contains(&configured.as_str());
+    let mut candidates = vec![clist.clone()];
+    if !known {
+        return candidates;
+    }
+    // 配置的主机排第一，其余已知节点依次兜底。
+    for host in HOSTS.into_iter().filter(|host| *host != configured) {
         let mut url = clist.clone();
-        if url.set_host(Some(alternate)).is_ok() {
+        if url.set_host(Some(host)).is_ok() {
             candidates.push(url);
         }
     }
@@ -156,23 +186,29 @@ pub async fn members(
         return Err(Error::payload(OPERATION, "板块代码为空"));
     }
     let mut last_error = None;
-    for candidate in clist_candidates(&endpoints.clist) {
-        if cancel.is_cancelled() {
-            return Err(Error::Canceled);
-        }
-        let request = members_request(http, &candidate, board);
-        match http.json::<Value>(request, OPERATION, cancel).await {
-            Ok(payload) => match parse_members_payload(&payload) {
-                Ok(rows) => return Ok(rows),
+    let hosts = clist_candidates(&endpoints.clist);
+    for attempt in 0..ATTEMPTS_PER_HOST {
+        for candidate in &hosts {
+            if cancel.is_cancelled() {
+                return Err(Error::Canceled);
+            }
+            let request = members_request(http, candidate, board);
+            match http.json::<Value>(request, OPERATION, cancel).await {
+                Ok(payload) => match parse_members_payload(&payload) {
+                    Ok(rows) => return Ok(rows),
+                    Err(error) => {
+                        tracing::debug!(%error, host = %candidate, "member payload rejected");
+                        last_error = Some(error);
+                    }
+                },
+                Err(Error::Canceled) => return Err(Error::Canceled),
                 Err(error) => {
-                    tracing::debug!(%error, host = %candidate, "member payload rejected");
+                    tracing::debug!(%error, attempt, host = %candidate, "member request failed");
                     last_error = Some(error);
                 }
-            },
-            Err(Error::Canceled) => return Err(Error::Canceled),
-            Err(error) => {
-                tracing::debug!(%error, host = %candidate, "member request failed");
-                last_error = Some(error);
+            }
+            if attempt + 1 < ATTEMPTS_PER_HOST {
+                tokio::time::sleep(Duration::from_millis(150)).await;
             }
         }
     }
@@ -231,10 +267,10 @@ fn board_request(
 }
 
 /// 独立的 JSON 解析入口，便于离线 fixture 测试。
-/// 要求 rc 为整数 0、data 为对象、diff 为数组；空数组是合法的空榜单。
+/// 要求 rc 为整数 0、data 为对象、diff 为数组或 Qt 常见的数字键对象；空列表保留为空。
 pub fn parse_boards_payload(payload: &Value) -> Result<Vec<EastMoneyBoardItem>> {
     envelope_rows(payload)?
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(index, row)| {
             if !row.is_object() {
@@ -254,7 +290,7 @@ pub fn parse_boards_payload(payload: &Value) -> Result<Vec<EastMoneyBoardItem>> 
 /// 板块成分解析入口；f3/f25 已是百分数（`fltt=2`），不再做旧版缩放。
 pub fn parse_members_payload(payload: &Value) -> Result<Vec<EastMoneyMemberItem>> {
     envelope_rows(payload)?
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(index, row)| {
             if !row.is_object() {
@@ -273,7 +309,7 @@ pub fn parse_members_payload(payload: &Value) -> Result<Vec<EastMoneyMemberItem>
         .collect()
 }
 
-fn envelope_rows(payload: &Value) -> Result<&[Value]> {
+fn envelope_rows(payload: &Value) -> Result<Vec<&Value>> {
     let root = payload
         .as_object()
         .ok_or_else(|| Error::payload(OPERATION, "根节点必须为对象"))?;
@@ -284,12 +320,26 @@ fn envelope_rows(payload: &Value) -> Result<&[Value]> {
     if rc != 0 {
         return Err(Error::payload(OPERATION, format!("rc={rc}")));
     }
-    root.get("data")
+    let diff = root
+        .get("data")
         .and_then(Value::as_object)
         .and_then(|data| data.get("diff"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .ok_or_else(|| Error::payload(OPERATION, "data.diff 缺失或不是数组"))
+        .ok_or_else(|| Error::payload(OPERATION, "data.diff 缺失"))?;
+    match diff {
+        Value::Array(rows) => Ok(rows.iter().collect()),
+        Value::Object(rows) => {
+            // Qt 对象型 diff 的键是数组下标；按数字顺序还原行序。
+            let mut rows: Vec<_> = rows.iter().collect();
+            rows.sort_by(|(left, _), (right, _)| {
+                match (left.parse::<u64>(), right.parse::<u64>()) {
+                    (Ok(left), Ok(right)) => left.cmp(&right),
+                    _ => left.cmp(right),
+                }
+            });
+            Ok(rows.into_iter().map(|(_, row)| row).collect())
+        }
+        _ => Err(Error::payload(OPERATION, "data.diff 既不是数组也不是对象")),
+    }
 }
 
 fn field_error(index: usize, field: &str, reason: &str) -> Error {
@@ -391,6 +441,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_qt_object_diff_in_numeric_index_order() {
+        let payload = json!({
+            "rc": 0,
+            "data": {
+                "diff": {
+                    "10": {"f12": "BK10", "f14": "第十"},
+                    "2": {"f12": "BK2", "f14": "第二"},
+                    "0": {"f12": "BK0", "f14": "第一"}
+                }
+            }
+        });
+        let rows = parse_boards_payload(&payload).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.code.as_str()).collect::<Vec<_>>(),
+            ["BK0", "BK2", "BK10"]
+        );
+    }
+
+    #[test]
     fn missing_numbers_stay_missing_and_zero_stays_zero() {
         let items = parse_boards_payload(&fixture(json!({"f12": "BK1", "f14": "板块"}))).unwrap();
         assert_eq!(items[0].pct, None);
@@ -455,7 +524,6 @@ mod tests {
             json!({"rc": 0, "data": []}),
             json!({"rc": 0, "data": {}}),
             json!({"rc": 0, "data": {"diff": null}}),
-            json!({"rc": 0, "data": {"diff": {"0": {"f12": "BK1", "f14": "板块"}}}}),
             fixture(Value::Null),
             fixture(json!([])),
             fixture(json!({})),
@@ -552,12 +620,13 @@ mod tests {
     }
 
     #[test]
-    fn board_hosts_fall_back_between_delayed_and_realtime_nodes() {
+    fn board_hosts_fall_back_between_delayed_realtime_and_history_nodes() {
         let delayed = Url::parse("https://push2delay.eastmoney.com/api/qt/clist/get").unwrap();
         let candidates = clist_candidates(&delayed);
-        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates.len(), 3);
         assert_eq!(candidates[0], delayed);
         assert_eq!(candidates[1].host_str(), Some("push2.eastmoney.com"));
+        assert_eq!(candidates[2].host_str(), Some("push2his.eastmoney.com"));
         let realtime = Url::parse("https://push2.eastmoney.com/api/qt/clist/get").unwrap();
         assert_eq!(
             clist_candidates(&realtime)[1].host_str(),

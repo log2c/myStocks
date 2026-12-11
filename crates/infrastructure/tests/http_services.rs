@@ -3,6 +3,7 @@ use chrono::NaiveDate;
 use mystocks_domain::{Config, LimitDirection, NetworkConfig};
 use mystocks_infrastructure::{
     Error,
+    eastmoney::{EastMoneyBoardKind, EastMoneyBoardSort, EastMoneyEndpoints, boards},
     gist::{GistClient, GistCredentials},
     http::HttpClient,
     ths::{HotPeriod, ThsClient, ThsEndpoints},
@@ -181,6 +182,48 @@ fn ths_endpoints(base: &Url) -> ThsEndpoints {
 }
 fn pool_page(date: &str, page: usize, total: usize, limit: usize, info: Value) -> Value {
     json!({"status_code":0,"data":{"date":date,"page":{"page":page,"total":total,"limit":limit},"info":info}})
+}
+
+#[tokio::test]
+async fn eastmoney_board_empty_or_malformed_response_retries_until_data_arrives() {
+    let empty = Reply::json(json!({"rc": 0, "data": {"diff": []}}));
+    let malformed = Reply::bytes(b"not json");
+    let valid = Reply::json(json!({
+        "rc": 0,
+        "data": {
+            "diff": [{"f12":"BK0001","f14":"板块","f3":1.2,"f25":4.5,"f62":10}]
+        }
+    }));
+    let server = MockServer::start(vec![empty, malformed, valid]).await;
+    let endpoints = EastMoneyEndpoints {
+        clist: server.url("boards"),
+    };
+    let rows = boards(
+        &http(),
+        &endpoints,
+        EastMoneyBoardKind::Industry,
+        EastMoneyBoardSort::ChangePct,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].code, "BK0001");
+    assert_eq!(rows[0].name, "板块");
+    let captured = server.finish().await;
+    assert_eq!(captured.len(), 3);
+    for request in captured {
+        assert!(request.target.starts_with("/boards?"));
+        assert!(
+            request
+                .target
+                .contains("ut=bd1d9ddb04089700cf9c27f6f7426281")
+        );
+        assert_eq!(
+            request.headers.get("referer").map(String::as_str),
+            Some("https://quote.eastmoney.com/")
+        );
+    }
 }
 
 #[tokio::test]
