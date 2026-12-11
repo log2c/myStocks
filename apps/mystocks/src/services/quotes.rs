@@ -302,17 +302,14 @@ impl Services {
         }
         let symbol = mapping::symbol(&item.security)?;
         let config = self.config();
-        let ttl = Duration::from_secs(if period.is_timeline() {
-            config.refresh.timeline_chart_refresh_secs.clamp(1, 3600)
-        } else {
-            config.refresh.daily_kline_refresh_secs.clamp(1, 300)
-        } as u64);
+        let cache_ttl = chart_cache_ttl(period, &config);
         let key = (item.security.clone(), period);
-        if let Some(cached) = lock(&self.inner.chart_cache)
-            .get(&key)
-            .filter(|cached| cached.fresh(ttl))
-            .cloned()
-        {
+        if let Some(cached) = cache_ttl.and_then(|ttl| {
+            lock(&self.inner.chart_cache)
+                .get(&key)
+                .filter(|cached| cached.fresh(ttl))
+                .cloned()
+        }) {
             return Ok(cached.value);
         }
         let generation = self.generation();
@@ -357,17 +354,19 @@ impl Services {
             result = request => result?,
         };
         self.ensure_generation(generation)?;
-        let mut cache = lock(&self.inner.chart_cache);
-        if cache.len() >= 32
-            && !cache.contains_key(&key)
-            && let Some(oldest) = cache
-                .iter()
-                .min_by_key(|(_, value)| value.at)
-                .map(|(key, _)| key.clone())
-        {
-            cache.remove(&oldest);
+        if cache_ttl.is_some() {
+            let mut cache = lock(&self.inner.chart_cache);
+            if cache.len() >= 32
+                && !cache.contains_key(&key)
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, value)| value.at)
+                    .map(|(key, _)| key.clone())
+            {
+                cache.remove(&oldest);
+            }
+            cache.insert(key, Timed::new(data.clone()));
         }
-        cache.insert(key, Timed::new(data.clone()));
         Ok(data)
     }
 
@@ -602,6 +601,18 @@ fn newer_push(current: &QuoteSnapshot, incoming: &mystocks_domain::QuotePatch) -
         })
 }
 
+fn chart_cache_ttl(period: ChartPeriod, config: &Config) -> Option<Duration> {
+    // 分时/5日分时由 runtime 按配置刷新间隔主动调度；再套同周期 TTL 会让
+    // 请求耗时加到下一次缓存有效期上，定时刷新可能命中旧缓存，导致实际约 2 倍延迟。
+    if period.is_timeline() {
+        None
+    } else {
+        Some(Duration::from_secs(
+            config.refresh.daily_kline_refresh_secs.clamp(1, 300) as u64,
+        ))
+    }
+}
+
 fn fresh_push_time(timestamp: i64, now: i64, maximum: Duration) -> bool {
     now.checked_sub(timestamp)
         .is_some_and(|age| age >= 0 && age <= maximum.as_millis() as i64)
@@ -633,6 +644,19 @@ fn push_covers(snapshot: &tdx::PushSnapshot, symbols: &[tdx::Symbol], maximum: D
 mod tests {
     use super::*;
     use mystocks_domain::QuotePatch;
+    #[test]
+    fn timeline_chart_requests_bypass_duplicate_ttl_cache() {
+        let config = Config::default();
+        assert_eq!(chart_cache_ttl(ChartPeriod::Timeline, &config), None);
+        assert_eq!(chart_cache_ttl(ChartPeriod::FiveDay, &config), None);
+        assert_eq!(
+            chart_cache_ttl(ChartPeriod::Day, &config),
+            Some(Duration::from_secs(
+                config.refresh.daily_kline_refresh_secs as u64
+            ))
+        );
+    }
+
     #[test]
     fn metadata_throttling_requires_every_requested_price_to_be_fresh() {
         let one = tdx::Symbol::main(1, "600519").unwrap();
