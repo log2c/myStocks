@@ -5,9 +5,9 @@ use std::{
 };
 
 static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-struct IsolatedDirectory(PathBuf);
+pub(super) struct IsolatedDirectory(PathBuf);
 impl IsolatedDirectory {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -20,7 +20,7 @@ impl IsolatedDirectory {
         fs::create_dir(&path).unwrap();
         Self(path)
     }
-    fn services(&self) -> Services {
+    pub(super) fn services(&self) -> Services {
         Services::new(Some(self.0.clone())).unwrap()
     }
 }

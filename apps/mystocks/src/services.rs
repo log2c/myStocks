@@ -15,7 +15,7 @@ use mystocks_domain::{Config, QuoteSnapshot, SecurityId, WatchItem, Watchlist};
 use mystocks_infrastructure::{
     AppPaths, ConfigStore, DataStore, HttpClient, ThsClient, Updater,
     diagnostics::DiagnosticSession,
-    eastmoney::{EastMoneyBoardItem, EastMoneyEndpoints},
+    eastmoney::EastMoneyEndpoints,
     gist::{GistClient, GistSnapshot},
     logging::{FileLogger, LogLevel},
 };

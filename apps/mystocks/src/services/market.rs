@@ -3,8 +3,8 @@
 use super::*;
 use chrono::{Datelike, FixedOffset, NaiveDate};
 use mystocks_domain::{HotRankItem, LimitDirection, MarketBreadthSnapshot};
-use mystocks_infrastructure::eastmoney::{EastMoneyBoardKind, EastMoneyBoardSort};
 use mystocks_infrastructure::ths::{HotPeriod, TurnoverData};
+use mystocks_tdx::{BoardKind, RankMetric, SortOrder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
@@ -228,11 +228,6 @@ impl Services {
             }
             let mut tickets = Vec::new();
             for part in Part::ALL {
-                if (part == Part::Sectors && !config.watch.hot_sector_visible)
-                    || (part == Part::Concepts && !config.watch.hot_concept_visible)
-                {
-                    continue;
-                }
                 let ttl = match part {
                     Part::Overview => Duration::from_secs(
                         config.refresh.market_breadth_refresh_secs.clamp(10, 3600) as u64,
@@ -252,11 +247,8 @@ impl Services {
         for ticket in tickets {
             let services = self.clone();
             let network = network.clone();
-            let config = config.clone();
             self.track(tokio::spawn(async move {
-                let result = services
-                    .refresh_market_part(ticket, force, &config, &network)
-                    .await;
+                let result = services.refresh_market_part(ticket, force, &network).await;
                 services.commit_market_part(ticket, result);
             }));
         }
@@ -275,12 +267,6 @@ impl Services {
         }
         self.ensure_generation(generation)?;
         let mut view = lock(&self.inner.market).snapshot();
-        if !config.watch.hot_sector_visible {
-            view.sectors.clear();
-        }
-        if !config.watch.hot_concept_visible {
-            view.concepts.clear();
-        }
         let quotes = lock(&self.inner.quotes);
         view.indexes = quotes
             .values
@@ -299,7 +285,6 @@ impl Services {
         &self,
         ticket: Ticket,
         force: bool,
-        config: &Config,
         network: &NetworkServices,
     ) -> ServiceResult<PartValue> {
         self.ensure_generation(ticket.generation)?;
@@ -332,29 +317,19 @@ impl Services {
                 .map(PartValue::Turnover)
                 .map_err(mapping::infrastructure_error),
             Part::Sectors | Part::Concepts => {
-                let kind = if ticket.part == Part::Sectors {
-                    EastMoneyBoardKind::Industry
+                // 大盘与旧悬浮窗的可见性、条数和排序配置独立，沿用 Qt 的 TDX 榜单。
+                let (kind, count) = if ticket.part == Part::Sectors {
+                    (BoardKind::Industry, 2000)
                 } else {
-                    EastMoneyBoardKind::Concepts
+                    (BoardKind::Concept, 100)
                 };
-                let sort = if ticket.part == Part::Sectors
-                    && config.watch.hot_sector_sort_field != "pct"
-                {
-                    EastMoneyBoardSort::MainNetInflow
-                } else {
-                    EastMoneyBoardSort::ChangePct
-                };
-                let values = mystocks_infrastructure::eastmoney::boards(
-                    &network.http,
-                    &network.eastmoney,
-                    kind,
-                    sort,
-                    &cancel,
-                )
-                .await
-                .map_err(mapping::infrastructure_error)?;
+                let values = self
+                    .client(Duration::from_secs(60))
+                    .hot_boards(kind, RankMetric::Percent, SortOrder::Descending, count)
+                    .await
+                    .map_err(mapping::tdx_error)?;
                 Ok(PartValue::Ranked(
-                    values.into_iter().map(eastmoney_row).collect(),
+                    values.into_iter().map(mapping::ranked).collect(),
                 ))
             }
             Part::Hour | Part::Day => {
@@ -623,18 +598,6 @@ fn summary_is_newer(incoming: Option<i64>, current: Option<i64>) -> bool {
     }
 }
 
-fn eastmoney_row(value: EastMoneyBoardItem) -> RankedRow {
-    RankedRow {
-        code: value.code,
-        name: value.name,
-        pct: value.pct,
-        net_inflow: value.main_net_inflow,
-        year_pct: value.year_pct,
-        board: true,
-        ..RankedRow::default()
-    }
-}
-
 fn heat_row(value: HotRankItem) -> RankedRow {
     RankedRow {
         code: value
@@ -781,7 +744,113 @@ fn normalize_overview(snapshot: &mut MarketBreadthSnapshot) -> ServiceResult<()>
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::IsolatedDirectory;
     use super::*;
+
+    #[tokio::test]
+    async fn market_boards_ignore_legacy_floating_visibility_and_count() {
+        let directory = IsolatedDirectory::new();
+        let services = directory.services();
+        let mut config = Config::default();
+        config.watch.hot_sector_visible = false;
+        config.watch.hot_concept_visible = false;
+        config.watch.hot_sector_count = 1;
+        config.watch.hot_concept_count = 1;
+        services.configure(&config).await.unwrap();
+        {
+            let mut state = lock(&services.inner.market);
+            state.view.summary.up = Some(100);
+            state.view.sectors = vec![RankedRow {
+                code: "tdx:main:1:880301".into(),
+                name: "行业".into(),
+                board: true,
+                ..Default::default()
+            }];
+            state.view.concepts = vec![RankedRow {
+                code: "tdx:main:1:880801".into(),
+                name: "概念".into(),
+                board: true,
+                ..Default::default()
+            }];
+            for slot in &mut state.slots {
+                slot.checked = Some(Instant::now());
+                slot.success = true;
+            }
+            state.invalidate_rankings();
+        }
+        // 有缓存时 fetch 不让出执行权，可在任何网络任务运行前检查已排入的请求。
+        let view = services.fetch_market(false).await.unwrap();
+        assert_eq!(view.sectors[0].code, "tdx:main:1:880301");
+        assert_eq!(view.concepts[0].code, "tdx:main:1:880801");
+        {
+            let state = lock(&services.inner.market);
+            assert!(state.slots[Part::Sectors.index()].running);
+            assert!(state.slots[Part::Concepts.index()].running);
+        }
+        services.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "explicit live TDX board acceptance; requires network"]
+    async fn live_market_boards_load_tdx_rankings_and_members() {
+        let directory = IsolatedDirectory::new();
+        let services = directory.services();
+        let result: anyhow::Result<()> = async {
+            let mut config = Config::default();
+            config.watch.hot_sector_visible = false;
+            config.watch.hot_concept_visible = false;
+            services.configure(&config).await?;
+            services.prepare(false).await?;
+            let network = services.network()?;
+            let tickets: Vec<_> = {
+                let mut state = lock(&services.inner.market);
+                [Part::Sectors, Part::Concepts]
+                    .into_iter()
+                    .map(|part| {
+                        state
+                            .reserve(part, services.generation(), true, Duration::ZERO)
+                            .unwrap()
+                    })
+                    .collect()
+            };
+            for ticket in tickets {
+                let PartValue::Ranked(rows) =
+                    services.refresh_market_part(ticket, true, &network).await?
+                else {
+                    anyhow::bail!("not a board ranking");
+                };
+                println!(
+                    "{}: count={} first={:?}",
+                    ticket.part.label(),
+                    rows.len(),
+                    rows.first()
+                );
+                anyhow::ensure!(
+                    rows.len() > 1,
+                    "board ranking is empty or truncated to floating count"
+                );
+                anyhow::ensure!(
+                    rows.iter()
+                        .all(|row| row.board && row.code.starts_with("tdx:main:1:88")),
+                    "non-TDX board identity"
+                );
+                let board = &rows[0];
+                let members = services
+                    .fetch_constituents(&board.code, &board.name)
+                    .await?;
+                println!("{} members: {}", board.name, members.rows.len());
+                anyhow::ensure!(!members.rows.is_empty(), "board has no members");
+                services.commit_market_part(ticket, Ok(PartValue::Ranked(rows)));
+            }
+            let view = lock(&services.inner.market).snapshot();
+            anyhow::ensure!(!view.sectors.is_empty() && !view.concepts.is_empty());
+            Ok(())
+        }
+        .await;
+        services.shutdown().await;
+        result.unwrap();
+    }
+
     #[test]
     fn complete_source_counts_replace_overview_without_mixing_universes() {
         let mut snapshot = MarketBreadthSnapshot {
