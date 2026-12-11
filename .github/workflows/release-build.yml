@@ -59,14 +59,14 @@ jobs:
         with:
           toolchain: '1.100.0'
           targets: ${{ matrix.target }}
-          components: rustfmt, clippy
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
-      - name: Format and business regression
-        run: |
-          cargo fmt --all -- --check
-          cargo test -p mystocks-domain -p mystocks-application -p mystocks-tdx -p mystocks-infrastructure -p mystocks-platform --locked
+      # 回归测试由 rust-ci.yml 在同一提交上执行；这里只做格式与构建，
+      # 避免 debug 依赖把 release 缓存撑大、拖慢发布。
+      - name: Format check
+        run: cargo fmt --all -- --check
       - name: Build release
         run: cargo build -p mystocks --release --locked --target ${{ matrix.target }}
       - name: Package macOS

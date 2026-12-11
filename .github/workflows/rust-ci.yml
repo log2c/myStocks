@@ -24,6 +24,9 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
+    env:
+      # CI 每次都是全新缓存，增量编译只会让 target 缓存体积翻倍。
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -35,5 +38,6 @@ jobs:
           key: ${{ matrix.target }}
       - name: Build native application
         run: cargo build -p mystocks --locked --target ${{ matrix.target }}
-      - name: Offline adapter regression
-        run: cargo test -p mystocks --locked --target ${{ matrix.target }}
+      # 业务与适配层回归统一在这里跑；发布任务只负责构建产物。
+      - name: Business regression
+        run: cargo test -p mystocks -p mystocks-domain -p mystocks-application -p mystocks-tdx -p mystocks-infrastructure -p mystocks-platform --locked --target ${{ matrix.target }}
