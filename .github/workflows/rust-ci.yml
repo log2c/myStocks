@@ -19,7 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # 固定 ARM64 镜像，避免 latest 迁移造成环境与 runner 供给变化。
+          - os: macos-15
             target: aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc

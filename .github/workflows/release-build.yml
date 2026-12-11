@@ -40,7 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # 与回归任务使用同一 ARM64 镜像，不跟随 latest 自动迁移。
+          - os: macos-15
             arch: arm64
             target: aarch64-apple-darwin
             package_platform: macos
