@@ -293,9 +293,17 @@ impl AppView {
         } else {
             !chart.candles.is_empty()
         };
+        // 图表窗口不是透明窗口：窗口四角由这层不透明底色填满，避免圆角处透出
+        // 背后窗口（白色背景时尤为明显）。面板本身仍保留圆角用于内容裁剪。
+        let shell = |content: Div| {
+            div()
+                .size_full()
+                .bg(rgba(chart.style.background | 0xff))
+                .child(content)
+        };
         if !has_data {
-            return root
-                .child(
+            return shell(
+                root.child(
                     div()
                         .id("chart-empty-state")
                         .v_flex()
@@ -319,7 +327,8 @@ impl AppView {
                                 .child("可切换周期查看已有行情"),
                         ),
                 )
-                .child(chart_footer(&chart, &self.chart_state, compact));
+                .child(chart_footer(&chart, &self.chart_state, compact)),
+            );
         }
         let mut root = root;
         let state = self.chart_state.clone();
@@ -452,7 +461,7 @@ impl AppView {
                     cx.stop_propagation();
                 })),
         );
-        root.child(chart_footer(&chart, &self.chart_state, compact))
+        shell(root.child(chart_footer(&chart, &self.chart_state, compact)))
     }
 }
 
