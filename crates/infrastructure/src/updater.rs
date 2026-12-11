@@ -250,25 +250,38 @@ impl Architecture {
         }
     }
 }
+/// GitHub 的历史发布里 `body`/`assets` 等字段可能是 `null` 而不是缺失；
+/// `serde(default)` 只处理缺失，这里把 `null` 也当成默认值，避免整份列表解析失败。
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseAsset {
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
     pub browser_download_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub size: u64,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseInfo {
+    #[serde(default, deserialize_with = "null_as_default")]
     pub tag_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub html_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub assets: Vec<ReleaseAsset>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub prerelease: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub draft: bool,
 }
 impl ReleaseInfo {
@@ -445,7 +458,14 @@ impl Updater {
                     continue;
                 }
             };
-            return select_release(value, channel, &current);
+            // 普通响应但格式不符（例如加速节点返回了错误页 JSON）时换下一个来源。
+            match select_release(value, channel, &current) {
+                Ok(release) => return Ok(release),
+                Err(error) => {
+                    tracing::debug!(%error, source = %candidate, "update payload rejected");
+                    last_error = Some(error);
+                }
+            }
         }
         Err(last_error.unwrap_or_else(|| Error::Config("所有更新检查地址均不可用".into())))
     }
@@ -668,6 +688,47 @@ mod tests {
         for (index, candidate) in accelerated_first.iter().enumerate() {
             assert!(!accelerated_first[..index].contains(candidate));
         }
+    }
+
+    #[test]
+    fn releases_with_null_fields_still_parse_and_select() {
+        // 历史发布可能把 body/assets 等字段给成 null；整份列表不能因此失效。
+        let value = serde_json::json!([
+            {
+                "tag_name": "v0.0.5",
+                "html_url": null,
+                "body": null,
+                "assets": null,
+                "prerelease": null,
+                "draft": null
+            },
+            {
+                "tag_name": "v1.0.0-beta.5",
+                "html_url": "https://github.com/log2c/myStocks/releases/tag/v1.0.0-beta.5",
+                "body": "notes",
+                "assets": [
+                    {"name": "a.zip", "browser_download_url": "https://x/a.zip", "size": null}
+                ],
+                "prerelease": true
+            }
+        ]);
+        let list: Vec<ReleaseInfo> = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(list[0].tag_name, "v0.0.5");
+        assert_eq!(list[0].body, "");
+        assert!(list[0].assets.is_empty());
+        assert!(!list[0].prerelease);
+        assert_eq!(list[1].assets[0].size, 0);
+        let current = ReleaseVersion::parse("1.0.0-beta.4").unwrap();
+        let selected = select_release(value.clone(), UpdateChannel::Beta, &current)
+            .unwrap()
+            .expect("beta channel accepts the newer prerelease");
+        assert_eq!(selected.tag_name, "v1.0.0-beta.5");
+        // 稳定通道只接收单个发布对象；带 null 字段的老发布也不能解析失败。
+        assert!(
+            select_release(value[0].clone(), UpdateChannel::Stable, &current)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
