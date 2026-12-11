@@ -221,6 +221,7 @@ fn bounds(field: &str) -> (f64, f64, f64) {
         "hover_reading_delay_secs" => (0., 60., 0.1),
         "hot_rank_flip_secs" => (0.5, 60., 0.1),
         "hot_sector_count" | "hot_concept_count" => (1., 30., 1.),
+        "timeline_chart_price_line_width" | "timeline_chart_avg_line_width" => (0.5, 4., 0.1),
         _ => (0., 1_000_000., 1.),
     }
 }
@@ -232,6 +233,9 @@ fn help(field: &str) -> &'static str {
         "user_agent_mode" => "随机模式每次启动选定一次，本次运行保持一致。",
         "daily_kline_days" => "默认可见根数。图表仍加载 1049 根历史，支持拖动与缩放。",
         "daily_kline_ma_periods" => "可以全部取消；不足周期的历史不会生成虚假均线。",
+        "timeline_chart_price_line_width" | "timeline_chart_avg_line_width" => {
+            "0.5–4 像素；默认价格线 1.0、均价线 0.8。"
+        }
         "main_server_pool" | "ex_server_pool" => {
             "每行一个 host:port，或输入 JSON 数组。最多 64 个节点。"
         }
@@ -331,6 +335,8 @@ fn label(field: &str) -> &str {
         "timeline_chart_grid_color" => "图表网格",
         "timeline_chart_price_line_color" => "分时价格线",
         "timeline_chart_avg_line_color" => "均价线",
+        "timeline_chart_price_line_width" => "分时价格线宽",
+        "timeline_chart_avg_line_width" => "均价线宽",
         "timeline_chart_text_color" => "图表文字",
         "timeline_chart_up_color" => "图表上涨色",
         "timeline_chart_down_color" => "图表下跌色",
@@ -379,6 +385,8 @@ fn english_label(field: &str) -> String {
         "quote_snapshot_secs" => "Full snapshot interval (seconds)".into(),
         "daily_kline_ma_periods" => "Moving average periods".into(),
         "daily_kline_days" => "Visible candle count".into(),
+        "timeline_chart_price_line_width" => "Timeline price line width (px)".into(),
+        "timeline_chart_avg_line_width" => "Average line width (px)".into(),
         "global_right_click_close" => "Close windows with right click".into(),
         "all_group_show_ungrouped_only" => "All group shows ungrouped stocks only".into(),
         "gist_token" => "GitHub token".into(),
@@ -403,6 +411,9 @@ fn english_help(field: &str) -> &'static str {
         "daily_kline_days" => "The chart loads 1049 history bars for panning and moving averages.",
         "daily_kline_ma_periods" => {
             "All periods can be disabled. Incomplete periods remain unavailable."
+        }
+        "timeline_chart_price_line_width" | "timeline_chart_avg_line_width" => {
+            "0.5–4 px. Defaults: 1.0 for price, 0.8 for the average line."
         }
         "main_server_pool" | "ex_server_pool" => {
             "One host:port per line, or a JSON array. Up to 64 servers."
@@ -495,5 +506,42 @@ mod tests {
         let mut config = Config::default();
         set_value(&mut config, "chart.daily_kline_ma_periods", json!([])).unwrap();
         assert!(config.chart.daily_kline_ma_periods.is_empty());
+    }
+
+    #[test]
+    fn timeline_line_width_fields_are_bounded_numbers() {
+        let fields: Vec<_> = sections(&Config::default())
+            .into_iter()
+            .flat_map(|section| section.fields)
+            .collect();
+        for key in [
+            "chart.timeline_chart_price_line_width",
+            "chart.timeline_chart_avg_line_width",
+        ] {
+            let field = fields.iter().find(|field| field.key == key).unwrap();
+            let FieldKind::Number { min, max, step } = &field.kind else {
+                panic!("{key} must be Number");
+            };
+            assert_eq!((*min, *max, *step), (0.5, 4., 0.1), "{key}");
+        }
+        let mut config = Config::default();
+        assert_eq!(config.chart.timeline_chart_price_line_width, 1.);
+        assert_eq!(config.chart.timeline_chart_avg_line_width, 0.8);
+        // 写入越界值后 normalize 收敛到 0.5。
+        set_value(
+            &mut config,
+            "chart.timeline_chart_price_line_width",
+            json!(0.1),
+        )
+        .unwrap();
+        assert_eq!(config.chart.timeline_chart_price_line_width, 0.5);
+        assert!(
+            set_value(
+                &mut config,
+                "chart.timeline_chart_avg_line_width",
+                json!("invalid")
+            )
+            .is_err()
+        );
     }
 }

@@ -1326,13 +1326,25 @@ fn paint_chart(
             }
             let at = point(x(index), y(point_data.price));
             if let Some(last) = previous {
-                line(window, last, at, rgba(chart.style.price).into(), 1.6);
+                line(
+                    window,
+                    last,
+                    at,
+                    rgba(chart.style.price).into(),
+                    chart.style.price_width,
+                );
             }
             previous = Some(at);
             if let Some(average) = point_data.average {
                 let at = point(x(index), y(average));
                 if let Some(last) = previous_average {
-                    line(window, last, at, rgba(chart.style.average).into(), 1.2);
+                    line(
+                        window,
+                        last,
+                        at,
+                        rgba(chart.style.average).into(),
+                        chart.style.average_width,
+                    );
                 }
                 previous_average = Some(at);
             }
@@ -1342,7 +1354,9 @@ fn paint_chart(
                 _ => previous_up,
             };
             if point_data.volume > 0. {
-                let bar_height = (vol_bottom - vol_top) * ((point_data.volume / max_volume) as f32);
+                // 量能高度按已有最大量再留 10% 余量，最高一根不顶满量能区。
+                let bar_height =
+                    (vol_bottom - vol_top) * ((point_data.volume / (max_volume * 1.1)) as f32);
                 quad(
                     window,
                     Bounds::new(
@@ -1520,7 +1534,8 @@ fn paint_chart(
                 );
             }
             if bar.volume > 0. {
-                let h = (vol_bottom - vol_top) * (bar.volume / max_volume) as f32;
+                // 量能高度按可见区域最大量再留 10% 余量。
+                let h = (vol_bottom - vol_top) * (bar.volume / (max_volume * 1.1)) as f32;
                 quad(
                     window,
                     Bounds::new(

@@ -257,6 +257,8 @@ pub(crate) fn chart_style(config: &Config) -> ChartStyle {
         grid: rgba(c.timeline_chart_grid_color),
         price: rgba(c.timeline_chart_price_line_color),
         average: rgba(c.timeline_chart_avg_line_color),
+        price_width: c.timeline_chart_price_line_width.clamp(0.5, 4.) as f32,
+        average_width: c.timeline_chart_avg_line_width.clamp(0.5, 4.) as f32,
         foreground: rgba(c.timeline_chart_text_color),
         up: rgba(c.timeline_chart_up_color),
         down: rgba(c.timeline_chart_down_color),

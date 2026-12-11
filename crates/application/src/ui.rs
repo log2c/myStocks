@@ -263,6 +263,9 @@ pub struct ChartStyle {
     pub grid: u32,
     pub price: u32,
     pub average: u32,
+    /// 分时价格线/均价线的线宽（逻辑像素）。
+    pub price_width: f32,
+    pub average_width: f32,
     pub foreground: u32,
     pub up: u32,
     pub down: u32,
@@ -280,6 +283,8 @@ impl Default for ChartStyle {
             grid: 0xffffff2d,
             price: 0x3cb2efff,
             average: 0xe5c268ff,
+            price_width: 1.,
+            average_width: 0.8,
             foreground: 0xecf0f5ff,
             up: 0xff595eff,
             down: 0x4eba70ff,

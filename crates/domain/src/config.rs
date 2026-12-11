@@ -399,6 +399,9 @@ pub struct ChartConfig {
     pub timeline_chart_grid_color: Color,
     pub timeline_chart_price_line_color: Color,
     pub timeline_chart_avg_line_color: Color,
+    /// 分时价格线与均价线的线宽（像素）。
+    pub timeline_chart_price_line_width: f64,
+    pub timeline_chart_avg_line_width: f64,
     pub timeline_chart_text_color: Color,
     pub timeline_chart_up_color: Color,
     pub timeline_chart_down_color: Color,
@@ -417,6 +420,8 @@ impl Default for ChartConfig {
             timeline_chart_grid_color: Color::rgba(255, 255, 255, 45),
             timeline_chart_price_line_color: Color::rgb(60, 178, 239),
             timeline_chart_avg_line_color: Color::rgb(229, 194, 104),
+            timeline_chart_price_line_width: 1.,
+            timeline_chart_avg_line_width: 0.8,
             timeline_chart_text_color: Color::rgb(236, 240, 245),
             timeline_chart_up_color: Color::rgb(255, 89, 94),
             timeline_chart_down_color: Color::rgb(78, 186, 112),
@@ -431,6 +436,19 @@ impl ChartConfig {
             normalize_daily_kline_ma_periods(&self.daily_kline_ma_periods);
         self.timeline_chart_candle_style =
             normalize_timeline_candle_style(&self.timeline_chart_candle_style).into();
+        self.timeline_chart_price_line_width =
+            normalize_line_width(self.timeline_chart_price_line_width, 1.);
+        self.timeline_chart_avg_line_width =
+            normalize_line_width(self.timeline_chart_avg_line_width, 0.8);
+    }
+}
+
+/// 线宽限制在 0.5–4 像素；非有限值回落到默认值。
+fn normalize_line_width(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.5, 4.)
+    } else {
+        fallback
     }
 }
 
