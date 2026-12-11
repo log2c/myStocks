@@ -27,8 +27,8 @@ const SETTINGS_DEFAULT_SIZE: (f32, f32) = (840., 595.);
 const SETTINGS_MIN_SIZE: (f32, f32) = (816., 578.);
 const SETTINGS_RATIO: (f32, f32) = (24., 17.);
 const MARKET_DEFAULT_SIZE: (f32, f32) = (760., 632.);
-/// 大盘最小尺寸为默认尺寸的 1.4 倍，布局在这个尺寸以下会被压缩。
-const MARKET_MIN_SIZE: (f32, f32) = (MARKET_DEFAULT_SIZE.0 * 1.4, MARKET_DEFAULT_SIZE.1 * 1.4);
+/// 大盘最小尺寸为默认尺寸的 1.2 倍。
+const MARKET_MIN_SIZE: (f32, f32) = (MARKET_DEFAULT_SIZE.0 * 1.2, MARKET_DEFAULT_SIZE.1 * 1.2);
 const MARKET_RATIO: (f32, f32) = MARKET_DEFAULT_SIZE;
 
 const KINDS: [WindowKind; 7] = [
@@ -1418,9 +1418,9 @@ mod reset_geometry_tests {
         };
         let (default_width, default_height) = super::MARKET_DEFAULT_SIZE;
         let (minimum_width, minimum_height) = super::MARKET_MIN_SIZE;
-        // 最小尺寸是默认尺寸的 1.4 倍，比例不变。
-        assert!((minimum_width - default_width * 1.4).abs() < 0.01);
-        assert!((minimum_height - default_height * 1.4).abs() < 0.01);
+        // 最小尺寸是默认尺寸的 1.2 倍，比例不变。
+        assert!((minimum_width - default_width * 1.2).abs() < 0.01);
+        assert!((minimum_height - default_height * 1.2).abs() < 0.01);
         assert!((minimum_width / minimum_height - default_width / default_height).abs() < 0.001);
         let restored = super::normalize_market_rect(saved);
         // 保存的旧尺寸按宽度还原比例；超过 1.4 倍默认尺寸时收敛到最小尺寸。
