@@ -1077,6 +1077,23 @@ fn timeline_positions(chart: &ChartView) -> Vec<f32> {
         .collect()
 }
 
+/// 分时量柱宽度：取相邻采样位置差的中位数（分时为一分钟采样），
+/// 用中位数避免偶发的大间隔把单根量柱撑宽；单点或无间隔时按 1/240 根宽度兜底。
+fn timeline_volume_width(positions: &[f32], plot_width: f32) -> f32 {
+    let mut gaps: Vec<f32> = positions
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .filter(|gap| gap.is_finite() && *gap > 0.)
+        .collect();
+    let slot = if gaps.is_empty() {
+        1. / 240.
+    } else {
+        gaps.sort_by(f32::total_cmp);
+        gaps[gaps.len() / 2]
+    };
+    (plot_width * slot).clamp(1., (plot_width * 0.05).max(1.))
+}
+
 /// 日期标签与点共用压缩后的坐标；无交易区间时回退到实际点。
 fn timeline_session_positions(chart: &ChartView, positions: &[f32]) -> Vec<(f32, f32)> {
     chart
@@ -1253,8 +1270,10 @@ fn paint_chart(
                 1.,
             );
         }
-        let len = chart.timeline.len().max(2);
         let positions = timeline_positions(chart);
+        // 量柱宽度取相邻采样的典型间隔（分时是一分钟采样），不能按已有点数均分：
+        // 开盘几分钟只拿到几个点时，均分会把每根量柱画成几十像素宽。
+        let volume_width = timeline_volume_width(&positions, plot_width);
         let max_volume = chart
             .timeline
             .iter()
@@ -1334,8 +1353,8 @@ fn paint_chart(
                 quad(
                     window,
                     Bounds::new(
-                        point(x(index) - px(1.), vol_bottom - bar_height),
-                        size(px((plot_width / len as f32 * 0.7).max(1.)), bar_height),
+                        point(x(index), vol_bottom - bar_height),
+                        size(px(volume_width), bar_height),
                     ),
                     rgba(if up { chart.style.up } else { chart.style.down }).into(),
                 );
@@ -2118,7 +2137,7 @@ mod tests {
         Candle, ChartPeriod, ChartView, axis_label, breadth_axis, breadth_count_label,
         candle_change_to_latest, candle_reference, chart_change, chart_identity,
         chart_period_labels, ma_legend_rows, price_axis_range, timeline_axis, timeline_data_range,
-        timeline_price_extrema,
+        timeline_price_extrema, timeline_volume_width,
     };
     use chrono::TimeZone as _;
     use mystocks_application::ui::{TimelinePoint, WindowKind};
@@ -2654,6 +2673,22 @@ mod tests {
         assert_eq!(breadth_count_label(9_999), "9999");
         assert_eq!(breadth_count_label(10_000), "1.0万");
         assert_eq!(breadth_count_label(100_000_000), "1.0亿");
+    }
+
+    #[test]
+    fn volume_bars_use_the_sample_slot_not_the_point_count() {
+        // 09:31–09:34 的四个一分钟采样：每根约 1/240 图宽，而不是 1/4。
+        let minute = 1. / 240.;
+        let positions = [minute, minute * 2., minute * 3., minute * 4.];
+        let width = timeline_volume_width(&positions, 655.);
+        assert!((width - 655. / 240.).abs() < 0.05, "{width}");
+        // 只有一个点时按一分钟槽位兜底，不能铺满半张图。
+        assert!((timeline_volume_width(&[0.5], 655.) - 655. / 240.).abs() < 0.05);
+        // 偶发的大间隔由中位数抑制，不会把单根量柱撑宽。
+        let sparse = [0., 0.5, 0.5 + minute, 0.5 + minute * 2.];
+        assert!(timeline_volume_width(&sparse, 655.) < 5.);
+        // 极端密集时至少 1px，保证可见。
+        assert_eq!(timeline_volume_width(&[0., 0.0001], 300.), 1.);
     }
 
     #[test]
