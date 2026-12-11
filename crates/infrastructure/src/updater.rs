@@ -13,6 +13,13 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 pub const ACCELERATION_PREFIX: &str = "https://gh-proxy.com/";
+/// 参考 ghproxy-extension 的公开节点：直连失败后按顺序回落到这些加速前缀。
+/// 它们只代理 GitHub 域名，因此非 GitHub 地址不会被改写。
+pub const ACCELERATION_PREFIXES: [&str; 3] = [
+    ACCELERATION_PREFIX,
+    "https://github.tbap.top/",
+    "https://gh.dpik.top/",
+];
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -146,15 +153,80 @@ pub fn is_newer_version(current: &str, remote: &str) -> bool {
 }
 
 pub fn accelerated_url(url: &str) -> String {
+    accelerated_url_with(ACCELERATION_PREFIX, url)
+}
+
+fn accelerated_url_with(prefix: &str, url: &str) -> String {
     let trimmed = url.trim();
     if trimmed.is_empty()
-        || trimmed
-            .get(..ACCELERATION_PREFIX.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(ACCELERATION_PREFIX))
+        || ACCELERATION_PREFIXES.iter().any(|prefix| {
+            trimmed
+                .get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        })
     {
         trimmed.into()
     } else {
-        format!("{ACCELERATION_PREFIX}{trimmed}")
+        format!("{}{trimmed}", prefix.trim_end_matches('/').to_owned() + "/")
+    }
+}
+
+/// 加速节点只代理 GitHub 的 API 与下载域名；其他地址保持直连，避免把
+/// 内网/本机测试地址交给第三方。
+fn is_github_api(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("api.github.com"))
+}
+
+fn is_github_download(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == "github.com"
+            || host.ends_with(".github.com")
+            || host == "raw.githubusercontent.com"
+            || host == "codeload.github.com"
+            || host == "gist.githubusercontent.com"
+    })
+}
+
+/// 更新检查地址候选：直连优先，失败后再通过加速节点访问同一个 API。
+fn check_candidates(url: &Url) -> Vec<Url> {
+    let mut candidates = vec![url.clone()];
+    if !is_github_api(url) {
+        return candidates;
+    }
+    for prefix in ACCELERATION_PREFIXES {
+        if let Ok(proxied) = Url::parse(&accelerated_url_with(prefix, url.as_str())) {
+            if !candidates.contains(&proxied) {
+                candidates.push(proxied);
+            }
+        }
+    }
+    candidates
+}
+
+/// 下载地址候选：用户选择加速时优先走加速节点，否则直连；另一侧仍然作为
+/// 兜底，保证国内网络与 GitHub 偶发故障都能继续下载。
+fn download_candidates(url: &Url, accelerate: bool) -> Vec<Url> {
+    let direct = url.clone();
+    if !is_github_download(url) {
+        return vec![direct];
+    }
+    let mut accelerated = Vec::new();
+    for prefix in ACCELERATION_PREFIXES {
+        if let Ok(proxied) = Url::parse(&accelerated_url_with(prefix, url.as_str())) {
+            if proxied != direct && !accelerated.contains(&proxied) {
+                accelerated.push(proxied);
+            }
+        }
+    }
+    if accelerate {
+        accelerated.push(direct);
+        accelerated
+    } else {
+        let mut candidates = vec![direct];
+        candidates.extend(accelerated);
+        candidates
     }
 }
 
@@ -347,43 +419,39 @@ impl Updater {
             UpdateChannel::Stable => self.endpoints.latest.clone(),
             UpdateChannel::Beta => self.endpoints.releases.clone(),
         };
-        let builder = self
-            .http
-            .get(url)
-            .header("Accept", "application/vnd.github+json")
-            .timeout(CHECK_TIMEOUT);
-        let value: serde_json::Value = match self.http.json(builder, "更新检查", cancel).await {
-            Err(Error::HttpStatus { status: 404, .. }) => return Ok(None),
-            result => result?,
-        };
-        let releases: Vec<ReleaseInfo> = if channel == UpdateChannel::Beta {
-            serde_json::from_value(value)
-                .map_err(|_| Error::payload("更新检查", "发布列表格式无效"))?
-        } else {
-            vec![
-                serde_json::from_value(value)
-                    .map_err(|_| Error::payload("更新检查", "发布信息格式无效"))?,
-            ]
-        };
-        Ok(releases
-            .into_iter()
-            .filter(|release| !release.draft && !release.tag_name.trim().is_empty())
-            .filter_map(|release| {
-                let version = ReleaseVersion::parse(&release.tag_name)?;
-                if version <= current
-                    || (channel == UpdateChannel::Stable
-                        && (release.prerelease || version.is_prerelease()))
-                {
-                    None
+        let mut last_error = None;
+        for (index, candidate) in check_candidates(&url).into_iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(Error::Canceled);
+            }
+            let builder = self
+                .http
+                .get(candidate.clone())
+                .header("Accept", "application/vnd.github+json")
+                // 直连优先但要快速失败，避免国内网络长时间空等。
+                .timeout(if index == 0 {
+                    CHECK_TIMEOUT
                 } else {
-                    Some((version, release))
+                    CHECK_TIMEOUT + Duration::from_secs(5)
+                });
+            let value: serde_json::Value = match self.http.json(builder, "更新检查", cancel).await
+            {
+                Ok(value) => value,
+                Err(Error::HttpStatus { status: 404, .. }) => return Ok(None),
+                Err(Error::Canceled) => return Err(Error::Canceled),
+                Err(error) => {
+                    tracing::debug!(%error, source = %candidate, "update check source failed");
+                    last_error = Some(error);
+                    continue;
                 }
-            })
-            .max_by(|(left, _), (right, _)| left.cmp(right))
-            .map(|(_, release)| release))
+            };
+            return select_release(value, channel, &current);
+        }
+        Err(last_error.unwrap_or_else(|| Error::Config("所有更新检查地址均不可用".into())))
     }
 
     /// 逐块写入同目录临时文件，完整成功后才替换目标。取消或失败由 TempPath 自动清理。
+    /// 直连与加速节点互为兜底：任一来源失败后换下一个来源重新下载。
     pub async fn download(
         &self,
         asset: &ReleaseAsset,
@@ -396,15 +464,43 @@ impl Updater {
         if cancel.is_cancelled() {
             return Err(Error::Canceled);
         }
-        let source = if accelerate {
-            accelerated_url(&asset.browser_download_url)
-        } else {
-            asset.browser_download_url.trim().into()
-        };
-        let url = Url::parse(&source).map_err(|_| Error::Config("下载地址无效".into()))?;
+        let url = Url::parse(asset.browser_download_url.trim())
+            .map_err(|_| Error::Config("下载地址无效".into()))?;
         if !matches!(url.scheme(), "https" | "http") {
             return Err(Error::Config("下载地址必须是 HTTP(S)".into()));
         }
+        let candidates = download_candidates(&url, accelerate);
+        let mut last_error = None;
+        for (index, source) in candidates.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(Error::Canceled);
+            }
+            if index > 0 {
+                tracing::warn!(source = %source, "update download retrying with fallback source");
+            }
+            match self
+                .download_once(asset, directory, source.clone(), progress, cancel)
+                .await
+            {
+                Ok(result) => return Ok(result),
+                Err(Error::Canceled) => return Err(Error::Canceled),
+                Err(error) => {
+                    tracing::debug!(%error, source = %source, "update download source failed");
+                    last_error = Some(error);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| Error::Config("没有可用的更新包下载地址".into())))
+    }
+
+    async fn download_once(
+        &self,
+        asset: &ReleaseAsset,
+        directory: &Path,
+        url: Url,
+        progress: Option<&tokio::sync::watch::Sender<DownloadProgress>>,
+        cancel: &CancellationToken,
+    ) -> Result<DownloadResult> {
         let response = self
             .http
             .send(
@@ -494,6 +590,38 @@ impl Updater {
         accelerated_url(url)
     }
 }
+/// 把 GitHub 响应解析成候选发布，并按渠道挑选最新且高于本地的版本。
+fn select_release(
+    value: serde_json::Value,
+    channel: UpdateChannel,
+    current: &ReleaseVersion,
+) -> Result<Option<ReleaseInfo>> {
+    let releases: Vec<ReleaseInfo> = if channel == UpdateChannel::Beta {
+        serde_json::from_value(value).map_err(|_| Error::payload("更新检查", "发布列表格式无效"))?
+    } else {
+        vec![
+            serde_json::from_value(value)
+                .map_err(|_| Error::payload("更新检查", "发布信息格式无效"))?,
+        ]
+    };
+    Ok(releases
+        .into_iter()
+        .filter(|release| !release.draft && !release.tag_name.trim().is_empty())
+        .filter_map(|release| {
+            let version = ReleaseVersion::parse(&release.tag_name)?;
+            if &version <= current
+                || (channel == UpdateChannel::Stable
+                    && (release.prerelease || version.is_prerelease()))
+            {
+                None
+            } else {
+                Some((version, release))
+            }
+        })
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, release)| release))
+}
+
 fn validate_asset_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.trim() != name
@@ -514,6 +642,34 @@ fn validate_asset_name(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn acceleration_only_rewrites_github_hosts_and_keeps_a_direct_fallback() {
+        let api =
+            Url::parse("https://api.github.com/repos/log2c/myStocks/releases/latest").unwrap();
+        let checks = check_candidates(&api);
+        assert_eq!(checks[0], api);
+        assert_eq!(checks.len(), 1 + ACCELERATION_PREFIXES.len());
+        for (candidate, prefix) in checks[1..].iter().zip(ACCELERATION_PREFIXES) {
+            assert_eq!(candidate.as_str(), format!("{prefix}{}", api.as_str()));
+        }
+
+        let local = Url::parse("http://127.0.0.1:8080/releases/latest").unwrap();
+        assert_eq!(check_candidates(&local), vec![local.clone()]);
+        assert_eq!(download_candidates(&local, true), vec![local.clone()]);
+
+        let asset =
+            Url::parse("https://github.com/log2c/myStocks/releases/download/v1.0.0/x.zip").unwrap();
+        let direct_first = download_candidates(&asset, false);
+        assert_eq!(direct_first[0], asset);
+        assert_eq!(direct_first.len(), 1 + ACCELERATION_PREFIXES.len());
+        let accelerated_first = download_candidates(&asset, true);
+        assert_eq!(accelerated_first.last(), Some(&asset));
+        assert_eq!(accelerated_first.len(), direct_first.len());
+        for (index, candidate) in accelerated_first.iter().enumerate() {
+            assert!(!accelerated_first[..index].contains(candidate));
+        }
+    }
+
     #[test]
     fn semantic_and_legacy_beta_precedence() {
         for (current, remote) in [

@@ -4369,3 +4369,61 @@ async fn new4_remote_reorder_keeps_current_and_remote_deletion_falls_back_to_all
         case.unwrap();
     }
 }
+
+#[tokio::test]
+async fn manual_update_check_reports_latest_version_as_notice() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let baseline = bridge
+        .snapshot()
+        .settings
+        .notice
+        .as_ref()
+        .map(|notice| notice.sequence)
+        .unwrap_or(0);
+    bridge.send_async(UiCommand::CheckUpdates).await.unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.sequence > baseline)
+    })
+    .await;
+    let notice = snapshot.settings.notice.as_ref().unwrap();
+    assert!(!notice.is_error);
+    assert_eq!(notice.message, "当前已是最新版本");
+    assert_eq!(mock.count(|call| matches!(call, Call::CheckUpdate)), 1);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn manual_update_check_in_offline_mode_explains_without_request() {
+    let mock = Mock::new();
+    let (bridge, task) = Application::new(
+        Arc::new(mock.clone()),
+        ApplicationOptions {
+            offline: true,
+            disable_cloud_sync: true,
+            show_settings: true,
+            ..ApplicationOptions::default()
+        },
+    )
+    .start();
+    wait_for(&bridge, |snapshot| {
+        matches!(snapshot.startup, StartupState::Offline)
+    })
+    .await;
+    bridge.send_async(UiCommand::CheckUpdates).await.unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.message.contains("离线"))
+    })
+    .await;
+    assert!(snapshot.settings.notice.as_ref().unwrap().is_error);
+    assert_eq!(mock.count(|call| matches!(call, Call::CheckUpdate)), 0);
+    stop(bridge, task).await;
+}

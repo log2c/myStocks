@@ -281,6 +281,8 @@ struct Runtime {
     configure_generation: u64,
     remote_generation: u64,
     update_generation: u64,
+    /// 本次更新检查是否由用户手动触发；自动检查失败时保持安静。
+    update_check_manual: bool,
     download_generation: u64,
     chart_cancel: CancellationToken,
     hover_cancel: CancellationToken,
@@ -376,6 +378,7 @@ impl Runtime {
             configure_generation: 0,
             remote_generation: 0,
             update_generation: 0,
+            update_check_manual: false,
             download_generation: 0,
             chart_cancel: CancellationToken::new(),
             hover_cancel: CancellationToken::new(),
@@ -904,7 +907,7 @@ impl Runtime {
             }
             UiCommand::ProbeServers { extended } => self.probe_servers(extended),
             UiCommand::Sync(choice) => self.sync(choice),
-            UiCommand::CheckUpdates => self.check_update(),
+            UiCommand::CheckUpdates => self.check_update(true),
             UiCommand::DownloadUpdate { accelerated } => self.download_update(accelerated),
             UiCommand::CancelDownload => {
                 self.download_cancel.cancel();
@@ -1242,7 +1245,7 @@ impl Runtime {
             && !self.remote_pending
         {
             self.next_update_at = now + AUTO_UPDATE_INTERVAL;
-            self.check_update();
+            self.check_update(false);
         }
     }
 
@@ -2275,12 +2278,23 @@ impl Runtime {
             self.draft.sync.gist_last_sync_time = synced_at;
         }
     }
-    fn check_update(&mut self) {
+    fn check_update(&mut self, manual: bool) {
         if self.offline || self.configuring || self.remote_pending || self.state.update.checking {
+            if manual {
+                let (reason, is_error) = if self.offline {
+                    ("离线模式无法检查更新", true)
+                } else if self.state.update.checking {
+                    ("正在检查更新，请稍候", false)
+                } else {
+                    ("请等待当前保存或网络配置完成后再检查更新", false)
+                };
+                self.settings_notice(reason.into(), is_error);
+            }
             return;
         }
         self.state.update.checking = true;
         self.state.update.error = None;
+        self.update_check_manual = manual;
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
         self.next_update_at = Instant::now() + AUTO_UPDATE_INTERVAL;
@@ -2808,6 +2822,7 @@ impl Runtime {
             }
             Event::Update(generation, result) if generation == self.update_generation => {
                 self.state.update.checking = false;
+                let manual = self.update_check_manual;
                 match result {
                     Ok(Some(release)) => {
                         self.state.update.available = true;
@@ -2818,9 +2833,19 @@ impl Runtime {
                     }
                     Ok(None) => {
                         self.state.update.available = false;
-                        self.state.settings.status = "当前已是最新版本".into();
+                        if manual {
+                            self.settings_notice("当前已是最新版本".into(), false);
+                        } else {
+                            self.state.settings.status = "当前已是最新版本".into();
+                        }
                     }
-                    Err(error) => self.state.update.error = Some(error.message),
+                    Err(error) => {
+                        self.state.update.error = Some(error.message.clone());
+                        // 手动检查才提示失败；自动检查保持安静，等下次重试。
+                        if manual {
+                            self.settings_notice(format!("检查更新失败：{}", error.message), true);
+                        }
+                    }
                 }
             }
             Event::DownloadProgress(generation, progress)
