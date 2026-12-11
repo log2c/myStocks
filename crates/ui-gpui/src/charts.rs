@@ -1129,13 +1129,13 @@ fn nearest_candle(chart: &ChartView, state: &ChartState, position: Point<Pixels>
 }
 
 /// 纵轴范围：分时轴已由 `timeline_axis` 给出精确区间；蜡烛图只按当前可见
-/// 区域的最高/最低价上下各留 10%，不再因为持仓成本在区间外而拉长坐标轴。
+/// 区域的最高/最低价上下各留 3%，不再因为持仓成本在区间外而拉长坐标轴。
 fn price_axis_range(period: ChartPeriod, low: f64, high: f64) -> (f64, f64) {
     if period.is_timeline() {
         return (low, high);
     }
     if low > 0. && high > low {
-        let padded = (low * 0.9, high * 1.1);
+        let padded = (low * 0.97, high * 1.03);
         if padded.0.is_finite() && padded.1.is_finite() && padded.1 > padded.0 {
             return padded;
         }
@@ -1354,9 +1354,9 @@ fn paint_chart(
                 _ => previous_up,
             };
             if point_data.volume > 0. {
-                // 量能高度按已有最大量再留 10% 余量，最高一根不顶满量能区。
+                // 量能高度按已有最大量再留 3% 余量，最高一根不顶满量能区。
                 let bar_height =
-                    (vol_bottom - vol_top) * ((point_data.volume / (max_volume * 1.1)) as f32);
+                    (vol_bottom - vol_top) * ((point_data.volume / (max_volume * 1.03)) as f32);
                 quad(
                     window,
                     Bounds::new(
@@ -1534,8 +1534,8 @@ fn paint_chart(
                 );
             }
             if bar.volume > 0. {
-                // 量能高度按可见区域最大量再留 10% 余量。
-                let h = (vol_bottom - vol_top) * (bar.volume / (max_volume * 1.1)) as f32;
+                // 量能高度按可见区域最大量再留 3% 余量。
+                let h = (vol_bottom - vol_top) * (bar.volume / (max_volume * 1.03)) as f32;
                 quad(
                     window,
                     Bounds::new(
@@ -2498,11 +2498,11 @@ mod tests {
     }
 
     #[test]
-    fn candle_axis_uses_visible_high_and_low_with_ten_percent_margin() {
+    fn candle_axis_uses_visible_high_and_low_with_three_percent_margin() {
         for period in [ChartPeriod::Day, ChartPeriod::Week, ChartPeriod::Month] {
             let (bottom, top) = price_axis_range(period, 152., 473.);
-            assert!((bottom - 152. * 0.9).abs() < 1e-9, "{period:?} {bottom}");
-            assert!((top - 473. * 1.1).abs() < 1e-9, "{period:?} {top}");
+            assert!((bottom - 152. * 0.97).abs() < 1e-9, "{period:?} {bottom}");
+            assert!((top - 473. * 1.03).abs() < 1e-9, "{period:?} {top}");
             // 成本线在可见区间之外时不再拉长纵轴。
             assert!(top < 547.635);
             // 相等或非正区间退回通用留白，结果仍然有限且非空。
