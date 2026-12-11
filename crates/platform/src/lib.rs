@@ -44,6 +44,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod capture;
 pub mod crash;
 pub mod error;
 pub mod hotkey;

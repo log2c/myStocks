@@ -7,16 +7,19 @@ use crate::{
 use chrono::Timelike as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    component::{button::*, *},
+    component::{button::*, notification::Notification, *},
     *,
 };
 use mystocks_application::ui::{
     BreadthPoint, Candle, ChartPeriod, ChartView, DistributionBucket, UiCommand, WindowKind,
 };
 use mystocks_domain::{ViewWindow, moving_average_values};
+use mystocks_platform::raw_window_handle::HasWindowHandle;
 
 const PLOT_SIDE: f32 = 55.;
 const CANDLE_BODY_GAP: f32 = 4.;
+/// 图表面板圆角，与分享截图四周的透明蒙版保持一致。
+const CHART_CORNER_RADIUS: f32 = 8.;
 
 /// Canvas-local coordinates shared by candle painting and input.
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +112,51 @@ impl ChartState {
 }
 
 impl AppView {
+    /// 底部“分享”按钮：把当前窗口截图复制到剪贴板，并给出 toast 反馈。
+    fn chart_share_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("chart-share")
+            .small()
+            .ghost()
+            .icon(gpui_kit::assets::IconName::Share2)
+            .tooltip("复制窗口截图")
+            .on_click(cx.listener(|this, _, window, cx| this.share_chart(window, cx)))
+    }
+
+    fn share_chart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let capture = (|window: &mut Window| -> anyhow::Result<Vec<u8>> {
+            let handle = HasWindowHandle::window_handle(window)
+                .map_err(|error| anyhow::anyhow!("window handle unavailable: {error}"))?;
+            let radius = (CHART_CORNER_RADIUS * window.scale_factor()).round() as u32;
+            Ok(mystocks_platform::capture::window_png(handle, radius)?)
+        })(window);
+        match capture {
+            Ok(png) => {
+                let background = self.current_chart().style.background;
+                let opaque = [
+                    (background >> 24) as u8,
+                    (background >> 16) as u8,
+                    (background >> 8) as u8,
+                ];
+                // 平台剪贴板同时写 CF_DIB 与 PNG；不支持的平台回退到 GPUI 剪贴板。
+                if mystocks_platform::capture::copy_png_to_clipboard(&png, opaque).is_err() {
+                    let id = hash(&png);
+                    cx.write_to_clipboard(ClipboardItem {
+                        entries: vec![ClipboardEntry::Image(Image {
+                            format: ImageFormat::Png,
+                            bytes: png,
+                            id,
+                        })],
+                    });
+                }
+                window.push_notification(Notification::success("窗口截图已复制到剪贴板"), cx);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "chart screenshot failed");
+                window.push_notification(Notification::error("截图失败，请稍后重试"), cx);
+            }
+        }
+    }
+
     pub(crate) fn render_chart(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let chart = self.current_chart().clone();
         let (display_name, display_code) = chart_identity(&chart);
@@ -222,10 +270,9 @@ impl AppView {
                                                 ),
                                             ),
                                     )
-                                    .when(
-                                        chart.period.is_timeline() && chart.cost.is_some(),
-                                        |this| this.child(chart_cost_summary(&chart, latest_price)),
-                                    ),
+                                    .when(chart.cost.is_some(), |this| {
+                                        this.child(chart_cost_summary(&chart, latest_price))
+                                    }),
                             ),
                     )
                     .when(!hover, |this| {
@@ -281,7 +328,7 @@ impl AppView {
                             .child(chart_latest_label(&chart)),
                     ),
             )
-            .when(chart.period.is_timeline() || chart.cost.is_some(), |this| {
+            .when(chart.period.is_timeline(), |this| {
                 this.child(chart_summary(&chart, compact))
             })
             .when(!chart.period.is_timeline(), |this| {
@@ -327,7 +374,12 @@ impl AppView {
                                 .child("可切换周期查看已有行情"),
                         ),
                 )
-                .child(chart_footer(&chart, &self.chart_state, compact)),
+                .child(chart_footer(
+                    &chart,
+                    &self.chart_state,
+                    compact,
+                    self.chart_share_button(cx),
+                )),
             );
         }
         let mut root = root;
@@ -461,7 +513,12 @@ impl AppView {
                     cx.stop_propagation();
                 })),
         );
-        shell(root.child(chart_footer(&chart, &self.chart_state, compact)))
+        shell(root.child(chart_footer(
+            &chart,
+            &self.chart_state,
+            compact,
+            self.chart_share_button(cx),
+        )))
     }
 }
 
@@ -882,7 +939,12 @@ fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) ->
         })
 }
 
-fn chart_footer(chart: &ChartView, state: &ChartState, compact: bool) -> Stateful<Div> {
+fn chart_footer(
+    chart: &ChartView,
+    state: &ChartState,
+    compact: bool,
+    share: Button,
+) -> Stateful<Div> {
     let quote_age = if chart.period.is_timeline() {
         now_ms().and_then(|now| quote_age_text(now, chart.quote_updated_at_ms))
     } else {
@@ -950,6 +1012,7 @@ fn chart_footer(chart: &ChartView, state: &ChartState, compact: bool) -> Statefu
                     .child(format!("行情 {age}")),
             )
         })
+        .child(share)
 }
 
 fn chrono_time(timestamp: i64) -> Option<chrono::DateTime<chrono::FixedOffset>> {

@@ -33,13 +33,35 @@ use std::{
 /// 必须在平台主线程调用，Tokio runtime 由入口单独持有。
 pub fn run(bridge: UiBridge) -> anyhow::Result<()> {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AppAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
             windows::launch(bridge, cx);
         });
     Ok(())
+}
+
+/// 组件默认资产源只内嵌组件用到的图标；分享按钮还需要 share 图标。
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        let share = gpui_kit::assets::__private::Share2;
+        if path == share.0 {
+            return Ok(Some(std::borrow::Cow::Borrowed(share.1)));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        let share = gpui_kit::assets::__private::Share2;
+        if share.0.starts_with(path) && !paths.iter().any(|entry| entry.as_ref() == share.0) {
+            paths.push(share.0.into());
+        }
+        Ok(paths)
+    }
 }
 
 struct AppView {
