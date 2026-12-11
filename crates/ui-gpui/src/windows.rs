@@ -827,8 +827,10 @@ fn market_constraints() -> native::SizeConstraints {
 }
 
 fn normalize_market_rect(mut rect: WindowRect) -> WindowRect {
-    let (width, height) =
-        market_constraints().normalize(f64::from(rect.width), f64::from(rect.height));
+    // 旧版本保存过更大的大盘窗口；固定布局按默认尺寸设计，恢复时收敛到默认大小，
+    // 只保留用户放置窗口的位置。
+    let width = f64::from(rect.width).min(f64::from(MARKET_DEFAULT_SIZE.0));
+    let (width, height) = market_constraints().normalize(width, f64::from(rect.height));
     rect.width = width as f32;
     rect.height = height as f32;
     rect
@@ -1415,14 +1417,10 @@ mod reset_geometry_tests {
         };
         let (default_width, default_height) = super::MARKET_DEFAULT_SIZE;
         let restored = super::normalize_market_rect(saved);
+        // 旧配置里更大的窗口恢复时收敛到新的默认尺寸，位置保持不变。
         assert_eq!(
-            (restored.x, restored.y, restored.width),
-            (-900., -400., 1032.)
-        );
-        assert!(
-            (restored.height - 1032. * default_height / default_width).abs() < 0.001,
-            "restored height {}",
-            restored.height
+            (restored.x, restored.y, restored.width, restored.height),
+            (-900., -400., default_width, default_height)
         );
         assert_eq!(super::normalize_market_rect(restored), restored);
         let (minimum_width, minimum_height) = super::MARKET_MIN_SIZE;
