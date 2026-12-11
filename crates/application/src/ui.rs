@@ -197,6 +197,11 @@ pub struct MarketView {
     pub limit_down: Vec<LimitPoolRow>,
     pub loading: bool,
     pub error: Option<String>,
+    /// 行业/概念榜单各自的失败原因，用于列表为空时给出明确提示。
+    #[serde(default)]
+    pub sectors_error: Option<String>,
+    #[serde(default)]
+    pub concepts_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

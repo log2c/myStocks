@@ -134,6 +134,8 @@ impl MarketState {
             })
             .collect();
         view.error = (!errors.is_empty()).then(|| errors.join("；"));
+        view.sectors_error = self.slots[Part::Sectors.index()].error.clone();
+        view.concepts_error = self.slots[Part::Concepts.index()].error.clone();
         view
     }
     fn reserve(

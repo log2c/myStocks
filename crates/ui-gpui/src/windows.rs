@@ -26,8 +26,9 @@ use std::{
 const SETTINGS_DEFAULT_SIZE: (f32, f32) = (840., 595.);
 const SETTINGS_MIN_SIZE: (f32, f32) = (816., 578.);
 const SETTINGS_RATIO: (f32, f32) = (24., 17.);
-const MARKET_DEFAULT_SIZE: (f32, f32) = (860., 715.);
-const MARKET_MIN_SIZE: (f32, f32) = MARKET_DEFAULT_SIZE;
+const MARKET_DEFAULT_SIZE: (f32, f32) = (760., 632.);
+/// 允许用户继续缩小大盘窗口，比例为 760:632。
+const MARKET_MIN_SIZE: (f32, f32) = (640., 532.);
 const MARKET_RATIO: (f32, f32) = MARKET_DEFAULT_SIZE;
 
 const KINDS: [WindowKind; 7] = [
@@ -676,7 +677,7 @@ fn options(
     let (width, height) = match kind {
         WindowKind::Floating if starting => (420., 210.),
         WindowKind::Floating => (760., 280.),
-        // 旧版大盘是 860×715 的固定比例悬浮窗。
+        // 大盘保持 760×632 的固定比例，比旧版的 860×715 更紧凑。
         WindowKind::Market => MARKET_DEFAULT_SIZE,
         WindowKind::Settings => SETTINGS_DEFAULT_SIZE,
         WindowKind::Chart => CHART_WINDOW_DEFAULT_SIZE,
@@ -1405,34 +1406,46 @@ mod reset_geometry_tests {
     }
 
     #[test]
-    fn market_restore_and_display_fit_keep_860_by_715_minimum_and_ratio() {
+    fn market_restore_and_display_fit_keep_default_minimum_and_ratio() {
         let saved = WindowRect {
             x: -900.,
             y: -400.,
             width: 1032.,
             height: 900.,
         };
+        let (default_width, default_height) = super::MARKET_DEFAULT_SIZE;
         let restored = super::normalize_market_rect(saved);
         assert_eq!(
             (restored.x, restored.y, restored.width),
             (-900., -400., 1032.)
         );
-        assert!((restored.height - 858.).abs() < 0.001);
-        assert_eq!(super::normalize_market_rect(restored), restored);
-        let minimum = size(px(860.), px(715.));
-        assert_eq!(
-            super::market_size_for_display(minimum, size(px(1920.), px(1080.))),
-            minimum
+        assert!(
+            (restored.height - 1032. * default_height / default_width).abs() < 0.001,
+            "restored height {}",
+            restored.height
         );
+        assert_eq!(super::normalize_market_rect(restored), restored);
+        let (minimum_width, minimum_height) = super::MARKET_MIN_SIZE;
+        let minimum = size(px(minimum_width), px(minimum_height));
+        let default = size(px(default_width), px(default_height));
         assert_eq!(
-            super::market_size_for_display(minimum, size(px(640.), px(480.))),
-            minimum
+            super::market_size_for_display(default, size(px(1920.), px(1080.))),
+            default
+        );
+        // 屏幕较小时退回窗口允许的最小尺寸，而不是默认尺寸。
+        let fitted = super::market_size_for_display(default, size(px(640.), px(480.)));
+        let (expected_width, expected_height) = super::market_constraints().minimum_size();
+        assert_eq!(f32::from(fitted.width), expected_width as f32);
+        assert!(
+            (f32::from(fitted.height) - expected_height as f32).abs() < 0.5,
+            "fitted height {}",
+            f32::from(fitted.height)
         );
         let fitted =
             super::market_size_for_display(size(px(1720.), px(1430.)), size(px(1280.), px(1000.)));
         let width: f32 = fitted.width.into();
         let height: f32 = fitted.height.into();
-        assert!((width / height - 860. / 715.).abs() < 0.001);
+        assert!((width / height - default_width / default_height).abs() < 0.001);
         assert!(width <= 1280. && height <= 1000.);
         let tiny = Bounds::new(point(px(-640.), px(40.)), size(px(640.), px(480.)));
         let placed = clamp_origin(Bounds::new(point(px(120.), px(120.)), minimum), tiny);

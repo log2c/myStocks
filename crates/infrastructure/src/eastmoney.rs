@@ -91,6 +91,7 @@ pub async fn concepts(
 }
 
 /// 可配置端点及排序的榜单请求。复用调用方的网络配置和取消令牌。
+/// 东方财富的延迟行情与实时行情是两台主机，任一失败都会换另一台重试。
 pub async fn boards(
     http: &HttpClient,
     endpoints: &EastMoneyEndpoints,
@@ -98,17 +99,49 @@ pub async fn boards(
     sort: EastMoneyBoardSort,
     cancel: &CancellationToken,
 ) -> Result<Vec<EastMoneyBoardItem>> {
-    let payload: Value = http
-        .json(
-            board_request(http, endpoints, kind, sort),
-            OPERATION,
-            cancel,
-        )
-        .await?;
-    if cancel.is_cancelled() {
-        return Err(Error::Canceled);
+    let mut last_error = None;
+    for candidate in clist_candidates(&endpoints.clist) {
+        if cancel.is_cancelled() {
+            return Err(Error::Canceled);
+        }
+        let request = board_request(http, &candidate, kind, sort);
+        match http.json::<Value>(request, OPERATION, cancel).await {
+            Ok(payload) => match parse_boards_payload(&payload) {
+                Ok(rows) => return Ok(rows),
+                Err(error) => {
+                    tracing::debug!(%error, host = %candidate, "board payload rejected");
+                    last_error = Some(error);
+                }
+            },
+            Err(Error::Canceled) => return Err(Error::Canceled),
+            Err(error) => {
+                tracing::debug!(%error, host = %candidate, "board request failed");
+                last_error = Some(error);
+            }
+        }
     }
-    parse_boards_payload(&payload)
+    Err(last_error.unwrap_or_else(|| Error::payload(OPERATION, "没有可用的榜单主机")))
+}
+
+/// 东方财富榜单主机候选：优先使用配置的端点，再回落到同一域名的另一台主机。
+fn clist_candidates(clist: &Url) -> Vec<Url> {
+    let mut candidates = vec![clist.clone()];
+    let alternate = match clist
+        .host_str()
+        .map(|host| host.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("push2delay.eastmoney.com") => Some("push2.eastmoney.com"),
+        Some("push2.eastmoney.com") => Some("push2delay.eastmoney.com"),
+        _ => None,
+    };
+    if let Some(alternate) = alternate {
+        let mut url = clist.clone();
+        if url.set_host(Some(alternate)).is_ok() {
+            candidates.push(url);
+        }
+    }
+    candidates
 }
 
 /// 板块成分行情。`board` 需为东方财富 BK 板块代码，返回最多 10000 条。
@@ -122,22 +155,33 @@ pub async fn members(
     if board.is_empty() {
         return Err(Error::payload(OPERATION, "板块代码为空"));
     }
-    let payload: Value = http
-        .json(members_request(http, endpoints, board), OPERATION, cancel)
-        .await?;
-    if cancel.is_cancelled() {
-        return Err(Error::Canceled);
+    let mut last_error = None;
+    for candidate in clist_candidates(&endpoints.clist) {
+        if cancel.is_cancelled() {
+            return Err(Error::Canceled);
+        }
+        let request = members_request(http, &candidate, board);
+        match http.json::<Value>(request, OPERATION, cancel).await {
+            Ok(payload) => match parse_members_payload(&payload) {
+                Ok(rows) => return Ok(rows),
+                Err(error) => {
+                    tracing::debug!(%error, host = %candidate, "member payload rejected");
+                    last_error = Some(error);
+                }
+            },
+            Err(Error::Canceled) => return Err(Error::Canceled),
+            Err(error) => {
+                tracing::debug!(%error, host = %candidate, "member request failed");
+                last_error = Some(error);
+            }
+        }
     }
-    parse_members_payload(&payload)
+    Err(last_error.unwrap_or_else(|| Error::payload(OPERATION, "没有可用的成分行情主机")))
 }
 
-fn members_request(
-    http: &HttpClient,
-    endpoints: &EastMoneyEndpoints,
-    board: &str,
-) -> RequestBuilder {
+fn members_request(http: &HttpClient, clist: &Url, board: &str) -> RequestBuilder {
     let fs = format!("b:{board}");
-    http.get(endpoints.clist.clone())
+    http.get(clist.clone())
         .query(&[
             ("pn", "1"),
             ("pz", "10000"),
@@ -147,6 +191,7 @@ fn members_request(
             ("invt", "2"),
             ("fid", "f3"),
             ("fs", fs.as_str()),
+            ("ut", "bd1d9ddb04089700cf9c27f6f7426281"),
             ("fields", "f12,f13,f14,f2,f3,f20,f25"),
         ])
         .header("Referer", "https://quote.eastmoney.com/")
@@ -155,7 +200,7 @@ fn members_request(
 
 fn board_request(
     http: &HttpClient,
-    endpoints: &EastMoneyEndpoints,
+    clist: &Url,
     kind: EastMoneyBoardKind,
     sort: EastMoneyBoardSort,
 ) -> RequestBuilder {
@@ -167,7 +212,7 @@ fn board_request(
         EastMoneyBoardSort::ChangePct => "f3",
         EastMoneyBoardSort::MainNetInflow => "f62",
     };
-    http.get(endpoints.clist.clone())
+    http.get(clist.clone())
         .query(&[
             ("pn", "1"),
             ("pz", pz),
@@ -177,6 +222,8 @@ fn board_request(
             ("invt", "2"),
             ("fid", fid),
             ("fs", fs),
+            // 东方财富公开行情页固定使用的访问令牌；缺少时部分节点返回空数据。
+            ("ut", "bd1d9ddb04089700cf9c27f6f7426281"),
             ("fields", "f12,f14,f3,f25,f62"),
         ])
         .header("Referer", "https://quote.eastmoney.com/")
@@ -505,12 +552,29 @@ mod tests {
     }
 
     #[test]
+    fn board_hosts_fall_back_between_delayed_and_realtime_nodes() {
+        let delayed = Url::parse("https://push2delay.eastmoney.com/api/qt/clist/get").unwrap();
+        let candidates = clist_candidates(&delayed);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0], delayed);
+        assert_eq!(candidates[1].host_str(), Some("push2.eastmoney.com"));
+        let realtime = Url::parse("https://push2.eastmoney.com/api/qt/clist/get").unwrap();
+        assert_eq!(
+            clist_candidates(&realtime)[1].host_str(),
+            Some("push2delay.eastmoney.com")
+        );
+        // 自定义/本机端点不参与主机改写。
+        let local = Url::parse("http://127.0.0.1:8080/fixture").unwrap();
+        assert_eq!(clist_candidates(&local), vec![local]);
+    }
+
+    #[test]
     fn builds_member_query_for_the_requested_board() {
         let http = HttpClient::with_seed(&mystocks_domain::NetworkConfig::default(), 1).unwrap();
         let endpoints = EastMoneyEndpoints {
             clist: Url::parse("http://127.0.0.1:12345/fixture?fixture=members").unwrap(),
         };
-        let request = members_request(&http, &endpoints, "BK0475")
+        let request = members_request(&http, &endpoints.clist, "BK0475")
             .build()
             .unwrap();
         assert_eq!(request.method(), reqwest::Method::GET);
@@ -553,7 +617,7 @@ mod tests {
                 (EastMoneyBoardSort::ChangePct, "f3"),
                 (EastMoneyBoardSort::MainNetInflow, "f62"),
             ] {
-                let request = board_request(&http, &endpoints, kind, sort)
+                let request = board_request(&http, &endpoints.clist, kind, sort)
                     .build()
                     .unwrap();
                 assert_eq!(request.method(), reqwest::Method::GET);

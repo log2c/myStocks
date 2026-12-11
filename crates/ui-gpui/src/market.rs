@@ -295,7 +295,13 @@ impl AppView {
         let list = if self.rank_tab >= 2 {
             self.heat_cards(ranked, cx)
         } else {
-            self.ranked_list(ranked, false, cx)
+            // 榜单为空时把该部分具体的失败原因带到空状态里，便于定位网络问题。
+            let error = if self.rank_tab == 0 {
+                market.sectors_error.as_deref()
+            } else {
+                market.concepts_error.as_deref()
+            };
+            self.ranked_list(ranked, false, error, cx)
         };
         market_panel()
             .id("market-ranking")
@@ -542,7 +548,7 @@ impl AppView {
                             .text_color(rgb(MUTED))
                             .child("金额列按元换算为万 / 亿 / 万亿；缺失数据为 —，排序时始终置后"),
                     )
-                    .child(self.ranked_list(view.rows, true, cx))
+                    .child(self.ranked_list(view.rows, true, None, cx))
                     .when(view.error.is_some(), |this| {
                         this.child(
                             div()
@@ -558,6 +564,7 @@ impl AppView {
         &mut self,
         mut rows: Vec<RankedRow>,
         detailed: bool,
+        error: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Div {
         let columns = MarketColumn::for_view(detailed, self.rank_tab);
@@ -636,10 +643,10 @@ impl AppView {
                             } else {
                                 "暂无排行"
                             },
-                            if detailed {
-                                "可使用右上方“刷新成分”重新加载"
-                            } else {
-                                "等待服务端返回所选排行"
+                            match (detailed, error) {
+                                (true, _) => "可使用右上方“刷新成分”重新加载",
+                                (false, Some(error)) => error,
+                                (false, None) => "等待服务端返回所选排行",
                             },
                             cx,
                         ))
