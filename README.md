@@ -6,7 +6,7 @@
 
 **常驻桌面的轻量看盘悬浮窗**
 
-<img src="https://img.shields.io/badge/version-1.0.0--beta.5-609bff" alt="1.0.0-beta.5" />
+<img src="https://img.shields.io/badge/version-1.0.0--beta.6-609bff" alt="1.0.0-beta.6" />
 <img src="https://img.shields.io/badge/platform-macOS%20ARM64%20%7C%20Windows%20x64-0f766e" alt="macOS ARM64 and Windows x64" />
 <img src="https://img.shields.io/badge/Rust-1.100-CE422B" alt="Rust" />
 <img src="https://img.shields.io/badge/UI-GPUI%20Kit-609bff" alt="GPUI Kit" />
@@ -22,7 +22,7 @@ myStocks 使用 **Rust + [longbridge/gpui-kit](https://github.com/longbridge/gpu
 
 ## 1.0.0 Beta
 
-当前版本为 **1.0.0-beta.5**，发布包面向 **macOS Apple Silicon（ARM64）** 和 **Windows x64**。前往 [GitHub Releases](https://github.com/log2c/myStocks/releases) 选择带有 Beta 标识、与系统和架构匹配的安装包；测试版可能继续调整交互和配置，升级前建议备份 `data.yaml` 与 `settings.ini`。
+当前版本为 **1.0.0-beta.6**，发布包面向 **macOS Apple Silicon（ARM64）** 和 **Windows x64**。前往 [GitHub Releases](https://github.com/log2c/myStocks/releases) 选择带有 Beta 标识、与系统和架构匹配的安装包；测试版可能继续调整交互和配置，升级前建议备份 `data.yaml` 与 `settings.ini`。
 
 本次 Beta 新增窗口白色关闭按钮、分时摘要单行显示、按同花顺规则动态缩放的涨跌幅 Y 轴、大盘趋势午休分隔线，并修复热门板块/概念成分列表为空的问题。
 
