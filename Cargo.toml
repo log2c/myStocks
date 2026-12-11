@@ -45,6 +45,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tempfile = "3"
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 
+[profile.dev]
+# 保留行号与函数名（panic 回溯、断点可用），但不生成完整变量/类型信息，显著缩小 PDB 与增量产物。
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# 第三方依赖不带调试信息，是 dev 产物体积的最大来源。
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
