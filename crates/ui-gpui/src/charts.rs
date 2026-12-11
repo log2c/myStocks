@@ -1128,24 +1128,17 @@ fn nearest_candle(chart: &ChartView, state: &ChartState, position: Point<Pixels>
         .filter(|index| *index < chart.candles.len())
 }
 
-fn price_axis_range(
-    period: ChartPeriod,
-    mut low: f64,
-    mut high: f64,
-    cost: Option<f64>,
-) -> (f64, f64) {
-    if matches!(
-        period,
-        ChartPeriod::Day | ChartPeriod::Week | ChartPeriod::Month
-    ) && let Some(cost) = cost.filter(|value| value.is_finite() && *value > 0.)
-    {
-        low = low.min(cost);
-        high = high.max(cost);
-    }
-    // 分时轴已由 `timeline_axis` 给出精确的对称区间，不能再追加留白，否则
-    // 顶/底标签会变成 ±20.8% 这类偏离同花顺的值。
+/// 纵轴范围：分时轴已由 `timeline_axis` 给出精确区间；蜡烛图只按当前可见
+/// 区域的最高/最低价上下各留 10%，不再因为持仓成本在区间外而拉长坐标轴。
+fn price_axis_range(period: ChartPeriod, low: f64, high: f64) -> (f64, f64) {
     if period.is_timeline() {
         return (low, high);
+    }
+    if low > 0. && high > low {
+        let padded = (low * 0.9, high * 1.1);
+        if padded.0.is_finite() && padded.1.is_finite() && padded.1 > padded.0 {
+            return padded;
+        }
     }
     pad_range(low, high)
 }
@@ -1248,7 +1241,7 @@ fn paint_chart(
                 .unwrap_or(1.),
         )
     };
-    let (low, high) = price_axis_range(chart.period, low, high, chart.cost);
+    let (low, high) = price_axis_range(chart.period, low, high);
     let y = |price: f64| y1 - px(((price - low) / (high - low)) as f32 * plot_height);
     if chart.period.is_timeline() {
         for step in 0..=4 {
@@ -1663,19 +1656,24 @@ fn paint_chart(
             rgba(0xffffffff).into(),
             0.5,
         );
-        // 与成本标签错开，避免两条参考线接近时文字重叠。
-        let cost_near = chart
-            .cost
-            .is_some_and(|cost| (y(cost) - current_y).abs() < px(18.));
-        if !cost_near {
-            text(
-                window,
-                cx,
-                point(x1 - px(64.), current_y - px(16.)),
-                format!("当前 {current:.3}"),
-                rgba(0xffffffff).into(),
-            );
-        }
+        // 当前价标签与成本标签一样放在左侧，避免右端被坐标轴裁切。
+        // 两条线接近时把当前价放到线下方，避免文字重叠。
+        let cost_visible = chart.cost.filter(|cost| *cost >= low && *cost <= high);
+        let cost_near = cost_visible.is_some_and(|cost| (y(cost) - current_y).abs() < px(18.));
+        text(
+            window,
+            cx,
+            point(
+                x0,
+                if cost_near {
+                    current_y + px(4.)
+                } else {
+                    current_y - px(16.)
+                },
+            ),
+            format!("当前 {current:.3}"),
+            rgba(0xffffffff).into(),
+        );
     }
     for step in 0..=4 {
         let value = high - (high - low) * step as f64 / 4.;
@@ -2485,50 +2483,28 @@ mod tests {
     }
 
     #[test]
-    fn every_kline_period_keeps_cost_inside_visible_and_panned_ranges() {
+    fn candle_axis_uses_visible_high_and_low_with_ten_percent_margin() {
         for period in [ChartPeriod::Day, ChartPeriod::Week, ChartPeriod::Month] {
-            for (low, high) in [(10., 20.), (70., 90.), (15., 15.)] {
-                for cost in [2., 15., 50., 100.] {
-                    let (bottom, top) = price_axis_range(period, low, high, Some(cost));
-                    assert!(bottom.is_finite() && top.is_finite() && top > bottom);
-                    assert!(bottom <= low && high <= top);
-                    assert!(
-                        bottom <= cost && cost <= top,
-                        "{period:?} {cost}: {bottom}..{top}"
-                    );
-                }
+            let (bottom, top) = price_axis_range(period, 152., 473.);
+            assert!((bottom - 152. * 0.9).abs() < 1e-9, "{period:?} {bottom}");
+            assert!((top - 473. * 1.1).abs() < 1e-9, "{period:?} {top}");
+            // 成本线在可见区间之外时不再拉长纵轴。
+            assert!(top < 547.635);
+            // 相等或非正区间退回通用留白，结果仍然有限且非空。
+            for (low, high) in [(15., 15.), (0., 10.), (-5., 5.)] {
+                let (bottom, top) = price_axis_range(period, low, high);
+                assert!(
+                    bottom.is_finite() && top.is_finite() && top > bottom,
+                    "{period:?} {low}..{high}: {bottom}..{top}"
+                );
             }
-            let changed = price_axis_range(period, 10., 20., Some(50.));
-            let cleared = price_axis_range(period, 10., 20., None);
-            assert!(changed.1 > cleared.1);
-            assert_eq!(cleared, (9.6, 20.4));
         }
-    }
-
-    #[test]
-    fn missing_or_invalid_cost_and_timeline_range_keep_the_original_axis() {
-        let baseline = price_axis_range(ChartPeriod::Day, 10., 20., None);
-        for cost in [
-            None,
-            Some(0.),
-            Some(-1.),
-            Some(f64::NAN),
-            Some(f64::INFINITY),
-        ] {
-            assert_eq!(price_axis_range(ChartPeriod::Day, 10., 20., cost), baseline);
-        }
-        // 分时轴已带精确对称范围，成本与通用留白都不再改动它。
+        // 分时/5 日轴由 timeline_axis 精确给出，不再追加留白。
         assert_eq!(
-            price_axis_range(ChartPeriod::Timeline, 10., 20., Some(100.)),
+            price_axis_range(ChartPeriod::Timeline, 10., 20.),
             (10., 20.)
         );
-        assert_eq!(
-            price_axis_range(ChartPeriod::FiveDay, 10., 20., Some(100.)),
-            (10., 20.)
-        );
-        let range = price_axis_range(ChartPeriod::Month, 10., 20., Some(f64::MAX));
-        assert!(range.0.is_finite() && range.1.is_finite());
-        assert_eq!(range.1, f64::MAX);
+        assert_eq!(price_axis_range(ChartPeriod::FiveDay, 10., 20.), (10., 20.));
     }
 
     #[test]
