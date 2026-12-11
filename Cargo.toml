@@ -13,7 +13,7 @@ default-members = ["apps/mystocks"]
 exclude = ["vendor/gotdx-rs"]
 
 [workspace.package]
-version = "1.0.0-beta.6"
+version = "1.0.0-beta.7"
 edition = "2024"
 rust-version = "1.100"
 authors = ["myStocks contributors"]
