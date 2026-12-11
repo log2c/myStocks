@@ -71,6 +71,8 @@ pwsh -File scripts/package-windows.ps1
 
 `release-build.yml` 同时接受 `v*` 标签推送和手动 `workflow_dispatch`。两者都先由 `scripts/release.sh resolve` 读取构建提交中的 workspace 版本，要求标签等于 `v<版本>`，并检查远端同名标签不存在或已指向同一提交，否则在构建前失败，绝不移动既有标签或覆盖既有附件。
 
+推荐流程：提升版本后先推送分支，再用开发者账号推送 annotated 标签，由标签推送触发工作流（`resolve` 会校验标签与提交一致）。`create-release` 任务里的 `GITHUB_TOKEN` 属于 GitHub App，当构建提交不是分支最新提交且其后的提交改过 `.github/workflows/` 时，App 无法创建指向该提交的标签（会报 `refusing to allow a GitHub App to create or update workflow ... without workflows permission`）；因此不要依赖手动运行来补建标签，先推标签最稳妥。
+
 两个平台固定构建该提交；发布前再次检查标签，缺失时创建 annotated 标签，然后创建 Release 并上传两个 ZIP。附件同名且 SHA-256 相同则视为成功，内容不同则失败；Release 先以 draft 创建，确认资产齐全后公开。发布新版本需先提升 `Cargo.toml` 版本（同步 `Cargo.lock` 与 README），再推送标签或手动运行工作流；已发布版本不能复用。
 
 ## 桌面验收

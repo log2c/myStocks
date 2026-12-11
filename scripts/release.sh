@@ -76,7 +76,7 @@ case "${1:-}" in
       git tag -a "$TAG" "$SHA" -m "myStocks $TAG"
       if ! git push origin "refs/tags/$TAG:refs/tags/$TAG"; then
         check_remote_tag
-        [[ -n "$REMOTE_COMMIT" ]] || die 'Tag push failed'
+        [[ -n "$REMOTE_COMMIT" ]] || die 'Tag push failed. Push the tag from a developer account first: GitHub App tokens cannot create tags when later commits touched .github/workflows/ (prefer pushing the tag to trigger the release).'
       fi
     fi
     check_remote_tag
