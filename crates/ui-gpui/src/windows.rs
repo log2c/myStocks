@@ -27,8 +27,8 @@ const SETTINGS_DEFAULT_SIZE: (f32, f32) = (840., 595.);
 const SETTINGS_MIN_SIZE: (f32, f32) = (816., 578.);
 const SETTINGS_RATIO: (f32, f32) = (24., 17.);
 const MARKET_DEFAULT_SIZE: (f32, f32) = (760., 632.);
-/// 允许用户继续缩小大盘窗口，比例为 760:632。
-const MARKET_MIN_SIZE: (f32, f32) = (640., 532.);
+/// 大盘最小尺寸为默认尺寸的 1.4 倍，布局在这个尺寸以下会被压缩。
+const MARKET_MIN_SIZE: (f32, f32) = (MARKET_DEFAULT_SIZE.0 * 1.4, MARKET_DEFAULT_SIZE.1 * 1.4);
 const MARKET_RATIO: (f32, f32) = MARKET_DEFAULT_SIZE;
 
 const KINDS: [WindowKind; 7] = [
@@ -827,9 +827,10 @@ fn market_constraints() -> native::SizeConstraints {
 }
 
 fn normalize_market_rect(mut rect: WindowRect) -> WindowRect {
-    // 旧版本保存过更大的大盘窗口；固定布局按默认尺寸设计，恢复时收敛到默认大小，
-    // 只保留用户放置窗口的位置。
-    let width = f64::from(rect.width).min(f64::from(MARKET_DEFAULT_SIZE.0));
+    // 旧版本保存过更大的大盘窗口；上限取默认尺寸与最小尺寸的较大者，
+    // 保证恢复出来的窗口不会小于新设的最小尺寸。
+    let ceiling = f64::from(MARKET_DEFAULT_SIZE.0.max(MARKET_MIN_SIZE.0));
+    let width = f64::from(rect.width).min(ceiling);
     let (width, height) = market_constraints().normalize(width, f64::from(rect.height));
     rect.width = width as f32;
     rect.height = height as f32;
@@ -1416,29 +1417,37 @@ mod reset_geometry_tests {
             height: 900.,
         };
         let (default_width, default_height) = super::MARKET_DEFAULT_SIZE;
+        let (minimum_width, minimum_height) = super::MARKET_MIN_SIZE;
+        // 最小尺寸是默认尺寸的 1.4 倍，比例不变。
+        assert!((minimum_width - default_width * 1.4).abs() < 0.01);
+        assert!((minimum_height - default_height * 1.4).abs() < 0.01);
+        assert!((minimum_width / minimum_height - default_width / default_height).abs() < 0.001);
         let restored = super::normalize_market_rect(saved);
-        // 旧配置里更大的窗口恢复时收敛到新的默认尺寸，位置保持不变。
+        // 保存的旧尺寸按宽度还原比例；超过 1.4 倍默认尺寸时收敛到最小尺寸。
         assert_eq!(
             (restored.x, restored.y, restored.width, restored.height),
-            (-900., -400., default_width, default_height)
+            (-900., -400., minimum_width, minimum_height)
         );
+        let small = super::normalize_market_rect(WindowRect {
+            x: 0.,
+            y: 0.,
+            width: 800.,
+            height: 400.,
+        });
+        // 小于新最小尺寸的旧保存值在恢复时提升到最小尺寸，避免绕过 native min-size。
+        assert_eq!((small.width, small.height), (minimum_width, minimum_height));
         assert_eq!(super::normalize_market_rect(restored), restored);
-        let (minimum_width, minimum_height) = super::MARKET_MIN_SIZE;
         let minimum = size(px(minimum_width), px(minimum_height));
         let default = size(px(default_width), px(default_height));
-        assert_eq!(
-            super::market_size_for_display(default, size(px(1920.), px(1080.))),
-            default
-        );
-        // 屏幕较小时退回窗口允许的最小尺寸，而不是默认尺寸。
-        let fitted = super::market_size_for_display(default, size(px(640.), px(480.)));
+        // 默认尺寸小于最小尺寸时，显示适配会把它抬到最小尺寸。
+        let opened = super::market_size_for_display(default, size(px(1920.), px(1080.)));
         let (expected_width, expected_height) = super::market_constraints().minimum_size();
-        assert_eq!(f32::from(fitted.width), expected_width as f32);
-        assert!(
-            (f32::from(fitted.height) - expected_height as f32).abs() < 0.5,
-            "fitted height {}",
-            f32::from(fitted.height)
-        );
+        assert!((f32::from(opened.width) - expected_width as f32).abs() < 0.5);
+        assert!((f32::from(opened.height) - expected_height as f32).abs() < 0.5);
+        // 屏幕较小时同样退回最小尺寸。
+        let fitted = super::market_size_for_display(default, size(px(640.), px(480.)));
+        assert!((f32::from(fitted.width) - expected_width as f32).abs() < 0.5);
+        assert!((f32::from(fitted.height) - expected_height as f32).abs() < 0.5);
         let fitted =
             super::market_size_for_display(size(px(1720.), px(1430.)), size(px(1280.), px(1000.)));
         let width: f32 = fitted.width.into();
