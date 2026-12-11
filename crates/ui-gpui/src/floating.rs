@@ -21,6 +21,16 @@ pub(crate) fn floating_reading_active(
         && elapsed.as_millis() >= u128::from(style.reading_delay_ms)
 }
 
+pub(crate) fn floating_pointer_entered(
+    visible: bool,
+    dragging: bool,
+    pressed: bool,
+    passthrough: bool,
+    inside: bool,
+) -> bool {
+    visible && !dragging && !pressed && !passthrough && inside
+}
+
 /// Pointer-containment fallback for missed `on_hover(false)` events: a fast
 /// exit, layered-window pointer jump or alt-tab can leave reading and the hover
 /// preview stuck. Only an outside pointer with no drag/press may release them.
@@ -529,11 +539,32 @@ impl AppView {
 mod tests {
     use super::{
         effective_floating_foreground, effective_floating_opacity, floating_background,
-        floating_breadth_geometry, floating_cell_color, floating_pointer_left,
-        floating_reading_active,
+        floating_breadth_geometry, floating_cell_color, floating_pointer_entered,
+        floating_pointer_left, floating_reading_active,
     };
     use mystocks_application::ui::{FloatingStyle, Tone};
     use std::time::Duration;
+
+    #[test]
+    fn pointer_poll_repairs_enter_state_for_transparent_windows() {
+        assert!(floating_pointer_entered(true, false, false, false, true));
+        for (visible, dragging, pressed, passthrough, inside) in [
+            (false, false, false, false, true),
+            (true, true, false, false, true),
+            (true, false, true, false, true),
+            // Input is still passed through until activation is pressed.
+            (true, false, false, true, true),
+            (true, false, false, false, false),
+        ] {
+            assert!(!floating_pointer_entered(
+                visible,
+                dragging,
+                pressed,
+                passthrough,
+                inside
+            ));
+        }
+    }
 
     #[test]
     fn pointer_containment_releases_reading_only_outside_without_interaction() {

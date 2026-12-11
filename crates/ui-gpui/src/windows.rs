@@ -545,7 +545,7 @@ impl UiRuntime {
             .flatten()
             // On failure keep the window interactive and assume the pointer is
             // inside, so a transient native error never drops reading state.
-            .unwrap_or((true, true));
+            .unwrap_or((passthrough, true));
         // Entity updates happen outside the native-window closure: no re-entry
         // through render/native.apply, and no second physical-key poll.
         let reading = view.update(cx, |view, cx| {
@@ -561,14 +561,26 @@ impl UiRuntime {
                 view.press.is_some(),
                 passthrough.1,
             );
+            // Native `on_hover(true)` can be missed for transparent/layered windows.
+            // The 50ms live-cursor poll also repairs enter state so the reading dwell
+            // timer starts reliably even without a GPUI hover transition.
+            let entered = crate::floating::floating_pointer_entered(
+                view.snapshot.visibility.floating,
+                view.dragging,
+                view.press.is_some(),
+                passthrough.0,
+                passthrough.1,
+            ) && !view.floating_hovered;
             if left {
                 view.set_floating_hovered(false);
                 view.hover_code = None;
                 view.command(UiCommand::CloseChart { hover: true });
+            } else if entered {
+                view.set_floating_hovered(true);
             } else {
                 view.reading_tick();
             }
-            if previous != view.reading || left {
+            if previous != view.reading || left || entered {
                 cx.notify();
             }
             view.reading
