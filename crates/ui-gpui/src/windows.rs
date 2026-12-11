@@ -136,7 +136,19 @@ impl UiRuntime {
     fn refresh_snapshot(&mut self, cx: &mut Context<Self>) -> bool {
         if self.bridge.has_changed() {
             let previous_reset = self.snapshot.position_reset_revision;
+            let previous_hover_source = self.snapshot.hover_chart_source;
             self.snapshot = self.bridge.take_snapshot();
+            if previous_hover_source != self.snapshot.hover_chart_source
+                && let Some(slot) = self
+                    .slots
+                    .iter_mut()
+                    .find(|slot| slot.kind == WindowKind::HoverChart)
+            {
+                if let Some(handle) = slot.handle.take() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                slot.view = None;
+            }
             if self.snapshot.position_reset_revision != previous_reset {
                 for slot in &mut self.slots {
                     if matches!(slot.kind, WindowKind::Floating | WindowKind::Market) {
@@ -208,6 +220,7 @@ impl UiRuntime {
         }
         self.poll_native(cx);
         self.apply_passthrough(cx);
+        self.close_market_preview_outside(cx);
         // Retrying only failed openings avoids a single transient native error losing a window.
         if self.slots.iter().any(|slot| {
             slot.handle.is_none()
@@ -372,12 +385,15 @@ impl UiRuntime {
         self.slots[index].opening = true;
         let snapshot = self.snapshot.clone();
         let opening_revision = snapshot.position_reset_revision;
+        let opening_hover_source = snapshot.hover_chart_source;
         let bridge = self.bridge.clone();
         let thread = self.thread.clone();
         let hover_anchor = if kind == WindowKind::HoverChart {
             self.slots
                 .iter()
-                .find(|slot| slot.kind == WindowKind::Floating)
+                .find(|slot| {
+                    slot.kind == snapshot.hover_chart_source.unwrap_or(WindowKind::Floating)
+                })
                 .and_then(|slot| slot.handle)
                 .and_then(|handle| {
                     handle
@@ -409,8 +425,10 @@ impl UiRuntime {
                 this.slots[index].opening = false;
                 match result {
                     Ok((handle, view)) => {
-                        let stale_geometry = matches!(kind, WindowKind::Floating | WindowKind::Market)
-                            && opening_revision != this.snapshot.position_reset_revision;
+                        let stale_geometry = (matches!(kind, WindowKind::Floating | WindowKind::Market)
+                            && opening_revision != this.snapshot.position_reset_revision)
+                            || (kind == WindowKind::HoverChart
+                                && opening_hover_source != this.snapshot.hover_chart_source);
                         if running && visible(&this.snapshot, kind) && !stale_geometry {
                             if let Err(error) = handle.update(cx, |_, window, cx| {
                                 configure_root_background(kind, window, cx);
@@ -486,6 +504,44 @@ impl UiRuntime {
                     tracing::warn!(%error, shortcut = %status.binding.shortcut, "hotkey registration failed");
                 }
             }
+        }
+    }
+
+    fn close_market_preview_outside(&self, cx: &mut Context<Self>) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let Some(slot) = self
+            .slots
+            .iter()
+            .find(|slot| slot.kind == WindowKind::Market)
+        else {
+            return;
+        };
+        let Some(view) = slot.view.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        if view.read(cx).hover_code.is_none() {
+            return;
+        }
+        let Some(handle) = slot.handle else {
+            return;
+        };
+        let inside = handle
+            .update(cx, |_, window, _| {
+                let raw = HasWindowHandle::window_handle(window).ok()?;
+                NativeWindow::from_handle(raw, thread)
+                    .ok()?
+                    .pointer_inside()
+                    .ok()
+            })
+            .ok()
+            .flatten();
+        if inside == Some(false) {
+            view.update(cx, |view, cx| {
+                view.close_preview();
+                cx.notify();
+            });
         }
     }
 
@@ -573,8 +629,7 @@ impl UiRuntime {
             ) && !view.floating_hovered;
             if left {
                 view.set_floating_hovered(false);
-                view.hover_code = None;
-                view.command(UiCommand::CloseChart { hover: true });
+                view.close_preview();
             } else if entered {
                 view.set_floating_hovered(true);
             } else {
@@ -734,7 +789,11 @@ fn options(
     let hover_anchor = hover_anchor.filter(|_| kind == WindowKind::HoverChart);
     let anchor = if kind == WindowKind::HoverChart {
         hover_anchor.map(|(bounds, _)| bounds).or_else(|| {
-            snapshot.floating_rect.filter(valid_rect).map(|rect| {
+            let rect = match snapshot.hover_chart_source {
+                Some(WindowKind::Market) => snapshot.market_rect,
+                _ => snapshot.floating_rect,
+            };
+            rect.filter(valid_rect).map(|rect| {
                 Bounds::new(
                     point(px(rect.x), px(rect.y)),
                     size(px(rect.width), px(rect.height)),

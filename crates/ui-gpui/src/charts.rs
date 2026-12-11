@@ -2033,12 +2033,12 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                         previous = None;
                     }
                     if let Some(last) = previous {
-                        line(window, last, at, rgb(color).into(), 2.);
+                        line(window, last, at, rgb(color).into(), 1.2);
                     }
                     // 单点也可见；缺失值断线，避免跨缺失区间伪造连续趋势。
                     quad(
                         window,
-                        Bounds::new(at - point(px(1.5), px(1.5)), size(px(3.), px(3.))),
+                        Bounds::new(at - point(px(0.9), px(0.9)), size(px(1.8), px(1.8))),
                         rgb(color).into(),
                     );
                     previous = Some(at);

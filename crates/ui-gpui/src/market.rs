@@ -114,6 +114,7 @@ impl AppView {
                             .top_0()
                             .h_full()
                             .h_flex()
+                            .occlude()
                             .items_center()
                             .gap(px(6.))
                             .child(
@@ -322,6 +323,9 @@ impl AppView {
                             .small()
                             .when(self.rank_tab == index, |button| button.primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.rank_tab != index {
+                                    this.close_preview();
+                                }
                                 this.rank_tab = index;
                                 cx.notify();
                             }))
@@ -346,6 +350,11 @@ impl AppView {
                 .min_h_0()
                 .h_full()
                 .overflow_y_scroll()
+                .on_scroll(cx.listener(|this, _, _, _| {
+                    if this.hover_code.is_some() {
+                        this.close_preview();
+                    }
+                }))
                 .when(rows.is_empty(), |this| {
                     this.child(empty_state("暂无热度排行", "等待服务端返回热度数据", cx))
                 })
@@ -388,6 +397,15 @@ impl AppView {
                                         .items_center()
                                         .child(
                                             div()
+                                                .id(("heat-name", index))
+                                                .on_hover(cx.listener({
+                                                    let code = row.code.clone();
+                                                    let name = row.name.clone();
+                                                    move |this, hovered, _, _| {
+                                                        this.preview_hover(&code, &name, *hovered)
+                                                    }
+                                                }))
+                                                .test_support()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .truncate()
@@ -407,7 +425,19 @@ impl AppView {
                                         .gap_2()
                                         .text_xs()
                                         .text_color(rgb(MUTED))
-                                        .child(market_code(&row.code))
+                                        .child(
+                                            div()
+                                                .id(("heat-code", index))
+                                                .on_hover(cx.listener({
+                                                    let code = row.code.clone();
+                                                    let name = row.name.clone();
+                                                    move |this, hovered, _, _| {
+                                                        this.preview_hover(&code, &name, *hovered)
+                                                    }
+                                                }))
+                                                .test_support()
+                                                .child(market_code(&row.code)),
+                                        )
                                         .child(format!("{} 热度", MarketColumn::Heat.text(row)))
                                         .when(!row.tags.is_empty(), |this| {
                                             this.child(
@@ -1099,7 +1129,8 @@ fn market_index_cards(
                             .justify_center()
                             .gap(px(3.));
                         let Some(&(code, name)) = MARKET_INDEXES.get(slot) else {
-                            return cell;
+                            // 留白格也占相同边框宽度，避免第二行 flex 分配与第一行不同。
+                            return cell.border_1().border_color(transparent_black());
                         };
                         let row = market_index_row(market, slot);
                         let color = market_index_color(row);

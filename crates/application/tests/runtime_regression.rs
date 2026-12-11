@@ -2494,6 +2494,241 @@ fn names_match(snapshot: &AppSnapshot, name: &str) -> bool {
 }
 
 #[tokio::test]
+async fn source_aware_hover_tracks_owner_and_cancels_hidden_market_request() {
+    let mock = name_mock();
+    let (bridge, task) = ready(&mock, false).await;
+    assert_eq!(bridge.snapshot().hover_chart_source, None);
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| snapshot.visibility.market).await;
+    assert!(snapshot.visibility.floating);
+
+    let old_market = mock.hold_chart();
+    bridge
+        .send_async(UiCommand::OpenHoverChart {
+            code: "600519".into(),
+            name: "贵州茅台".into(),
+            source: WindowKind::Market,
+        })
+        .await
+        .unwrap();
+    let before = wait_for(&bridge, |snapshot| {
+        snapshot.visibility.hover_chart
+            && snapshot.hover_chart.loading
+            && mock.count(|call| matches!(call, Call::Chart(_))) == 1
+    })
+    .await;
+    assert_eq!(before.hover_chart.code, "tdx:main:1:600519");
+    assert_eq!(before.hover_chart.name, "贵州茅台");
+    assert_eq!(before.hover_chart.period, ChartPeriod::Timeline);
+    assert_eq!(before.hover_chart_source, Some(WindowKind::Market));
+    assert!(
+        before
+            .rows
+            .iter()
+            .all(|row| row.code != before.hover_chart.code)
+    );
+
+    // 迟到的浮窗关闭事件及隐藏浮窗都不能取消市场窗口的预览。
+    for command in [
+        UiCommand::CloseHoverChart {
+            source: WindowKind::Floating,
+        },
+        UiCommand::SetWindowVisible {
+            window: WindowKind::Floating,
+            visible: false,
+        },
+    ] {
+        bridge.send_async(command).await.unwrap();
+    }
+    let snapshot = wait_for(&bridge, |snapshot| !snapshot.visibility.floating).await;
+    assert!(snapshot.visibility.hover_chart && snapshot.hover_chart.loading);
+    assert_eq!(snapshot.hover_chart_source, Some(WindowKind::Market));
+    assert_eq!(
+        snapshot.hover_chart.generation,
+        before.hover_chart.generation
+    );
+    assert!(!old_market.is_closed());
+
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: false,
+        })
+        .await
+        .unwrap();
+    let closed = wait_for(&bridge, |snapshot| !snapshot.visibility.market).await;
+    assert!(!closed.visibility.hover_chart && !closed.hover_chart.loading);
+    assert_eq!(closed.hover_chart_source, None);
+    assert_ne!(closed.hover_chart.generation, before.hover_chart.generation);
+    wait_for(&bridge, |_| old_market.is_closed()).await;
+    assert!(
+        old_market
+            .send(Ok(ChartData {
+                instrument_name: Some("过期市场预览名称".into()),
+                timeline_high: Some(999.),
+                pre_close: Some(99.),
+                ..ChartData::default()
+            }))
+            .is_err()
+    );
+
+    // 重开同一证券验证旧响应未污染名称或数据，再直接把来源切到浮窗。
+    for window in [WindowKind::Market, WindowKind::Floating] {
+        bridge
+            .send_async(UiCommand::SetWindowVisible {
+                window,
+                visible: true,
+            })
+            .await
+            .unwrap();
+    }
+    bridge
+        .send_async(UiCommand::OpenHoverChart {
+            code: "600519".into(),
+            name: "贵州茅台".into(),
+            source: WindowKind::Market,
+        })
+        .await
+        .unwrap();
+    let market = wait_for(&bridge, |snapshot| {
+        snapshot.visibility.hover_chart
+            && !snapshot.hover_chart.loading
+            && snapshot.hover_chart.generation != closed.hover_chart.generation
+    })
+    .await;
+    assert_eq!(market.hover_chart_source, Some(WindowKind::Market));
+    bridge
+        .send_async(UiCommand::OpenHoverChart {
+            code: "600519".into(),
+            name: "贵州茅台".into(),
+            source: WindowKind::Floating,
+        })
+        .await
+        .unwrap();
+    let floating = wait_for(&bridge, |snapshot| {
+        snapshot.hover_chart_source == Some(WindowKind::Floating) && !snapshot.hover_chart.loading
+    })
+    .await;
+    assert_ne!(
+        floating.hover_chart.generation,
+        market.hover_chart.generation
+    );
+    for command in [
+        UiCommand::CloseHoverChart {
+            source: WindowKind::Market,
+        },
+        UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: false,
+        },
+    ] {
+        bridge.send_async(command).await.unwrap();
+    }
+    let snapshot = wait_for(&bridge, |snapshot| !snapshot.visibility.market).await;
+    assert!(snapshot.visibility.hover_chart && !snapshot.hover_chart.loading);
+    assert_eq!(snapshot.hover_chart_source, Some(WindowKind::Floating));
+    assert_eq!(
+        snapshot.hover_chart.generation,
+        floating.hover_chart.generation
+    );
+    assert_eq!(snapshot.hover_chart.name, "贵州茅台");
+    assert_eq!(snapshot.hover_chart.timeline_high, None);
+    assert_eq!(snapshot.hover_chart.pre_close, Some(10.));
+
+    bridge
+        .send_async(UiCommand::CloseHoverChart {
+            source: WindowKind::Floating,
+        })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| !snapshot.visibility.hover_chart).await;
+    assert_eq!(snapshot.hover_chart_source, None);
+    assert!(!snapshot.hover_chart.loading);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn source_aware_hover_respects_visible_chart_guard() {
+    let mock = name_mock();
+    let (bridge, task) = ready(&mock, false).await;
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| snapshot.visibility.market).await;
+    open_named_chart(&bridge, "688256", "688256", false).await;
+    let before = bridge.snapshot();
+    let requests = mock.count(|call| matches!(call, Call::Chart(_)));
+    for source in [WindowKind::Market, WindowKind::Floating] {
+        for code in ["invalid-hover-code", "tdx:main:0:688256"] {
+            bridge
+                .send_async(UiCommand::OpenHoverChart {
+                    code: code.into(),
+                    name: "被拒绝的预览名称".into(),
+                    source,
+                })
+                .await
+                .unwrap();
+        }
+    }
+    // 用后续可见变化确认拒绝命令均已处理。
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Settings,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| snapshot.visibility.settings).await;
+    assert!(snapshot.visibility.chart && !snapshot.visibility.hover_chart);
+    assert_eq!(snapshot.error, before.error);
+    assert_eq!(snapshot.chart.code, before.chart.code);
+    assert_eq!(snapshot.chart.name, before.chart.name);
+    assert_eq!(snapshot.chart.generation, before.chart.generation);
+    assert_eq!(snapshot.hover_chart.code, before.hover_chart.code);
+    assert_eq!(snapshot.hover_chart.name, before.hover_chart.name);
+    assert_eq!(snapshot.hover_chart.period, before.hover_chart.period);
+    assert_eq!(
+        snapshot.hover_chart.generation,
+        before.hover_chart.generation
+    );
+    assert_eq!(snapshot.hover_chart_source, before.hover_chart_source);
+    assert_eq!(mock.count(|call| matches!(call, Call::Chart(_))), requests);
+
+    bridge
+        .send_async(UiCommand::CloseChart { hover: false })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| !snapshot.visibility.chart).await;
+    assert!(!snapshot.visibility.hover_chart);
+    bridge
+        .send_async(UiCommand::OpenHoverChart {
+            code: "tdx:main:0:688256".into(),
+            name: "688256".into(),
+            source: WindowKind::Market,
+        })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot.visibility.hover_chart && !snapshot.hover_chart.loading
+    })
+    .await;
+    assert_eq!(snapshot.hover_chart.name, "688256");
+    assert_eq!(snapshot.hover_chart.period, ChartPeriod::Timeline);
+    assert_eq!(snapshot.hover_chart_source, Some(WindowKind::Market));
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
 async fn visible_chart_rejects_hover_before_parsing_requests_or_name_cache_updates() {
     let mock = name_mock();
     let (bridge, task) = ready(&mock, false).await;

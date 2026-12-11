@@ -71,6 +71,7 @@ struct AppView {
     dragging: bool,
     press: Option<Point<Pixels>>,
     hover_code: Option<String>,
+    hover_name: String,
     hover_at: Option<Instant>,
     floating_hovered: bool,
     floating_passthrough: bool,
@@ -150,6 +151,7 @@ impl AppView {
             dragging: false,
             press: None,
             hover_code: None,
+            hover_name: String::new(),
             hover_at: None,
             floating_hovered: false,
             floating_passthrough,
@@ -193,15 +195,16 @@ impl AppView {
                     .timer(std::time::Duration::from_millis(50))
                     .await;
                 this.update(cx, |this, cx| {
-                    if this.kind == WindowKind::Floating {
-                        let previous_reading = this.reading;
+                    let previous_reading = this.reading;
+                    if matches!(this.kind, WindowKind::Floating | WindowKind::Market) {
                         this.hover_tick();
-                        if previous_reading != this.reading || !this.flashes.is_empty() {
-                            this.flashes.retain(|_, at| {
-                                at.elapsed() < std::time::Duration::from_millis(800)
-                            });
-                            cx.notify();
-                        }
+                    }
+                    if this.kind == WindowKind::Floating
+                        && (previous_reading != this.reading || !this.flashes.is_empty())
+                    {
+                        this.flashes
+                            .retain(|_, at| at.elapsed() < std::time::Duration::from_millis(800));
+                        cx.notify();
                     }
                     if this.kind == WindowKind::HoverChart {
                         let held = mystocks_platform::modifiers::is_pressed(
@@ -255,6 +258,18 @@ impl AppView {
     }
 
     fn set_snapshot(&mut self, snapshot: Arc<AppSnapshot>, cx: &mut Context<Self>) {
+        if self.kind == WindowKind::Market
+            && let Some(code) = self.hover_code.as_deref()
+        {
+            let rows = match self.rank_tab {
+                2 => &snapshot.market.hot_hour,
+                3 => &snapshot.market.hot_day,
+                _ => &[] as &[RankedRow],
+            };
+            if !snapshot.visibility.market || !rows.iter().any(|row| row.code == code) {
+                self.close_preview();
+            }
+        }
         if self.snapshot.visibility.chart != snapshot.visibility.chart {
             // 详情开关后等待新的首列 hover；整窗阅读状态与计时独立保留。
             self.hover_at = None;
@@ -358,21 +373,16 @@ impl AppView {
             && let Some(hover_at) = self.hover_at
             && hover_at.elapsed().as_millis()
                 >= u128::from(self.snapshot.floating_style.hover_delay_ms)
-            && (!self.snapshot.visibility.hover_chart || self.snapshot.hover_chart.code != *code)
+            && (!self.snapshot.visibility.hover_chart
+                || self.snapshot.hover_chart.code != *code
+                || self.snapshot.hover_chart_source != Some(self.kind))
         {
-            let name = self
-                .snapshot
-                .rows
-                .iter()
-                .find(|row| &row.code == code)
-                .map(|row| row.name.clone())
-                .unwrap_or_default();
-            self.command(UiCommand::OpenChart {
+            self.command(UiCommand::OpenHoverChart {
                 code: code.clone(),
-                name,
-                period: ChartPeriod::Timeline,
-                hover: true,
+                name: self.hover_name.clone(),
+                source: self.kind,
             });
+            self.hover_at = None;
         }
         self.reading_tick();
     }
@@ -400,15 +410,33 @@ impl AppView {
     }
 
     fn floating_preview_hover(&mut self, code: &str, hovered: bool) {
+        let name = self
+            .snapshot
+            .rows
+            .iter()
+            .find(|row| row.code == code)
+            .map(|row| row.name.clone())
+            .unwrap_or_default();
+        self.preview_hover(code, &name, hovered);
+    }
+
+    fn preview_hover(&mut self, code: &str, name: &str, hovered: bool) {
         if hovered {
             if self.hover_code.as_deref() != Some(code) {
                 self.hover_code = Some(code.to_owned());
                 self.hover_at = Some(Instant::now());
             }
+            self.hover_name = name.to_owned();
         } else if self.hover_code.as_deref() == Some(code) {
-            self.hover_code = None;
-            self.command(UiCommand::CloseChart { hover: true });
+            self.close_preview();
         }
+    }
+
+    fn close_preview(&mut self) {
+        self.hover_code = None;
+        self.hover_name.clear();
+        self.hover_at = None;
+        self.command(UiCommand::CloseHoverChart { source: self.kind });
     }
 
     fn ensure_input(
@@ -477,6 +505,12 @@ impl AppView {
     fn window_interactions(&self, content: Div, cx: &mut Context<Self>) -> Stateful<Div> {
         content
             .id("registered-window")
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if this.kind == WindowKind::Market && !hovered && this.hover_code.is_some() {
+                    this.close_preview();
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, _| this.press = Some(event.position)),

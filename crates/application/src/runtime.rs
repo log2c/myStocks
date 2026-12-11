@@ -826,7 +826,26 @@ impl Runtime {
                 name,
                 period,
                 hover,
-            } => self.open_chart(code, name, period, hover),
+            } => self.open_chart(code, name, period, hover, WindowKind::Floating),
+            UiCommand::OpenHoverChart { code, name, source } => {
+                if matches!(source, WindowKind::Floating | WindowKind::Market)
+                    && self.visibility(source)
+                {
+                    self.open_chart(code, name, ChartPeriod::Timeline, true, source);
+                }
+            }
+            UiCommand::CloseHoverChart { source } => {
+                if self
+                    .state
+                    .hover_chart_source
+                    .unwrap_or(WindowKind::Floating)
+                    == source
+                {
+                    self.cancel_chart(true);
+                    self.state.visibility.hover_chart = false;
+                    self.state.hover_chart_source = None;
+                }
+            }
             UiCommand::SetChartPeriod { period, hover } => {
                 self.cancel_chart(hover);
                 let chart = if hover {
@@ -848,6 +867,7 @@ impl Runtime {
                 self.cancel_chart(hover);
                 if hover {
                     self.state.visibility.hover_chart = false;
+                    self.state.hover_chart_source = None;
                 } else {
                     self.state.visibility.chart = false;
                 }
@@ -1068,13 +1088,25 @@ impl Runtime {
         match kind {
             WindowKind::Floating => {
                 self.state.visibility.floating = visible;
-                if !visible {
+                if !visible
+                    && self
+                        .state
+                        .hover_chart_source
+                        .unwrap_or(WindowKind::Floating)
+                        == WindowKind::Floating
+                {
                     self.cancel_chart(true);
                     self.state.visibility.hover_chart = false;
+                    self.state.hover_chart_source = None;
                 }
             }
             WindowKind::Market => {
                 self.state.visibility.market = visible;
+                if !visible && self.state.hover_chart_source == Some(WindowKind::Market) {
+                    self.cancel_chart(true);
+                    self.state.visibility.hover_chart = false;
+                    self.state.hover_chart_source = None;
+                }
                 if visible && self.loaded {
                     self.fetch_quotes(false);
                     self.fetch_market(false);
@@ -1097,6 +1129,7 @@ impl Runtime {
                 if visible {
                     self.cancel_chart(true);
                     self.state.visibility.hover_chart = false;
+                    self.state.hover_chart_source = None;
                 } else {
                     self.cancel_chart(false);
                 }
@@ -1485,7 +1518,14 @@ impl Runtime {
             }
         }
     }
-    fn open_chart(&mut self, code: String, name: String, period: ChartPeriod, hover: bool) {
+    fn open_chart(
+        &mut self,
+        code: String,
+        name: String,
+        period: ChartPeriod,
+        hover: bool,
+        source: WindowKind,
+    ) {
         // UI 快照可能滞后，必须在解析代码、更新名称缓存和发起请求前拦截预览。
         if hover && self.state.visibility.chart {
             return;
@@ -1530,12 +1570,14 @@ impl Runtime {
         };
         if hover {
             self.state.hover_chart = chart;
+            self.state.hover_chart_source = Some(source);
             self.state.visibility.hover_chart = true;
         } else {
             self.state.chart = chart;
             self.state.visibility.chart = true;
             self.cancel_chart(true);
             self.state.visibility.hover_chart = false;
+            self.state.hover_chart_source = None;
         }
         self.fetch_chart(hover);
     }

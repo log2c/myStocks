@@ -232,8 +232,7 @@ impl AppView {
                         &this.snapshot.floating_style,
                         false,
                     );
-                    this.hover_code = None;
-                    this.command(UiCommand::CloseChart { hover: true });
+                    this.close_preview();
                     this.command(UiCommand::CloseChart { hover: false });
                     if event.click_count == 1 && !cfg!(feature = "visual-tests") {
                         crate::windows::start_window_drag(window);
@@ -302,8 +301,7 @@ impl AppView {
             .on_hover(cx.listener(|this, hovered, window, cx| {
                 this.set_floating_hovered(*hovered);
                 if !hovered {
-                    this.hover_code = None;
-                    this.command(UiCommand::CloseChart { hover: true });
+                    this.close_preview();
                 }
                 crate::windows::sync_floating_opacity(
                     window,

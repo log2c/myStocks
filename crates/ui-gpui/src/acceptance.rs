@@ -304,6 +304,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         ..ConstituentView::default()
     };
     snapshot.hover_chart = snapshot.chart.clone();
+    let filter = std::env::var("MYSTOCKS_RENDER_FILTER").unwrap_or_default();
     for (kind, filename, width, height) in [
         (WindowKind::Floating, "floating.png", 480., 220.),
         (WindowKind::Market, "market.png", 860., 715.),
@@ -335,6 +336,9 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::HoverChart, "hover-chart.png", 540., 340.),
         (WindowKind::Constituents, "constituents.png", 920., 680.),
     ] {
+        if !filter.is_empty() && !filename.starts_with(&filter) {
+            continue;
+        }
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(gpui_kit::assets::Assets),
@@ -565,12 +569,15 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     assert!(window.find(("market-index", slot)).visible());
                     assert!((cell.size.width - first.size.width).abs() < px(1.));
                     assert!((cell.size.height - px(58.)).abs() < px(1.));
+                    // 逐格检查间距，避免七列的半像素取整误差累积。
+                    let expected_x = if slot % 7 == 0 {
+                        first.origin.x
+                    } else {
+                        window.find(("market-index", slot - 1)).bounds().right() + px(6.)
+                    };
                     assert!(
-                        (cell.origin.x
-                            - first.origin.x
-                            - (first.size.width + px(6.)) * (slot % 7) as f32)
-                            .abs()
-                            < px(1.)
+                        (cell.origin.x - expected_x).abs() < px(1.),
+                        "{filename} index {slot}: first={first:?} cell={cell:?}"
                     );
                     assert!(
                         (cell.origin.y - first.origin.y - px(64.) * (slot / 7) as f32).abs()
@@ -656,7 +663,9 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 })?;
                 assert!(matches!(
                     commands.try_recv()?,
-                    UiCommand::CloseChart { hover: true }
+                    UiCommand::CloseHoverChart {
+                        source: WindowKind::Floating
+                    }
                 ));
                 assert!(
                     commands.try_recv().is_err(),
@@ -693,8 +702,8 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         view.hover_tick();
                     });
                 })?;
-                assert!(matches!(commands.try_recv()?, UiCommand::OpenChart {
-                    code, period: ChartPeriod::Timeline, hover: true, ..
+                assert!(matches!(commands.try_recv()?, UiCommand::OpenHoverChart {
+                    code, source: WindowKind::Floating, ..
                 } if code == snapshot.rows[0].code));
                 assert!(commands.try_recv().is_err());
                 view.update(&mut cx, |view, cx| {
@@ -1371,6 +1380,50 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         visible: false
                     }
                 )));
+                for tab in [2usize, 3] {
+                    cx.update_window(handle, |_, window, cx| {
+                        window.click(("rank-tab", tab), cx);
+                        view.update(cx, |view, cx| {
+                            let mut next = (*view.snapshot).clone();
+                            next.rows.clear(); // 非自选热度条目仍携带 API 名称。
+                            next.visibility.chart = false;
+                            next.visibility.hover_chart = false;
+                            view.set_snapshot(Arc::new(next), cx);
+                        });
+                        window.render_frame(cx);
+                    })?;
+                    while commands.try_recv().is_ok() {}
+                    for target in ["heat-name", "heat-code"] {
+                        cx.update_window(handle, |_, window, cx| {
+                            window.hover((target, 0usize), cx);
+                            view.update(cx, |view, _| {
+                                assert_eq!(view.hover_code.as_deref(), Some("tdx:main:1:600519"));
+                                view.hover_at =
+                                    Some(Instant::now() - std::time::Duration::from_secs(20));
+                                view.hover_tick();
+                            });
+                        })?;
+                        assert!(matches!(commands.try_recv()?, UiCommand::OpenHoverChart {
+                            code, name, source: WindowKind::Market
+                        } if code == "tdx:main:1:600519" && name == "贵州茅台"));
+                        cx.update_window(handle, |_, window, cx| {
+                            window.hover(("heat-watch", 0usize), cx);
+                            assert!(view.read(cx).hover_code.is_none());
+                        })?;
+                        assert!(matches!(
+                            commands.try_recv()?,
+                            UiCommand::CloseHoverChart {
+                                source: WindowKind::Market
+                            }
+                        ));
+                    }
+                    cx.update_window(handle, |_, window, cx| {
+                        window.hover(("heat-name", 0usize), cx);
+                        window.click(("rank-tab", 0usize), cx);
+                        assert!(view.read(cx).hover_code.is_none());
+                    })?;
+                    while commands.try_recv().is_ok() {}
+                }
             }
             WindowKind::Constituents => {
                 cx.update_window(handle, |_, window, cx| window.click("window-refresh", cx))?;
@@ -1425,6 +1478,9 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::HoverChart, "root-hover-alpha.png", 102),
         (WindowKind::Settings, "root-settings-opaque.png", 255),
     ] {
+        if !filter.is_empty() && !filename.starts_with(&filter) {
+            continue;
+        }
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(gpui_kit::assets::Assets),

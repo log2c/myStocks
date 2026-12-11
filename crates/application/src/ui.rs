@@ -443,6 +443,8 @@ pub struct AppSnapshot {
     pub market: MarketView,
     pub chart: ChartView,
     pub hover_chart: ChartView,
+    #[serde(default)]
+    pub hover_chart_source: Option<WindowKind>,
     pub constituents: ConstituentView,
     pub settings: SettingsView,
     pub update: UpdateView,
@@ -525,6 +527,14 @@ pub enum UiCommand {
         name: String,
         period: ChartPeriod,
         hover: bool,
+    },
+    OpenHoverChart {
+        code: String,
+        name: String,
+        source: WindowKind,
+    },
+    CloseHoverChart {
+        source: WindowKind,
     },
     SetChartPeriod {
         period: ChartPeriod,
