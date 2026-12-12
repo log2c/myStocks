@@ -106,6 +106,8 @@ struct AppView {
     search: Entity<InputState>,
     new_group: Entity<InputState>,
     market_tab: usize,
+    /// 趋势图悬停时间（毫秒时间戳）；None 表示未悬停，图表显示最新采样。
+    breadth_hover: Option<i64>,
     rank_tab: usize,
     sort_column: usize,
     sort_desc: bool,
@@ -186,6 +188,7 @@ impl AppView {
             search,
             new_group,
             market_tab: 0,
+            breadth_hover: None,
             rank_tab: 0,
             // 旧版大盘排行默认按涨跌幅降序。
             sort_column: 1,

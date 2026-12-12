@@ -1985,9 +1985,95 @@ fn market_session_fraction(timestamp: i64) -> Option<f32> {
     Some(fraction)
 }
 
-pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
+/// 趋势悬停：在有效采样里取离鼠标最近的一分钟，二分查找避免每帧线性扫描。
+/// 只比较时间戳可用且至少有一条曲线的点，缺失点不会把读数吸过去。
+fn breadth_nearest(points: &[BreadthPoint], target: i64) -> Option<usize> {
+    let valid = |point: &BreadthPoint| {
+        point.timestamp > 0 && (point.up.is_some() || point.down.is_some() || point.flat.is_some())
+    };
+    let first = points.iter().position(&valid)?;
+    let last = points.iter().rposition(&valid)?;
+    if target <= points[first].timestamp {
+        return Some(first);
+    }
+    if target >= points[last].timestamp {
+        return Some(last);
+    }
+    let mut low = first;
+    let mut high = last;
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if points[mid].timestamp <= target {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    // 落在空档时取两侧里真正有效的一侧。
+    Some(if valid(&points[low]) && valid(&points[high]) {
+        if target - points[low].timestamp <= points[high].timestamp - target {
+            low
+        } else {
+            high
+        }
+    } else if valid(&points[low]) {
+        low
+    } else {
+        high
+    })
+}
+
+/// 悬停读数：时间 + 三条曲线的家数。缺平盘时明确标注无数据而不是显示 0。
+fn breadth_hover_text(point: &BreadthPoint) -> (String, Vec<(&'static str, String, u32)>) {
+    let time = chrono_time(point.timestamp)
+        .map(|time| time.format("%H:%M").to_string())
+        .unwrap_or_else(|| "—".into());
+    let series = vec![
+        ("上涨", count(point.up), UP),
+        ("平盘", count(point.flat), MUTED),
+        ("下跌", count(point.down), DOWN),
+    ];
+    (time, series)
+}
+
+/// 趋势画布。`hover` 是鼠标所在的时间戳，`on_hover` 在鼠标移动/离开时回报
+/// 时间戳（离开为 None）；两者都由调用方持有，画布本身不保存输入状态。
+pub(crate) fn breadth_canvas(
+    points: Vec<BreadthPoint>,
+    hover: Option<i64>,
+    on_hover_move: impl Fn(&Option<i64>, &mut Window, &mut App) + 'static,
+    on_hover_out: impl Fn(&Option<i64>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    // 画布不提供指针事件，外包一层 div 负责鼠标；宽高与时间范围在 prepaint
+    // 中记录，鼠标事件按同一几何反查最近采样。
+    let geometry = std::rc::Rc::new(std::cell::Cell::new(None::<BreadthPlot>));
+    let geometry_prepaint = geometry.clone();
+    let geometry_paint = geometry.clone();
+    let points_for_prepaint = points.clone();
+    let points_for_hover = points.clone();
+    let canvas = canvas(
+        move |bounds, _, _| {
+            let width: f32 = bounds.size.width.into();
+            let valid = |point: &&BreadthPoint| {
+                point.timestamp > 0
+                    && (point.up.is_some() || point.down.is_some() || point.flat.is_some())
+            };
+            let first = points_for_prepaint.iter().find(valid).map(|p| p.timestamp);
+            let last = points_for_prepaint.iter().rfind(valid).map(|p| p.timestamp);
+            if let (Some(first), Some(last)) = (first, last) {
+                geometry_prepaint.set(Some(BreadthPlot {
+                    origin_x: bounds.origin.x.into(),
+                    x0: 58.,
+                    x1: width - 20.,
+                    first,
+                    last,
+                    session_axis: chrono_time(first).map(|time| time.date_naive())
+                        == chrono_time(last).map(|time| time.date_naive())
+                        && market_session_fraction(first).is_some()
+                        && market_session_fraction(last).is_some(),
+                }));
+            }
+        },
         move |bounds, _, window, cx| {
             let width: f32 = bounds.size.width.into();
             let height: f32 = bounds.size.height.into();
@@ -2012,7 +2098,7 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
             // 纵轴只跟随上涨/下跌家数，顶部留 10% 余量。
             let max = points
                 .iter()
-                .flat_map(|point| [point.up, point.down])
+                .flat_map(|point| [point.up, point.down, point.flat])
                 .flatten()
                 .max()
                 .unwrap_or(0);
@@ -2166,9 +2252,13 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
             }
             // 趋势图只画上涨/下跌两条曲线；涨跌停家数是另一组数据，画在 0 值上
             // 会变成一条压住 X 轴的橙线。
-            for (series, color) in [(0usize, UP), (1, DOWN)] {
-                let value_of = |point: &BreadthPoint| {
-                    if series == 0 { point.up } else { point.down }
+            // 平盘家数通常是三位数，与上涨/下跌共用一条轴会被压成贴着底部的细线，
+            // 用更淡的色和更细的线区分；来源不提供时整条线不画。
+            for (series, color, width) in [(0usize, UP, 1.2_f32), (1, DOWN, 1.2), (2, MUTED, 1.)] {
+                let value_of = |point: &BreadthPoint| match series {
+                    0 => point.up,
+                    1 => point.down,
+                    _ => point.flat,
                 };
                 let mut previous = None;
                 let mut previous_time = None;
@@ -2185,7 +2275,7 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                         previous = None;
                     }
                     if let Some(last) = previous {
-                        line(window, last, at, rgb(color).into(), 1.2);
+                        line(window, last, at, rgb(color).into(), width);
                     }
                     // 单点也可见；缺失值断线，避免跨缺失区间伪造连续趋势。
                     quad(
@@ -2208,10 +2298,132 @@ pub(crate) fn breadth_canvas(points: Vec<BreadthPoint>) -> impl IntoElement {
                     "暂无涨跌家数".into(),
                     foreground,
                 );
+                return;
+            }
+            // 悬停：竖线定位采样点，读数行在左上角原“数量（家）”位置显示时间与三条曲线。
+            if let Some(timestamp) = hover
+                && let Some(index) = breadth_nearest(&points, timestamp)
+            {
+                let point_data = &points[index];
+                if valid_time(point_data.timestamp) {
+                    let at = x(point_data.timestamp);
+                    line(
+                        window,
+                        point(at, y0),
+                        point(at, y1),
+                        rgb(0x8291a8).into(),
+                        1.,
+                    );
+                    for (value, color) in [
+                        (point_data.up, UP),
+                        (point_data.flat, MUTED),
+                        (point_data.down, DOWN),
+                    ] {
+                        if let Some(value) = value {
+                            let dot = point(at, y(u64::from(value)));
+                            quad(
+                                window,
+                                Bounds::new(dot - point(px(1.5), px(1.5)), size(px(3.), px(3.))),
+                                rgb(color).into(),
+                            );
+                        }
+                    }
+                    // 读数行替换左上角的“数量（家）”标题，逐段绘制并按字形宽度推进，
+                    // 避免同一位置叠字。
+                    let (time, series) = breadth_hover_text(point_data);
+                    let mut cursor_x = bounds.origin.x + px(4.);
+                    cursor_x += px(text_sized(
+                        window,
+                        cx,
+                        point(cursor_x, px(3.)),
+                        format!("{time}  "),
+                        11.,
+                        foreground,
+                    ));
+                    for (label, value, color) in series {
+                        cursor_x += px(text_sized(
+                            window,
+                            cx,
+                            point(cursor_x, px(3.)),
+                            format!("{label} {value}  "),
+                            11.,
+                            rgb(color).into(),
+                        ));
+                    }
+                }
             }
         },
     )
-    .size_full()
+    .size_full();
+    div()
+        .id("market-breadth-plot")
+        .size_full()
+        .child(canvas)
+        .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+            let Some(plot) = geometry_paint.get() else {
+                return;
+            };
+            let x: f32 = f32::from(event.position.x) - plot.origin_x;
+            let fraction = ((x - plot.x0) / (plot.x1 - plot.x0).max(1.)).clamp(0., 1.);
+            let target = breadth_time_at(plot.first, plot.last, plot.session_axis, fraction);
+            let Some(index) = breadth_nearest(&points_for_hover, target) else {
+                return;
+            };
+            on_hover_move(&Some(points_for_hover[index].timestamp), window, cx);
+        })
+        .on_hover(move |hovered: &bool, window, cx| {
+            if !*hovered {
+                on_hover_out(&None, window, cx);
+            }
+        })
+        .occlude()
+}
+
+/// 画布横坐标反查时间戳。交易时段轴把午休压缩成中点（见
+/// `market_session_fraction`），因此 0..0.5 映射上午、0.5..1 映射下午，
+/// 中点两侧同一位置可落在 11:30 或 13:00，由最近采样决定；其它情况按线性时间轴。
+fn breadth_time_at(first: i64, last: i64, session_axis: bool, fraction: f32) -> i64 {
+    if session_axis {
+        let date = chrono_time(first)
+            .map(|time| time.date_naive())
+            .zip(chrono_time(last).map(|time| time.date_naive()))
+            .and_then(|(a, b)| (a == b).then_some(a));
+        if let Some(date) = date {
+            let time = |hour, minute, second| {
+                date.and_hms_opt(hour, minute, second).and_then(|local| {
+                    mystocks_domain::china_offset()
+                        .from_local_datetime(&local)
+                        .single()
+                })
+            };
+            let morning_open = time(9, 30, 0).map(|t| t.timestamp_millis());
+            let morning_close = time(11, 30, 0).map(|t| t.timestamp_millis());
+            let afternoon_open = time(13, 0, 0).map(|t| t.timestamp_millis());
+            let afternoon_close = time(15, 0, 0).map(|t| t.timestamp_millis());
+            if let (Some(open), Some(noon), Some(after), Some(close)) =
+                (morning_open, morning_close, afternoon_open, afternoon_close)
+            {
+                return if fraction <= 0.5 {
+                    open + ((noon - open) as f64 * f64::from(fraction * 2.)).round() as i64
+                } else {
+                    after
+                        + ((close - after) as f64 * f64::from((fraction - 0.5) * 2.)).round() as i64
+                };
+            }
+        }
+    }
+    first + ((last - first) as f64 * f64::from(fraction)).round() as i64
+}
+
+/// 趋势画布几何：预绘制时记录，鼠标事件按同一坐标反查最近采样。
+#[derive(Clone, Copy, Debug)]
+struct BreadthPlot {
+    origin_x: f32,
+    x0: f32,
+    x1: f32,
+    first: i64,
+    last: i64,
+    session_axis: bool,
 }
 
 /// 纵轴刻度：顶部至少是最大涨跌家数的 1.1 倍，并落在 1/2/2.5/5 的自然刻度上。
@@ -2307,7 +2519,7 @@ mod tests {
         chart_change_amount, chart_identity, chart_period_labels, ma_legend_rows, price_axis_range,
         timeline_axis, timeline_data_range, timeline_price_extrema, timeline_volume_width,
     };
-    use chrono::TimeZone as _;
+    use chrono::{TimeZone as _, Timelike as _};
     use mystocks_application::ui::{TimelinePoint, WindowKind};
 
     #[test]
@@ -2925,6 +3137,101 @@ mod tests {
             super::scroll_zoom_factor(&ScrollDelta::Pixels(point(px(10.), px(0.)))).is_none(),
             "horizontal gestures must not zoom"
         );
+    }
+
+    #[test]
+    fn breadth_hover_picks_the_nearest_sample_and_reports_flat_availability() {
+        use mystocks_application::ui::BreadthPoint;
+        let stamp = |hour: u32, minute: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 11)
+                .unwrap()
+                .and_hms_opt(hour, minute, 0)
+                .unwrap()
+                .and_local_timezone(mystocks_domain::china_offset())
+                .unwrap()
+                .timestamp_millis()
+        };
+        let points: Vec<BreadthPoint> = [(9, 30), (11, 30), (13, 0), (15, 0)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (hour, minute))| BreadthPoint {
+                timestamp: stamp(hour, minute),
+                up: Some(100 + index as u32),
+                down: Some(200 + index as u32),
+                flat: Some(30),
+                ..Default::default()
+            })
+            .collect();
+        // 精确命中、落在两点之间、越界都收敛到最近的合法采样。
+        assert_eq!(super::breadth_nearest(&points, stamp(11, 30)), Some(1));
+        assert_eq!(super::breadth_nearest(&points, stamp(12, 20)), Some(2));
+        assert_eq!(super::breadth_nearest(&points, stamp(12, 5)), Some(1));
+        assert_eq!(super::breadth_nearest(&points, stamp(12, 50)), Some(2));
+        assert_eq!(super::breadth_nearest(&points, stamp(8, 0)), Some(0));
+        assert_eq!(super::breadth_nearest(&points, stamp(16, 0)), Some(3));
+        assert_eq!(super::breadth_nearest(&[], stamp(9, 30)), None);
+        // 缺失值不会被吸到读数上：只有无效点时返回 None。
+        let blank: Vec<BreadthPoint> = vec![BreadthPoint {
+            timestamp: stamp(9, 30),
+            ..Default::default()
+        }];
+        assert_eq!(super::breadth_nearest(&blank, stamp(9, 30)), None);
+        // 读数包含时间与平盘；平盘缺失时显示 — 而不是 0。
+        let (time, series) = super::breadth_hover_text(&points[1]);
+        assert_eq!(time, "11:30");
+        assert_eq!(
+            series
+                .iter()
+                .map(|(label, value, _)| (*label, value.as_str()))
+                .collect::<Vec<_>>(),
+            [("上涨", "101"), ("平盘", "30"), ("下跌", "201")]
+        );
+        let mut missing = points[1].clone();
+        missing.flat = None;
+        assert_eq!(super::breadth_hover_text(&missing).1[1].1, "—");
+    }
+
+    #[test]
+    fn breadth_hover_time_inverts_the_compressed_market_session() {
+        let stamp = |hour: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 11)
+                .unwrap()
+                .and_hms_opt(hour, 0, 0)
+                .unwrap()
+                .and_local_timezone(mystocks_domain::china_offset())
+                .unwrap()
+                .timestamp_millis()
+        };
+        let (open, close) = (stamp(9), stamp(15));
+        // 下午半幅从 13:00 起算，因此 0.75 对应 14:00。
+        for (fraction, hour) in [(0., 9), (0.25, 10), (0.5, 11), (0.75, 14), (1., 15)] {
+            let at = super::breadth_time_at(open, close, true, fraction);
+            let time = chrono::DateTime::from_timestamp_millis(at)
+                .unwrap()
+                .with_timezone(&mystocks_domain::china_offset())
+                .time();
+            assert_eq!(time.hour(), hour, "{fraction}");
+        }
+        // 午休被压缩成一个点：中点精确落在 11:30，紧接着的位置已是 13:00 之后。
+        let noon = super::breadth_time_at(open, close, true, 0.5);
+        let local = |at: i64| {
+            chrono::DateTime::from_timestamp_millis(at)
+                .unwrap()
+                .with_timezone(&mystocks_domain::china_offset())
+        };
+        assert_eq!(
+            (local(noon).time().hour(), local(noon).time().minute()),
+            (11, 30)
+        );
+        let just_after = super::breadth_time_at(open, close, true, 0.5001);
+        assert_eq!(local(just_after).time().hour(), 13);
+        // 非交易时段轴是线性时间。
+        assert_eq!(
+            super::breadth_time_at(open, close, false, 0.5),
+            (open + close) / 2
+        );
+        assert_eq!(super::breadth_time_at(open, close, false, 0.), open);
+        assert_eq!(super::breadth_time_at(open, close, false, 1.), close);
     }
 
     #[test]

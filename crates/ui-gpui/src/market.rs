@@ -211,25 +211,52 @@ impl AppView {
             );
         card = match self.market_tab {
             0 => {
-                // 图例在画布外，只对应画布中的上涨/下跌曲线；不改变 breadth_canvas 契约。
-                let latest = market.timeline.last();
+                // 图例在画布外，只对应画布中的三条曲线。悬停时图例切到鼠标所在
+                // 那一分钟，移开后回到最新采样，避免与画布内读数不一致。
+                let hovered = self
+                    .breadth_hover
+                    .and_then(|timestamp| {
+                        market
+                            .timeline
+                            .iter()
+                            .min_by_key(|point| (point.timestamp - timestamp).abs())
+                    })
+                    .filter(|point| point.up.is_some() || point.down.is_some());
+                let shown = hovered.or(market.timeline.last());
                 let has_trend = market
                     .timeline
                     .iter()
                     .any(|point| point.up.is_some() || point.down.is_some());
+                let has_flat = market.timeline.iter().any(|point| point.flat.is_some());
+                let caption = self
+                    .breadth_hover
+                    .and_then(|timestamp| {
+                        chrono::DateTime::from_timestamp_millis(timestamp)
+                            .map(|time| time.with_timezone(&mystocks_domain::china_offset()))
+                    })
+                    .map(|time| format!("{}", time.format("%H:%M")))
+                    .unwrap_or_else(|| "最新".into());
                 card.child(
                     div()
                         .h_flex()
                         .flex_wrap()
+                        .items_center()
                         .gap_3()
                         .text_xs()
+                        .child(div().text_color(rgb(MUTED)).child(caption))
                         .child(div().text_color(rgb(UP)).child(format!(
                             "● 上涨 {} 家",
-                            count(latest.and_then(|point| point.up))
+                            count(shown.and_then(|point| point.up))
                         )))
+                        .when(has_flat, |this| {
+                            this.child(div().text_color(rgb(MUTED)).child(format!(
+                                "● 平盘 {} 家",
+                                count(shown.and_then(|point| point.flat))
+                            )))
+                        })
                         .child(div().text_color(rgb(DOWN)).child(format!(
                             "● 下跌 {} 家",
-                            count(latest.and_then(|point| point.down))
+                            count(shown.and_then(|point| point.down))
                         ))),
                 )
                 .child(
@@ -240,7 +267,25 @@ impl AppView {
                             this.child(empty_state("暂无趋势数据", "等待市场涨跌家数采样", cx))
                         })
                         .when(has_trend, |this| {
-                            this.child(charts::breadth_canvas(market.timeline.clone()))
+                            // 画布只回调时间戳，状态写入由本视图的监听器完成。
+                            let apply = cx.listener(|this, timestamp: &Option<i64>, _, cx| {
+                                if this.breadth_hover != *timestamp {
+                                    this.breadth_hover = *timestamp;
+                                    cx.notify();
+                                }
+                            });
+                            let clear = cx.listener(|this, _: &Option<i64>, _, cx| {
+                                if this.breadth_hover.is_some() {
+                                    this.breadth_hover = None;
+                                    cx.notify();
+                                }
+                            });
+                            this.child(charts::breadth_canvas(
+                                market.timeline.clone(),
+                                self.breadth_hover,
+                                apply,
+                                clear,
+                            ))
                         }),
                 )
             }

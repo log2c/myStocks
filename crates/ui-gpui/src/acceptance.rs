@@ -205,6 +205,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             timestamp: 1796693400000 + index * 60000,
             up: Some((1900 + index * 25) as u32),
             down: Some((3200 - index * 17) as u32),
+            flat: Some((400 - index / 3) as u32),
             limit_up: Some(30),
             limit_down: Some(12),
         })

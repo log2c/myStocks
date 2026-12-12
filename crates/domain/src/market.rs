@@ -55,6 +55,9 @@ pub struct MarketBreadthTimelinePoint {
     pub timestamp_ms: i64,
     pub rise_count: Option<u32>,
     pub fall_count: Option<u32>,
+    /// 平盘家数。同花顺趋势与通达信 880005 都不提供逐分钟平盘，
+    /// None 表示该来源没有这一列，界面显示 — 而不是按总数相减伪造。
+    pub flat_count: Option<u32>,
     pub limit_up_count: Option<u32>,
     pub limit_down_count: Option<u32>,
 }

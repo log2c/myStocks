@@ -145,6 +145,10 @@ pub struct BreadthPoint {
     pub timestamp: i64,
     pub up: Option<u32>,
     pub down: Option<u32>,
+    /// 平盘家数。上游趋势数据只给上涨/下跌，缺省表示“该来源不提供”，
+    /// 不能按总数相减伪造，因此保持 None 并让界面显示 —
+    #[serde(default)]
+    pub flat: Option<u32>,
     pub limit_up: Option<u32>,
     pub limit_down: Option<u32>,
 }

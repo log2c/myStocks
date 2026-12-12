@@ -448,6 +448,8 @@ impl Services {
                         timestamp_ms: point.timestamp_ms,
                         rise_count: Some(point.rise_count),
                         fall_count: Some(point.fall_count),
+                        // 880005 分时只有上涨/下跌两列价格，没有平盘列。
+                        flat_count: None,
                         limit_up_count: point.limit_up_count,
                         limit_down_count: point.limit_down_count,
                     })
@@ -533,6 +535,7 @@ impl Services {
                                         timestamp: point.timestamp_ms,
                                         up: point.rise_count,
                                         down: point.fall_count,
+                                        flat: point.flat_count,
                                         limit_up: point.limit_up_count,
                                         limit_down: point.limit_down_count,
                                     })

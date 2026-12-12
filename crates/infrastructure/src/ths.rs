@@ -509,6 +509,9 @@ pub fn parse_overview_payload(payload: &Value) -> Result<MarketBreadthSnapshot> 
             timestamp_ms,
             rise_count: Some(rise),
             fall_count: Some(fall),
+            // 同花顺趋势只有时间/上涨/下跌/涨停/跌停五列，没有逐分钟平盘；
+            // 上涨+下跌各分钟相差最多 171 家，不能用总数相减推算。
+            flat_count: None,
             limit_up_count: Some(up),
             limit_down_count: Some(down),
         });
