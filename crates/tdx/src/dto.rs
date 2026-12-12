@@ -150,6 +150,9 @@ impl FieldBitmap {
     pub fn new(fields: &[Field]) -> Self {
         Self::from_bits(fields.iter().map(|f| *f as u8))
     }
+    pub fn from_tdx(bitmap: tdx::protocol::FieldBitmap) -> Self {
+        Self(*bitmap.as_bytes())
+    }
     pub fn from_bits(bits: impl IntoIterator<Item = u8>) -> Self {
         let mut bitmap = Self::default();
         for bit in bits {
@@ -158,6 +161,10 @@ impl FieldBitmap {
             }
         }
         bitmap
+    }
+    /// The same bitmap in the protocol crate's representation.
+    pub fn tdx(&self) -> tdx::protocol::FieldBitmap {
+        tdx::protocol::FieldBitmap::from_bytes(self.0)
     }
     pub fn bits(&self) -> impl Iterator<Item = u8> + '_ {
         (0..160).filter(|bit| self.0[*bit as usize / 8] & (1 << (*bit % 8)) != 0)

@@ -160,24 +160,25 @@ Gist 仅同步 `data.yaml`，不包含网络、令牌或普通设置。旧证券
 | `apps/mystocks` | 桌面入口、服务组装和启动诊断 |
 | `crates/domain` | 证券、配置、交易时段、报价合并、金融及图表计算 |
 | `crates/application` | 业务端口、状态机、命令和 UI 快照 |
-| `crates/tdx` | gotdx-rs 适配、连接池策略、推送及行情聚合 |
+| `crates/tdx` | tdx 适配、连接池策略、推送及行情聚合 |
 | `crates/infrastructure` | INI/YAML、HTTP、Gist、更新与日志 |
 | `crates/platform` | 托盘、热键、窗口、网卡和系统服务 |
 | `crates/ui-gpui` | GPUI 窗口、控件、图表绘制与输入 |
-| `vendor/gotdx-rs` | MIT 许可的上游 Rust 行情客户端及本地补丁 |
+| `vendor/tdx` | MIT 许可的上游 Rust 行情协议库及本地补充 |
 
 业务层与 UI 分离；界面通过 `Arc` 共享快照，更新视口时直接借用图表数据，避免每个窗口重复复制分时和 K 线数组。图表缓存最多保留 32 项，命令、事件及日志队列均有容量上限。
 
 工程已移除不参与 Cargo 构建的旧 Qt/Go 源码、CMake 构建文件，以及未接入应用的文件监听模块；同时收紧 Tokio、Futures、tracing-subscriber 和 UI 后端特性。旧实现保留在 Git 历史中，托盘兼容素材仍保留供旧配置使用。源码和依赖清理会减少维护及构建负担；运行内存下降比例需要在相同负载下另行测量。
 
-架构见 [architecture.md](docs/architecture.md)，上游补丁和同步步骤见 [VENDORED.md](vendor/gotdx-rs/VENDORED.md)。
+架构见 [architecture.md](docs/architecture.md)，依赖补充和同步步骤见 [VENDORED.md](vendor/tdx/VENDORED.md)。
 
 ## 授权与鸣谢
 
 项目采用 [仓库 LICENSE](LICENSE)，允许个人、学习和其他非商业用途，禁止商业用途。
 
 - [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)：原生 Rust UI 与组件。
-- [bensema/gotdx](https://github.com/bensema/gotdx)、[log2c/gotdx rust-port](https://github.com/log2c/gotdx/tree/rust-port)：行情协议参考与 Rust 客户端；vendored 部分保留 MIT 许可。
+- [log2c/tdx](https://github.com/log2c/tdx/tree/rust-rewrite)：行情协议 Rust 库；vendored 部分保留 MIT 许可。
+- [bensema/gotdx](https://github.com/bensema/gotdx)：协议字段与行情行为的参考实现。
 - 通达信、同花顺与东方财富：行情及市场统计数据。
 - 爱盯盘、摸鱼看盘：产品形态与体验参考。
 - 托盘素材版权归各自作者所有。

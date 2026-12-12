@@ -1,20 +1,17 @@
 //! Outbound sockets, proxy negotiation and the dedicated push channel.
 //!
-//! The ordinary quote/K-line path is dialled by `gotdx-client` through
-//! [`ProxyConnector`], so proxy and interface settings apply to every pooled
-//! connection. [`Connection`] remains only for the 0x0547 push socket, which
-//! receives server-initiated frames and therefore cannot share the request /
-//! response pool.
+//! Every socket is dialled here, so proxy and interface settings apply to the
+//! pooled request connections, the server probes and the push socket alike.
+//! [`Pool`] round-robins a few `tdx` transports per market family; push keeps
+//! its own [`Connection`] because it receives unsolicited frames.
 use std::{
     future::Future,
     io,
     net::{IpAddr, SocketAddr},
-    pin::Pin,
     time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use gotdx::client::options::Connector;
 use mystocks_platform::network::{
     NetworkInterface, bind_socket, resolve_interface, select_source_address,
 };
@@ -471,42 +468,6 @@ async fn socks_connect(
         .await
         .map_err(|error| Error::io("SOCKS5 bound address", error))?;
     Ok(())
-}
-
-/// Connector installed on every `gotdx-client` pool.
-#[derive(Debug)]
-pub(crate) struct ProxyConnector {
-    network: NetworkConfig,
-    timeout: Duration,
-}
-
-impl ProxyConnector {
-    pub fn new(network: NetworkConfig, timeout: Duration) -> Self {
-        Self { network, timeout }
-    }
-}
-
-impl Connector for ProxyConnector {
-    fn connect<'a>(
-        &'a self,
-        addr: &'a str,
-    ) -> Pin<Box<dyn Future<Output = gotdx::Result<TcpStream>> + Send + 'a>> {
-        Box::pin(async move {
-            let server = Server::parse(addr).map_err(|error| {
-                gotdx::Error::Io(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    error.to_string(),
-                ))
-            })?;
-            dial_server(&server, &self.network, self.timeout)
-                .await
-                .map_err(|error| match error {
-                    Error::Timeout { .. } => gotdx::Error::Timeout(format!("dial {addr}")),
-                    Error::Config(message) => gotdx::Error::InvalidInput(message),
-                    other => gotdx::Error::Io(io::Error::other(other.to_string())),
-                })
-        })
-    }
 }
 
 pub(crate) struct Connection {

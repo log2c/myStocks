@@ -348,20 +348,25 @@ mod calendar_regression {
     fn raw_timeline(symbol: &Symbol, dates: &[u32], minutes: &[u16]) -> RawTimeline {
         let mut date_array = [0u32; 5];
         date_array[..dates.len()].copy_from_slice(dates);
-        let reply = gotdx::proto::MACTickChartsReply {
+        let reply = tdx::protocol::mac::MacTickChartsReply {
             market: symbol.market,
             code: symbol.code.clone(),
-            server_count: dates.len() as u16,
+            server_sessions: dates.len() as u16,
             dates: date_array,
-            pre_closes: [100.0; 5],
-            raw_ticks: minutes
-                .iter()
-                .enumerate()
-                .map(|(index, minute)| (*minute, 101.0 + index as f64, 100.0, u32::MAX))
-                .collect(),
+            previous_closes: [100.0; 5],
             page_size: 240,
             total: minutes.len() as u16,
-            ..Default::default()
+            ticks: minutes
+                .iter()
+                .enumerate()
+                .map(|(index, minute)| tdx::protocol::mac::MacTick {
+                    minute: *minute,
+                    price: 101.0 + index as f64,
+                    average: 100.0,
+                    volume: u32::MAX,
+                })
+                .collect(),
+            snapshot: None,
         };
         crate::map::timeline(symbol, &reply).unwrap()
     }

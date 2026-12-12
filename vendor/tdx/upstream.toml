@@ -1,0 +1,15 @@
+upstream = "https://github.com/injoyai/tdx.git"
+upstream_branch = "master"
+reference_branch = "go-upstream"
+rust_branch = "rust-rewrite"
+source_sha = "2a9000681f5a9896ea98e4de8bc4904f1dce78ba"
+adapted_sha = "2a9000681f5a9896ea98e4de8bc4904f1dce78ba"
+
+[methodology]
+project = "https://github.com/erkamyaman/rust-anything"
+workflow = "manually capture Go behavior, port bounded units, compare fixtures and errors, then gate with offline tests"
+helper_installed = false
+
+[scope]
+include = ["standard protocol/client", "extended quotation protocol/client", "local .day/.lc1/.lc5 read/write", "minimal zhb.zip path for tdxbjmore.cfg"]
+exclude = ["web/crawlers", "HTTP server", "database/cache managers", "scheduled pullers", "Python bindings", "general finance/F10/report APIs"]

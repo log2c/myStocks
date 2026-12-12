@@ -1,0 +1,52 @@
+[package]
+name = "tdx"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Rust library for the TongdaXin market data protocol"
+license = "MIT"
+
+[lib]
+name = "tdx"
+path = "src/lib.rs"
+
+[features]
+default = ["client", "local", "zhb"]
+client = ["dep:tokio"]
+local = []
+zhb = ["client", "dep:zip"]
+blocking = ["client", "tokio/rt-multi-thread"]
+serde = ["dep:serde", "chrono/serde"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+encoding_rs = "0.8"
+flate2 = { version = "1", default-features = false, features = ["zlib"] }
+tokio = { version = "1", optional = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+zip = { version = "2.2", optional = true, default-features = false, features = ["deflate"] }
+serde = { version = "1", optional = true, features = ["derive"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }
+
+[[test]]
+name = "client_transport"
+required-features = ["client"]
+
+[[test]]
+name = "client_api"
+required-features = ["client"]
+
+[[test]]
+name = "client_mac"
+required-features = ["client"]
+
+[[example]]
+name = "async_client"
+required-features = ["client"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

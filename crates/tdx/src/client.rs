@@ -1,8 +1,8 @@
-//! gotdx-backed TDX client and the myStocks-specific aggregation policy.
+//! `tdx`-backed TDX client and the myStocks-specific aggregation policy.
 //!
-//! All wire codecs, connection pooling, retries and reconnect loops come from
-//! the vendored gotdx Rust client. This module only adds:
-//! - the proxy/interface [`Connector`] installed on every pool,
+//! Wire codecs come from the vendored `tdx` crate. This module adds:
+//! - the per-family connection pools dialled through the configured
+//!   proxy/interface ([`crate::pool`]),
 //! - request-scoped cancellation and total budgets,
 //! - the six public "lane" entry points kept for application compatibility,
 //! - server probing/selection with protocol verification, and
@@ -17,8 +17,7 @@ use std::{
     time::Duration,
 };
 
-use gotdx::client::options::Connector;
-use gotdx::{Client, ClientBuilder};
+use tdx::client::{StandardClient, mac::Client as MacClient};
 use tokio::{sync::Mutex, task::JoinSet, time::Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -28,80 +27,42 @@ use crate::{
     config::*,
     dto::*,
     map,
-    network::{Context, ProxyConnector},
+    network::{self, Context},
+    pool::Pool,
     projection,
 };
 
 pub(crate) struct Clients {
-    /// MAC main-market client for quotes, K-lines, tick charts and boards.
-    pub main: Client,
-    /// Standard main-market client for the security directory (Hello1).
-    pub standard: Client,
-    pub extended_mac: Client,
-    pub extended: Client,
+    /// Pool used for quotes, K-lines, ticks and boards of the main family.
+    pub main: Arc<Pool>,
+    /// Pool for the extended family (Hong Kong, futures, overseas).
+    pub extended: Arc<Pool>,
 }
 
 impl Clients {
     fn build(config: &Config) -> Self {
-        let connector: Arc<dyn Connector> = Arc::new(ProxyConnector::new(
-            config.network.clone(),
-            config.timeouts.connect,
-        ));
         let (main_primary, main_pool) = split_pool(&config.main);
         let (ex_primary, ex_pool) = split_pool(&config.extended);
-        let main = configure(
-            Client::mac()
-                .mac_tcp_address(main_primary.address())
-                .mac_tcp_address_pool(main_pool.iter().map(Server::address).collect::<Vec<_>>()),
-            config,
-            connector.clone(),
-        );
-        // Standard directory protocols are gated by the Hello1 handshake, which
-        // the MAC mode deliberately does not send. Keep one small standard pool
-        // for security counts/lists instead of mixing the two handshakes.
-        let standard = Client::main()
-            .tcp_address(main_primary.address())
-            .tcp_address_pool(main_pool.iter().map(Server::address).collect::<Vec<_>>())
-            .timeout(config.timeouts.exchange)
-            .pool_size(3)
-            .max_retry_times(2)
-            .empty_node_switch_disabled(true)
-            .connector(connector.clone())
-            .build();
-        let extended_mac = configure(
-            Client::mac_ex()
-                .mac_ex_tcp_address(ex_primary.address())
-                .mac_ex_tcp_address_pool(ex_pool.iter().map(Server::address).collect::<Vec<_>>()),
-            config,
-            connector.clone(),
-        );
-        let extended = configure(
-            Client::ex()
-                .ex_tcp_address(ex_primary.address())
-                .ex_tcp_address_pool(ex_pool.iter().map(Server::address).collect::<Vec<_>>()),
-            config,
-            connector,
-        );
+        let nodes = |primary: Server, rest: Vec<Server>| {
+            let mut nodes = vec![primary];
+            nodes.extend(rest);
+            nodes
+        };
         Self {
-            main,
-            standard,
-            extended_mac,
-            extended,
+            main: Pool::new(
+                nodes(main_primary, main_pool),
+                config.network.clone(),
+                config.timeouts.exchange,
+                false,
+            ),
+            extended: Pool::new(
+                nodes(ex_primary, ex_pool),
+                config.network.clone(),
+                config.timeouts.exchange,
+                true,
+            ),
         }
     }
-}
-
-fn configure(builder: ClientBuilder, config: &Config, connector: Arc<dyn Connector>) -> Client {
-    builder
-        .timeout(config.timeouts.exchange)
-        .pool_size(3)
-        .max_retry_times(2)
-        // The application treats an empty page as the end of a directory and
-        // missing symbols as a partial quote result. Silent "try another node"
-        // retries would duplicate pagination and hide that policy.
-        .empty_node_switch_disabled(true)
-        .connector(connector)
-        .build()
 }
 
 fn split_pool(pool: &ServerPool) -> (Server, Vec<Server>) {
@@ -290,40 +251,19 @@ impl TdxClient {
         (config.clone(), epoch)
     }
 
+    /// Runs `future` under the request budget and maps transport errors.
     pub(crate) async fn run<T>(
         &self,
         context: &Context,
         operation: &'static str,
-        future: impl std::future::Future<Output = gotdx::Result<T>>,
+        future: impl std::future::Future<Output = Result<T>>,
     ) -> Result<T> {
-        context
-            .run(operation, async { future.await.map_err(map_gotdx_error) })
-            .await
+        context.run(operation, future).await
     }
 
-    /// One transport retry keeps the previous "failed node, try again" behavior
-    /// without retrying protocol/data errors, which are deterministic.
-    pub(crate) async fn retry_transport<T, F, Fut>(
-        &self,
-        context: &Context,
-        operation: &'static str,
-        mut call: F,
-    ) -> Result<T>
-    where
-        F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = gotdx::Result<T>>,
-    {
-        match self.run(context, operation, call()).await {
-            Ok(value) => Ok(value),
-            Err(error) if error.is_transport() => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                self.run(context, operation, call()).await
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    pub(crate) fn client(&self, family: MarketFamily) -> Client {
+    /// Pool for `family`; the standard directory protocols use the same main
+    /// pool because MAC requests never need the standard handshake.
+    pub(crate) fn pool(&self, family: MarketFamily) -> Arc<Pool> {
         let clients = self
             .inner
             .clients
@@ -332,26 +272,57 @@ impl TdxClient {
         if family == MarketFamily::Main {
             clients.main.clone()
         } else {
-            clients.extended_mac.clone()
+            clients.extended.clone()
         }
     }
 
-    pub(crate) fn standard_client(&self) -> Client {
-        self.inner
-            .clients
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .standard
-            .clone()
+    /// Run a MAC request on `family`'s pool with node failover.
+    pub(crate) async fn with_mac<T, F, Fut>(
+        &self,
+        family: MarketFamily,
+        context: &Context,
+        operation: &'static str,
+        call: F,
+    ) -> Result<T>
+    where
+        F: Fn(MacClient) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, tdx::Error>>,
+    {
+        self.pool(family)
+            .mac_request(context, operation, call)
+            .await
     }
 
-    pub(crate) fn extended_client(&self) -> Client {
-        self.inner
-            .clients
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .extended
-            .clone()
+    /// Run a standard-directory request on the main pool. The directory
+    /// protocols share the main server; only the frame types differ.
+    pub(crate) async fn with_standard<T, F, Fut>(
+        &self,
+        context: &Context,
+        operation: &'static str,
+        call: F,
+    ) -> Result<T>
+    where
+        F: Fn(MacClient) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, tdx::Error>>,
+    {
+        self.with_mac(MarketFamily::Main, context, operation, call)
+            .await
+    }
+
+    /// Run an ExHq request on the extended pool with node failover.
+    pub(crate) async fn with_exhq<T, F, Fut>(
+        &self,
+        context: &Context,
+        operation: &'static str,
+        call: F,
+    ) -> Result<T>
+    where
+        F: Fn(tdx::client::exhq::Client) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, tdx::Error>>,
+    {
+        self.pool(MarketFamily::Extended)
+            .exhq_request(context, operation, call)
+            .await
     }
 
     /// Commit settings quickly. In-flight requests keep the old pools; new
@@ -397,10 +368,8 @@ impl TdxClient {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 std::mem::replace(&mut *clients, replacement)
             };
-            let _ = old.main.disconnect().await;
-            let _ = old.standard.disconnect().await;
-            let _ = old.extended_mac.disconnect().await;
-            let _ = old.extended.disconnect().await;
+            old.main.shutdown().await;
+            old.extended.shutdown().await;
         }
         if network_changed {
             self.inner.catalog.clear().await;
@@ -413,33 +382,26 @@ impl TdxClient {
 
     pub async fn shutdown(&self) {
         self.inner.shutdown.cancel();
-        let clients = {
+        let (main, extended) = {
             let current = self
                 .inner
                 .clients
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            (
-                current.main.clone(),
-                current.standard.clone(),
-                current.extended_mac.clone(),
-                current.extended.clone(),
-            )
+            (current.main.clone(), current.extended.clone())
         };
-        let _ = clients.0.disconnect().await;
-        let _ = clients.1.disconnect().await;
-        let _ = clients.2.disconnect().await;
-        let _ = clients.3.disconnect().await;
+        main.shutdown().await;
+        extended.shutdown().await;
     }
 
-    /// Compatibility view of the six lanes. gotdx pools connections itself, so
-    /// every lane reports the pool's current address.
+    /// Compatibility view of the six lanes. One pool serves each family, so all
+    /// three lanes report the pool's current node.
     pub async fn lane_status(&self) -> Vec<LaneStatus> {
         let mut result = Vec::with_capacity(6);
         for family in [MarketFamily::Main, MarketFamily::Extended] {
             let server = self
-                .client(family)
-                .current_address()
+                .pool(family)
+                .address()
                 .and_then(|address| Server::parse(&address).ok());
             for lane in [LaneKind::Hot, LaneKind::Bulk, LaneKind::Scan] {
                 result.push(LaneStatus {
@@ -531,42 +493,65 @@ impl TdxClient {
         context: &Context,
     ) -> ServerProbe {
         let started = Instant::now();
-        let client = single_client(config, family, &server);
         let mut stage = "connect";
-        let result = context
-            .run("server probe", async {
-                client.connect().await.map_err(map_gotdx_error)?;
-                if verify {
-                    stage = "protocol verification";
-                    let (market, code) = if family == MarketFamily::Main {
-                        (1u8, "000001")
-                    } else {
-                        (27u8, "HSI")
-                    };
-                    let bitmap = FieldBitmap::new(&[Field::Close]);
+        let result = async {
+            let stream =
+                network::connect(&server, &config.network, config.timeouts.connect, context)
+                    .await?;
+            // Dial with the family's own prefix: extended servers reject the
+            // standard 0x0c before the request body is even considered.
+            let transport = if family == MarketFamily::Main {
+                StandardClient::from_stream(stream)
+            } else {
+                StandardClient::from_transport(
+                    tdx::client::ExtendedClient::from_stream(stream).into_inner(),
+                )
+            };
+            transport.set_request_timeout(config.timeouts.exchange);
+            if verify {
+                stage = "protocol verification";
+                // The two families speak different dialects: extended servers
+                // reject MAC requests, so they are verified with the ExHq
+                // login, count and category table instead.
+                if family == MarketFamily::Main {
+                    let client = MacClient::new(transport.clone());
+                    let bitmap =
+                        tdx::protocol::FieldBitmap::from_bits([tdx::protocol::mac::BIT_CLOSE]);
                     let reply = client
-                        .get_mac_symbol_quotes(&[market], &[code], bitmap.0)
+                        .quotes(bitmap, &[(1, "000001")])
                         .await
-                        .map_err(map_gotdx_error)?;
-                    let value = reply
-                        .stocks
-                        .iter()
-                        .flat_map(|stock| stock.values.values())
-                        .find_map(|value| match value {
-                            gotdx::proto::MacDynamicValue::Float(price) if price.is_finite() => {
-                                Some(*price)
-                            }
-                            _ => None,
-                        });
+                        .map_err(map_tdx_error)?;
+                    let value =
+                        reply
+                            .quotes
+                            .iter()
+                            .find_map(|quote| match quote.values.get("close") {
+                                Some(tdx::protocol::DynamicValue::Float(price)) => {
+                                    price.is_finite().then_some(*price)
+                                }
+                                _ => None,
+                            });
                     if !value.is_some_and(|price| price > 0.0) {
                         return Err(Error::NoData("protocol validation quote"));
                     }
+                } else {
+                    let client = tdx::client::exhq::Client::new(
+                        tdx::client::ExtendedClient::from_standard(transport.clone()),
+                    );
+                    client.login().await.map_err(map_tdx_error)?;
+                    // Only login and count are verified: live extended servers
+                    // answer neither 0x23f4 nor 0x23f2 with a category table.
+                    let count = client.count().await.map_err(map_tdx_error)?;
+                    if count.count == 0 {
+                        return Err(Error::NoData("protocol validation count"));
+                    }
                 }
-                Ok(())
-            })
-            .await;
+            }
+            transport.close().await.ok();
+            Ok(())
+        }
+        .await;
         let latency = started.elapsed().as_secs_f64() * 1000.0;
-        client.disconnect().await.ok();
         match result {
             Ok(()) => ServerProbe {
                 server,
@@ -600,9 +585,9 @@ impl TdxClient {
                 &context,
             )
             .await?;
-        let client = self.client(family);
-        let previous = client
-            .current_address()
+        let pool = self.pool(family);
+        let previous = pool
+            .address()
             .and_then(|address| Server::parse(&address).ok());
         let mut last_error = None;
         for mut probe in probes
@@ -615,18 +600,13 @@ impl TdxClient {
             }
             match context
                 .run("install verified server", async {
-                    client
-                        .connect_to(&probe.server.address())
-                        .await
-                        .map_err(map_gotdx_error)
+                    pool.connect_to(&probe.server).await
                 })
                 .await
             {
                 Ok(()) => {
                     let _ = context
-                        .run("prefill TDX pool", async {
-                            client.prefill().await.map_err(map_gotdx_error)
-                        })
+                        .run("prefill TDX pool", async { pool.prefill().await })
                         .await;
                     probe.protocol_verified = true;
                     return Ok(PreparedServer {
@@ -675,26 +655,21 @@ impl TdxClient {
                 .filter(|symbol| symbol.family == family)
                 .cloned()
                 .collect();
-            let client = self.client(family);
             for chunk in group.chunks(80) {
-                let result = async {
-                    let markets = chunk
-                        .iter()
-                        .map(|symbol| {
-                            u8::try_from(symbol.market).map_err(|_| {
-                                Error::InvalidRequest("quote market exceeds one byte".into())
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    let codes: Vec<&str> =
-                        chunk.iter().map(|symbol| symbol.code.as_str()).collect();
-                    self.retry_transport(context, "TDX quotes", || {
-                        client.get_mac_symbol_quotes(&markets, &codes, bitmap.0)
+                let stocks: Vec<(u16, &str)> = chunk
+                    .iter()
+                    .map(|symbol| (symbol.market, symbol.code.as_str()))
+                    .collect();
+                let result = self
+                    .with_mac(family, context, "TDX quotes", |client| {
+                        let stocks = stocks.clone();
+                        async move {
+                            let reply = client.quotes(bitmap.tdx(), &stocks).await?;
+                            Ok(map::raw_quotes(family, bitmap, &reply))
+                        }
                     })
                     .await
-                    .and_then(|reply| map::raw_quotes(family, bitmap, &reply))
-                }
-                .await;
+                    .and_then(|page| page);
                 match result {
                     Ok(reply) => {
                         let expected: HashSet<Symbol> = chunk.iter().cloned().collect();
@@ -770,13 +745,18 @@ impl TdxClient {
         if query.date != 0 && map::date(query.date).is_none() {
             return Err(Error::InvalidRequest("invalid timeline date".into()));
         }
-        let market = u8::try_from(symbol.market)
-            .map_err(|_| Error::InvalidRequest("timeline market exceeds one byte".into()))?;
-        let client = self.client(symbol.family);
+        let request = tdx::protocol::MacTickChartsRequest {
+            market: symbol.market,
+            date: query.date,
+            days: query.days,
+        };
         let reply = self
-            .retry_transport(context, "TDX timeline", || {
-                client.get_mac_tick_charts(market, &symbol.code, query.date, query.days)
-            })
+            .with_mac(
+                symbol.family,
+                context,
+                "TDX timeline",
+                |client| async move { client.tick_charts(request, &symbol.code).await },
+            )
             .await?;
         if reply.market != symbol.market || !reply.code.eq_ignore_ascii_case(&symbol.code) {
             return Err(Error::Data(
@@ -855,9 +835,6 @@ impl TdxClient {
                 "K-line count must be 1..=1049".into(),
             ));
         }
-        let market = u8::try_from(symbol.market)
-            .map_err(|_| Error::InvalidRequest("K-line market exceeds one byte".into()))?;
-        let client = self.client(symbol.family);
         let mut result = RawKlines {
             symbol: symbol.clone(),
             period: query.period as u8,
@@ -868,24 +845,24 @@ impl TdxClient {
         let mut offset = 0;
         let mut seen = HashSet::new();
         while offset < query.count {
-            // Live MAC servers cap the entire reply at 700 rows, including the
-            // leading previous-close row. Request at most 699 usable bars.
-            let count = (query.count - offset).min(699);
+            // Live MAC servers cap a reply near 700 rows; stay just under it.
+            let count = (query.count - offset).min(700);
             let start = query
                 .start
                 .checked_add(offset)
                 .ok_or_else(|| Error::InvalidRequest("K-line offset overflow".into()))?;
+            // `exact` asks for `count` bars without the marker row: myStocks
+            // derives each bar's previous close from the prior bar/page.
+            let request = tdx::protocol::MacBarsRequest::exact(
+                symbol.market,
+                query.period as u16,
+                start,
+                count as u16,
+                query.adjustment as u16,
+            );
             let reply = self
-                .retry_transport(context, "TDX K-lines", || {
-                    client.get_mac_symbol_bars(
-                        market,
-                        &symbol.code,
-                        query.period as u16,
-                        1,
-                        start,
-                        count as u16,
-                        query.adjustment as u16,
-                    )
+                .with_mac(symbol.family, context, "TDX K-lines", |client| async move {
+                    client.bars(request, &symbol.code).await
                 })
                 .await?;
             if reply.market != symbol.market
@@ -904,7 +881,16 @@ impl TdxClient {
                 ));
             }
             let before = result.bars.len();
-            for bar in page.bars {
+            let last_close = result.bars.last().and_then(|bar| bar.close);
+            for (position, mut bar) in page.bars.into_iter().enumerate() {
+                // The protocol reports "unknown" as zero, which is never a valid
+                // reference price. A continuation page's first new bar always
+                // follows the previous page, so that reference wins over
+                // whatever the server put on its oldest row.
+                let continues_page = position == 0 && offset > 0;
+                if continues_page || bar.previous_close.is_none_or(|close| close <= 0.0) {
+                    bar.previous_close = last_close.filter(|close| *close > 0.0);
+                }
                 if seen.insert((bar.date, bar.seconds)) {
                     result.bars.push(bar);
                 }
@@ -998,60 +984,33 @@ impl TdxClient {
     }
 }
 
-fn single_client(config: &Config, family: MarketFamily, server: &Server) -> Client {
-    let connector: Arc<dyn Connector> = Arc::new(ProxyConnector::new(
-        config.network.clone(),
-        config.timeouts.connect,
-    ));
-    let builder = if family == MarketFamily::Main {
-        Client::mac()
-            .mac_tcp_address(server.address())
-            .mac_tcp_address_pool(std::iter::empty())
-    } else {
-        Client::mac_ex()
-            .mac_ex_tcp_address(server.address())
-            .mac_ex_tcp_address_pool(std::iter::empty())
-    };
-    builder
-        .timeout(config.timeouts.exchange)
-        .single_connection_mode()
-        .empty_node_switch_disabled(true)
-        .connector(connector)
-        .build()
-}
-
-pub(crate) fn map_gotdx_error(error: gotdx::Error) -> Error {
-    use gotdx::Error as Gotdx;
+/// Maps a `tdx` error onto the myStocks error taxonomy.
+///
+/// Transport failures stay distinguishable because the pool's node switch and
+/// the application's retry policy key off [`Error::is_transport`].
+pub(crate) fn map_tdx_error(error: tdx::Error) -> Error {
+    use tdx::Error as Tdx;
     match error {
-        Gotdx::Io(source) => Error::Transport {
+        Tdx::Io(source) => Error::Transport {
             operation: "TDX I/O",
             source,
         },
-        Gotdx::Timeout(detail) => Error::Transport {
+        Tdx::Timeout => Error::Transport {
             operation: "TDX timeout",
-            source: io::Error::new(io::ErrorKind::TimedOut, detail),
+            source: io::Error::new(io::ErrorKind::TimedOut, "request timed out"),
         },
-        Gotdx::Protocol(source) => Error::Protocol {
+        Tdx::Disconnected => Error::Transport {
+            operation: "TDX connection",
+            source: io::Error::new(io::ErrorKind::BrokenPipe, "connection closed"),
+        },
+        Tdx::InvalidFrame(message) => Error::Protocol {
             method: 0,
             offset: 0,
-            message: source.to_string(),
+            message,
         },
-        Gotdx::CircuitOpen => Error::Transport {
-            operation: "TDX circuit",
-            source: io::Error::other("circuit open"),
-        },
-        Gotdx::NoAvailableConnection => Error::Transport {
-            operation: "TDX pool",
-            source: io::Error::other("no available connection"),
-        },
-        Gotdx::NoTcpAddress | Gotdx::NoReachableHosts => Error::NoServers("TDX"),
-        Gotdx::ClientClosed => Error::Shutdown,
-        Gotdx::MarketCodeCount => Error::InvalidRequest("market/code count mismatch".into()),
-        Gotdx::UnsupportedMode(mode) => {
-            Error::InvalidRequest(format!("unsupported TDX mode: {mode}"))
-        }
-        Gotdx::InvalidInput(message) => Error::InvalidRequest(message),
-        _ => Error::Data("unexpected TDX client error".into()),
+        Tdx::InvalidData(message) => Error::Data(message),
+        Tdx::InvalidCode(code) => Error::InvalidRequest(format!("invalid security code: {code}")),
+        Tdx::Unsupported(message) => Error::InvalidRequest(message),
     }
 }
 

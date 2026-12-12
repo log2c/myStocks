@@ -9,12 +9,9 @@ use tokio::{
     sync::{Mutex, Notify},
     time::Instant,
 };
+use tokio_util::sync::CancellationToken;
 
-use gotdx::proto::{
-    MacBoardMembersQuotesDynamic, MacBoardMembersQuotesDynamicRequest, exchange_mac_board_code,
-};
-
-use crate::{Error, Result, TdxClient, client::map_gotdx_error, dto::*, map, network::Context};
+use crate::{Error, Result, TdxClient, client::map_tdx_error, dto::*, map, network::Context};
 
 #[derive(Default)]
 struct CatalogState {
@@ -42,6 +39,9 @@ impl CatalogCache {
     }
 }
 
+/// Budget for a full background catalog scan.
+const DIRECTORY_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
 impl TdxClient {
     pub async fn board_list_page(
         &self,
@@ -63,12 +63,45 @@ impl TdxClient {
                 "board page size must be 1..=150".into(),
             ));
         }
-        let client = self.client(MarketFamily::Main);
         let reply = self
-            .run(context, "TDX board list", async {
-                client.get_mac_board_list(kind as u16, start, count).await
-            })
+            .with_mac(
+                MarketFamily::Main,
+                context,
+                "TDX board list",
+                |client| async move {
+                    client
+                        .board_list(tdx::protocol::mac::MacBoardListRequest {
+                            board_type: kind as u16,
+                            start,
+                            count,
+                            sort_type: 0,
+                            sort_order: 1,
+                        })
+                        .await
+                },
+            )
             .await?;
+        map::board_page(&reply)
+    }
+    /// Fetch one board page on an already-leased socket.
+    async fn board_page_on(
+        &self,
+        client: &tdx::client::StandardClient,
+        kind: BoardKind,
+        start: u16,
+        count: u16,
+    ) -> Result<BoardPage> {
+        let client = tdx::client::mac::Client::new(client.clone());
+        let reply = client
+            .board_list(tdx::protocol::mac::MacBoardListRequest {
+                board_type: kind as u16,
+                start,
+                count,
+                sort_type: 0,
+                sort_order: 1,
+            })
+            .await
+            .map_err(map_tdx_error)?;
         map::board_page(&reply)
     }
     pub async fn board_list(&self, kind: BoardKind) -> Result<Vec<Board>> {
@@ -89,13 +122,20 @@ impl TdxClient {
         let mut items = Vec::new();
         let mut start = 0u32;
         let mut seen = HashSet::new();
-        while start < 10000 {
-            let page = self
-                .board_page(kind, start as u16, (10000 - start).min(150) as u16, context)
-                .await?;
+        // Paging stays on one dedicated socket: a pooled socket may have served
+        // the security directory already, and servers drop those.
+        let client = self.pool(MarketFamily::Main).dedicated(context).await?;
+        let result = loop {
+            let page = match self
+                .board_page_on(&client, kind, start as u16, (10000 - start).min(150) as u16)
+                .await
+            {
+                Ok(page) => page,
+                Err(error) => break Err(error),
+            };
             let count = page.items.len() as u32;
             if count == 0 {
-                break;
+                break Ok(());
             }
             let before = items.len();
             for board in page.items {
@@ -104,13 +144,15 @@ impl TdxClient {
                 }
             }
             if items.len() == before {
-                return Err(Error::Data("board server repeated a page".into()));
+                break Err(Error::Data("board server repeated a page".into()));
             }
             start += count;
             if page.total > 0 && start >= page.total as u32 {
-                break;
+                break Ok(());
             }
-        }
+        };
+        let _ = client.close().await;
+        result?;
         if epoch == self.epoch(MarketFamily::Main) {
             self.inner
                 .catalog
@@ -140,19 +182,24 @@ impl TdxClient {
                 count: (query.count - offset).min(80),
                 ..query
             };
-            let client = self.client(board.family);
+            let board_code = board_code(board)?;
             let reply = self
-                .run(&context, "TDX board members", async {
-                    client
-                        .get_mac_board_members(
-                            &board.code,
-                            page_query.sort_field,
-                            page_query.start,
-                            page_query.count as u8,
-                            u16::from(page_query.order.wire()),
-                        )
-                        .await
-                })
+                .with_mac(
+                    board.family,
+                    &context,
+                    "TDX board members",
+                    |client| async move {
+                        client
+                            .board_members(
+                                board_code,
+                                page_query.sort_field,
+                                page_query.start,
+                                page_query.count as u8,
+                                u16::from(page_query.order.wire()),
+                            )
+                            .await
+                    },
+                )
                 .await?;
             let (total, page) = map::board_members(board.family, &reply)?;
             let count = page.len() as u32;
@@ -209,25 +256,22 @@ impl TdxClient {
                 count: (query.count - offset).min(80),
                 ..query
             };
-            let board_code = exchange_mac_board_code(&board.code)
-                .map_err(|error| map_gotdx_error(gotdx::Error::Protocol(error)))?;
-            let request = MacBoardMembersQuotesDynamicRequest {
-                board_code,
+            let request = tdx::protocol::mac::MacBoardQuotesRequest {
+                board_code: board_code(board)?,
                 sort_type: page_query.sort_field,
                 start: page_query.start,
                 page_size: page_query.count as u8,
                 sort_order: page_query.order.wire(),
                 filter: page_query.filter,
-                field_bitmap: bitmap.0,
-                ..Default::default()
+                bitmap: bitmap.tdx(),
             };
-            let client = self.client(board.family);
             let reply = self
-                .run(context, "TDX board quotes", async {
-                    client
-                        .execute_protocol(&MacBoardMembersQuotesDynamic::new(request))
-                        .await
-                })
+                .with_mac(
+                    board.family,
+                    context,
+                    "TDX board quotes",
+                    |client| async move { client.board_quotes(request).await },
+                )
                 .await?;
             let page = map::board_member_quotes(board.family, bitmap, &reply)?;
             if response_bitmap.is_some_and(|bits| bits != page.bitmap) {
@@ -259,11 +303,17 @@ impl TdxClient {
         Ok(result)
     }
     pub async fn security_count(&self, market: u16) -> Result<u16> {
+        self.security_count_in(market, &self.context()).await
+    }
+    async fn security_count_in(&self, market: u16, context: &Context) -> Result<u16> {
         let market = u8::try_from(market)
             .map_err(|_| Error::InvalidRequest("security market exceeds one byte".into()))?;
-        let client = self.standard_client();
-        self.run(&self.context(), "TDX security count", async {
-            client.stock_count(market).await
+        self.with_standard(context, "TDX security count", |client| {
+            let frame = tdx::protocol::frame_security_count(market, 0);
+            async move {
+                let response = client.inner().request(&frame?).await?;
+                tdx::protocol::decode_security_count(&response.data)
+            }
         })
         .await
     }
@@ -276,6 +326,31 @@ impl TdxClient {
         self.security_page(market, start, count, &self.context())
             .await
     }
+    /// Fetch one directory page on an already-leased socket.
+    async fn security_page_on(
+        &self,
+        client: &tdx::client::StandardClient,
+        market: u16,
+        start: u32,
+        count: u32,
+    ) -> Result<Vec<Security>> {
+        let wire_market = u8::try_from(market)
+            .map_err(|_| Error::InvalidRequest("security market exceeds one byte".into()))?;
+        let frame =
+            tdx::protocol::frame_security_list(wire_market, start, count).map_err(map_tdx_error)?;
+        let client = tdx::client::mac::Client::new(client.clone());
+        let response = client
+            .inner()
+            .request(&frame)
+            .await
+            .map_err(map_tdx_error)?;
+        let reply = tdx::protocol::decode_security_list(&response.data).map_err(map_tdx_error)?;
+        reply
+            .list
+            .iter()
+            .map(|item| map::security_for_market(MarketFamily::Main, market, item))
+            .collect()
+    }
     async fn security_page(
         &self,
         market: u16,
@@ -285,12 +360,13 @@ impl TdxClient {
     ) -> Result<Vec<Security>> {
         let wire_market = u8::try_from(market)
             .map_err(|_| Error::InvalidRequest("security market exceeds one byte".into()))?;
-        let client = self.standard_client();
         let reply = self
-            .run(context, "TDX security list", async {
-                client
-                    .get_security_list_range(wire_market, start, count)
-                    .await
+            .with_standard(context, "TDX security list", |client| {
+                let frame = tdx::protocol::frame_security_list(wire_market, start, count);
+                async move {
+                    let response = client.inner().request(&frame?).await?;
+                    tdx::protocol::decode_security_list(&response.data)
+                }
             })
             .await?;
         reply
@@ -309,22 +385,31 @@ impl TdxClient {
     ) -> Result<Vec<Security>> {
         let wire_market = u8::try_from(market)
             .map_err(|_| Error::InvalidRequest("security market exceeds one byte".into()))?;
-        let client = self.standard_client();
         let total = u32::from(
-            self.run(context, "TDX security count", async {
-                client.stock_count(wire_market).await
-            })
-            .await?,
+            self.security_count_in(u16::from(wire_market), context)
+                .await?,
         );
         let mut items = Vec::new();
         let mut start = 0;
         let mut seen = HashSet::new();
-        while start < total {
-            let page = self
-                .security_page(market, start, (total - start).min(1000), context)
-                .await?;
+        // Live servers answer a directory page only on the socket that completed
+        // the Hello1 handshake shortly before it, and drop that socket once it
+        // has been served. A scan therefore owns one dedicated socket, outside
+        // the pool, for all of its pages.
+        let client = self.pool(MarketFamily::Main).dedicated(context).await?;
+        let result = loop {
+            if start >= total {
+                break Ok(());
+            }
+            let page = match self
+                .security_page_on(&client, market, start, (total - start).min(1000))
+                .await
+            {
+                Ok(page) => page,
+                Err(error) => break Err(error),
+            };
             if page.is_empty() {
-                break;
+                break Ok(());
             }
             start += page.len() as u32;
             let before = items.len();
@@ -334,26 +419,32 @@ impl TdxClient {
                 }
             }
             if items.len() == before {
-                return Err(Error::Data("security server repeated a page".into()));
+                break Err(Error::Data("security server repeated a page".into()));
             }
-        }
-        Ok(items)
+        };
+        let _ = client.close().await;
+        result.map(|()| items)
     }
     pub async fn extended_count(&self) -> Result<u32> {
-        let client = self.extended_client();
-        self.run(&self.context(), "TDX extended count", async {
-            client.ex_count().await
-        })
-        .await
+        self.extended_count_with(&self.context()).await
     }
-    pub async fn extended_categories(&self) -> Result<Vec<ExtendedCategory>> {
-        let client = self.extended_client();
-        let items = self
-            .run(&self.context(), "TDX extended categories", async {
-                client.ex_category_list().await
+    async fn extended_count_with(&self, context: &Context) -> Result<u32> {
+        let reply = self
+            .with_exhq(context, "TDX extended count", |client| async move {
+                client.count().await
             })
             .await?;
-        Ok(items.iter().map(map::extended_category).collect())
+        Ok(reply.count)
+    }
+    pub async fn extended_categories(&self) -> Result<Vec<ExtendedCategory>> {
+        let page = self
+            .with_exhq(
+                &self.context(),
+                "TDX extended categories",
+                |client| async move { client.categories().await },
+            )
+            .await?;
+        Ok(page.items.iter().map(map::extended_category).collect())
     }
     pub async fn extended_list_page(
         &self,
@@ -375,25 +466,24 @@ impl TdxClient {
                 "extended page must request 1..=1000 entries".into(),
             ));
         }
-        let client = self.extended_client();
         let reply = self
-            .run(context, "TDX extended list", async {
-                client.ex_get_list(start, count).await
+            .with_exhq(context, "TDX extended list", |client| async move {
+                client.instruments(start, count).await
             })
             .await?;
-        if reply.start != start {
+        if reply.declared_count != 0 && usize::from(reply.declared_count) != reply.items.len() {
             return Err(Error::Data(
-                "extended list offset does not match request".into(),
+                "extended list count does not match its records".into(),
             ));
         }
         // The extended directory contains separator/placeholder rows whose
         // codes are not canonical symbols; skip those instead of discarding a
         // whole 100k-row catalog page for one malformed entry.
-        let received = reply.list.len();
+        let received = reply.items.len();
         Ok((
             received,
             reply
-                .list
+                .items
                 .iter()
                 .filter_map(|item| map::extended_symbol(item).ok())
                 .collect(),
@@ -403,12 +493,7 @@ impl TdxClient {
         self.extended_with_context(&self.context()).await
     }
     async fn extended_with_context(&self, context: &Context) -> Result<Vec<ExtendedSecurity>> {
-        let client = self.extended_client();
-        let total = self
-            .run(context, "TDX extended count", async {
-                client.ex_count().await
-            })
-            .await?;
+        let total = self.extended_count_with(context).await?;
         if total > 200000 {
             return Err(Error::Data("extended catalog exceeds 200000 rows".into()));
         }
@@ -447,12 +532,22 @@ impl TdxClient {
         });
     }
     async fn scan_catalog(&self, generation: u64) {
-        let context = self.context();
+        // Directory warm-up pages tens of thousands of rows across three
+        // markets, far more than one interactive request; it runs in the
+        // background and gets its own wide budget.
+        let context = Context::new(
+            &crate::RequestOptions {
+                cancellation: CancellationToken::new(),
+                timeout: Some(DIRECTORY_BUDGET),
+            },
+            self.inner.shutdown.clone(),
+            DIRECTORY_BUDGET,
+        );
         // Three mainland markets are scanned together; fill the small standard
         // pool first so they do not queue behind a single dial.
         let _ = self
             .run(&context, "prefill directory pool", async {
-                self.standard_client().prefill().await
+                self.pool(MarketFamily::Main).prefill().await
             })
             .await;
         let epochs = [
@@ -460,12 +555,16 @@ impl TdxClient {
             self.epoch(MarketFamily::Extended),
         ];
         let mainland = async {
-            let (sz, sh, bj, boards) = tokio::join!(
-                self.securities_with_context(0, &context),
-                self.securities_with_context(1, &context),
-                self.securities_with_context(2, &context),
-                self.board_list_with_context(BoardKind::All, &context)
-            );
+            // Each scan owns a dedicated socket, and live servers only keep a
+            // small number of concurrent directory sessions, so the markets and
+            // the board list are scanned one after another.
+            let sz = self.securities_with_context(0, &context).await;
+            let sh = self.securities_with_context(1, &context).await;
+            let bj = self.securities_with_context(2, &context).await;
+            // A server drops a socket after serving a directory, so the board
+            // list runs on its own freshly handshaken socket.
+            self.inner.catalog.boards.lock().await.clear();
+            let boards = self.board_list_with_context(BoardKind::All, &context).await;
             let mut items = Vec::new();
             let mut warnings = Vec::new();
             for (market, result) in [(0, sz), (1, sh), (2, bj)] {
@@ -503,8 +602,8 @@ impl TdxClient {
             }
             (items, warnings)
         };
-        let ((mut items, mut warnings), extended) =
-            tokio::join!(mainland, self.extended_with_context(&context));
+        let (mut items, mut warnings) = mainland.await;
+        let extended = self.extended_with_context(&context).await;
         if !self.scan_current(generation, epochs) {
             if self.inner.catalog.generation.load(Ordering::Acquire) == generation {
                 self.inner.catalog.loading.store(false, Ordering::Release);
@@ -608,10 +707,15 @@ impl TdxClient {
         }
     }
 }
+/// Resolves a board symbol to its MAC board code.
+fn board_code(board: &Symbol) -> Result<u32> {
+    tdx::protocol::mac_board_code(&board.code)
+        .map_err(|error| Error::InvalidRequest(error.to_string()))
+}
+
 fn validate_member_query(board: &Symbol, query: &BoardMembersRequest) -> Result<()> {
     board.validate()?;
-    exchange_mac_board_code(&board.code)
-        .map_err(|error| map_gotdx_error(gotdx::Error::Protocol(error)))?;
+    board_code(board)?;
     if query.count == 0 || query.count > 10000 || query.start.checked_add(query.count).is_none() {
         return Err(Error::InvalidRequest(
             "member count must be 1..=10000 and offset must fit u32".into(),

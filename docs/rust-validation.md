@@ -53,7 +53,9 @@ macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍�
 
 旧 Qt/Go 源码及其原测试已从工作树移除，完整历史保留在 Git（`223fe29` 及之前），Cargo 从未加载它们。
 
-## gotdx-rs 迁移复验（2026-12-09）
+## gotdx-rs 迁移复验（2026-12-09，已被 tdx 迁移取代）
+
+> 本节为历史记录：2026-12-12 起行情客户端改为 vendored `tdx`，见下文「tdx 迁移复验」。
 
 行情客户端从手写 `crates/tdx` 协议/连接层切换为 vendored 的上游 Rust 客户端：`vendor/gotdx-rs`，来源 `log2c/gotdx` 的 `rust-port` 分支，提交 `0078f009e6e4c4a15589179d3c4827a363e65b43`。`crates/tdx` 保留应用 DTO、聚合、交易日历、代理/网卡拨号器和独立 0x0547 推送；本地补丁清单见 `vendor/gotdx-rs/VENDORED.md`。
 
@@ -64,7 +66,7 @@ macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍�
 - `cargo test --workspace`：**149 passed，0 failed，3 ignored**。
   - TDX：15 单元 + 10 模拟服务器 + 5 协议/推送回归 + 1 文档测试；其中帧碎片/压缩、传输重试、期货分时跨午夜与 K 线夜盘回归保留。
   - 其余模块数量与上一节一致，应用状态机与基础设施无回归。
-- `cargo test --manifest-path vendor/gotdx-rs/Cargo.toml --workspace --exclude xtask`：通过（含上游夹具测试）。
+- `cargo test --manifest-path vendor/gotdx-rs/Cargo.toml --workspace --exclude xtask`：通过（含上游夹具测试；该目录随后已被 `vendor/tdx` 取代）。
 - 在线 `--check --no-cloud-sync`，独立数据目录，返回 0：
   - 主行情 121.37.207.165:7709，协议已验证；扩展行情 116.205.135.205:7727，146 ms，协议已验证。
   - 5/5 个订阅证券有有效价格；上证分时 155 点；日 K 1049 根；市场宽度 955 / 70 / 4562（实时快照，仅证明链路）。
@@ -97,3 +99,23 @@ macOS 的全局热键、跨 Space、穿透点击、多屏热拔插等组合仍�
 - README 本地链接、三张截图路径和 `git diff --check`：通过。
 
 当前 Windows/RDP 环境下，后续悬浮窗捕获曾返回停留在启动页的画面，但应用日志显示准备完成且内容渲染分支已执行。此现象的根因未确定，不能据此认定真实桌面渲染有缺陷或捕获正常。基于该现象尝试的启动状态与重绘修改已撤回，未将其作为修复保留。Windows headless 渲染测试因缺少 `HeadlessRenderer` 失败，未计入通过项；本次没有完成全部原生桌面交互验收。
+
+## tdx 迁移复验（2026-12-12）
+
+行情客户端从 vendored `gotdx-rs` 改为 vendored `tdx`（上游 `log2c/tdx` 的 `rust-rewrite` 分支）。`vendor/tdx` 原样镜像 `.crates/tdx` 依赖的协议库，`crates/tdx` 保留应用 DTO、聚合、交易日历、`pool.rs` 轻量连接池、统一代理/网卡拨号与独立 0x0547 推送。
+
+上游 `rust-rewrite` 当时没有 MAC（0x12xx）与证券目录协议，因此在 `tdx` 的 `feat/mac-protocol` 分支补齐：`protocol::mac`（批量行情 0x122b、板块行情 0x122c、板块列表 0x1231、K 线 0x122e、多日分时 0x123e 及 160 位动态字段表）、`protocol::directory`（0x044e/0x044d）、`protocol::exhq` 分类表（0x23f2）、`client::mac` 门面，以及可克隆共享传输的 `StandardClient`/`ExtendedClient` 与 ExHq `login`。差异与同步步骤见 `vendor/tdx/VENDORED.md`。
+
+实际执行：
+
+- `cargo test --manifest-path vendor/tdx/Cargo.toml --all-features`：通过（63 单元 + 4 客户端 + 3 MAC 客户端 + 6 帧/传输 + 14 夹具）。
+- `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`（`vendor/tdx`）：通过。
+- `cargo clippy -p mystocks-tdx --all-targets -- -D warnings`：通过。
+- `cargo test --workspace`：通过；其中 `mystocks-tdx` 为 29 单元 + 15 本地模拟服务器 + 18 协议/推送回归 + 1 文档测试。
+- 真实服务器联调（2026-12-12，离线测试之外另行执行）：
+  - 主行情 `121.37.207.165:7709`、扩展行情 `116.205.135.205:7727` 均通过协议验证。
+  - 报价：`600519`、`000001`、`HSI`（扩展族）均返回价格与涨跌幅，无缺失、无失败。
+  - 分时、日 K（含扩展族 HSI）、板块列表、扩展目录计数与分页均正常。
+  - 证券目录：深 24945、沪 28068、京 397 条，单市场扫描约 2–3 秒；预热完成后检索「茅台」命中 `600519`。
+- 联调中发现并修复的协议差异（详见 `vendor/tdx/VENDORED.md`）：扩展族必须用 `0x01` 前缀、扩展 setup 应答异步且 `msg_id` 不固定、标准目录需先 Hello1、`0x044e`/`0x044d` 的长度声明与实际负载不一致、证券列表记录为 37 字节、服务端在服务过目录后会主动断开该连接。
+

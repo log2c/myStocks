@@ -6,18 +6,18 @@
 
 macOS 需要 Xcode（含 Metal 编译工具）及 Command Line Tools。Windows 使用 Visual Studio 2022 C++ Build Tools、Windows SDK 和 MSVC Rust target。GPUI 需要可用 GPU/图形驱动，系统框架属于正常原生构建依赖。当前发布与原生 CI 构建目标为 macOS arm64 和 Windows x86_64。
 
-## gotdx-rs 依赖
+## tdx 依赖
 
-行情协议与连接池来自 vendored 的 gotdx Rust 客户端：`vendor/gotdx-rs`（上游 `log2c/gotdx` 的 `rust-port` 分支，MIT）。它作为独立 Cargo workspace 保留，根 workspace 通过 `exclude` 排除它，`crates/tdx` 以 path 依赖引入。
+行情协议来自 vendored 的 `tdx` 协议库：`vendor/tdx`（上游 `log2c/tdx` 的 `rust-rewrite` 分支，MIT）。它作为独立 Cargo package 保留，根 workspace 通过 `exclude` 排除它，`crates/tdx` 以 path 依赖引入并自带连接池、拨号与推送。
 
 本地只保留 `VENDORED.md` 中列出的少量补丁：代理/网卡拨号器、取消时丢弃半读连接、公开 `execute_protocol`、保留 MAC 分时未分组原始点、连接池预填充/等待窗口，以及关闭上游默认的期货日历特性。升级步骤：
 
 ```sh
-rm -rf vendor/gotdx-rs
-cp -R /path/to/gotdx/rust vendor/gotdx-rs
-rm -rf vendor/gotdx-rs/target
+rm -rf vendor/tdx
+cp -R /path/to/tdx vendor/tdx
+rm -rf vendor/tdx/target
 # 重新应用 VENDORED.md 的补丁，然后：
-cargo test --manifest-path vendor/gotdx-rs/Cargo.toml --workspace --exclude xtask
+cargo test --manifest-path vendor/tdx/Cargo.toml --all-features
 ```
 
 ## 构建与运行
@@ -49,7 +49,7 @@ cargo build -p mystocks --release --locked
 ```sh
 cargo test -p mystocks-domain -p mystocks-application --locked
 cargo test -p mystocks-tdx -p mystocks-infrastructure -p mystocks-platform --locked
-cargo test --manifest-path vendor/gotdx-rs/Cargo.toml --workspace --exclude xtask
+cargo test --manifest-path vendor/tdx/Cargo.toml --all-features
 ```
 
 测试使用本地模拟服务器、固定报文和临时目录，不要求真实 Gist 或行情服务器响应。真实行情连接诊断独立执行。

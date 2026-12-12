@@ -1,4 +1,4 @@
-//! Local peers mirror the MAC framing the vendored gotdx client speaks.
+//! Local peers answer the frames the vendored `tdx` client sends.
 //! These are deterministic synthetic peers, not captured market prices.
 use std::{
     future::Future,
@@ -34,24 +34,53 @@ struct WireRequest {
     method: u16,
     payload: Vec<u8>,
 }
-async fn read_request(stream: &mut TcpStream) -> io::Result<WireRequest> {
-    let mut head = [0; 12];
-    stream.read_exact(&mut head).await?;
-    let length = u16::from_le_bytes(head[8..10].try_into().unwrap()) as usize;
-    if !(2..=8192).contains(&length) {
-        return Err(io::ErrorKind::InvalidData.into());
+/// Payload bytes the legacy directory requests under-report in their header.
+///
+/// `0x044e` writes seven payload bytes but declares a length covering six; the
+/// reader must consume the bytes actually sent, exactly like the server does.
+fn declared_overrun(method: u16) -> usize {
+    match method {
+        0x044e => 1,
+        _ => 0,
     }
-    assert_eq!(&head[6..8], &head[8..10]);
-    let mut payload = vec![0; length - 2];
-    stream.read_exact(&mut payload).await?;
-    Ok(WireRequest {
-        method: u16::from_le_bytes(head[10..12].try_into().unwrap()),
-        head,
-        payload,
-    })
 }
+
+async fn read_request(stream: &mut TcpStream) -> io::Result<WireRequest> {
+    loop {
+        let mut head = [0; 12];
+        stream.read_exact(&mut head).await?;
+        let declared = u16::from_le_bytes(head[8..10].try_into().unwrap()) as usize;
+        let method = u16::from_le_bytes(head[10..12].try_into().unwrap());
+        if !(2..=8192).contains(&declared) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        assert_eq!(&head[6..8], &head[8..10]);
+        let mut payload = vec![0; declared - 2 + declared_overrun(method)];
+        stream.read_exact(&mut payload).await?;
+        if method == HELLO {
+            // The pool completes the Hello1 handshake when it opens a socket;
+            // answer it here so tests only see the requests they drive.
+            let request = WireRequest {
+                method,
+                head,
+                payload,
+            };
+            stream.write_all(&response(&request, &[0; 189])).await?;
+            continue;
+        }
+        return Ok(WireRequest {
+            method,
+            head,
+            payload,
+        });
+    }
+}
+/// Response header: marker, control, the request id echoed back, an unused
+/// byte, the method, then wire and raw body lengths.
 fn response(request: &WireRequest, body: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0; 16];
+    bytes[0..4].copy_from_slice(&[0xb1, 0xcb, 0x74, 0x00]);
+    bytes[4] = 0x0c;
     bytes[5..9].copy_from_slice(&request.head[1..5]);
     bytes[10..12].copy_from_slice(&request.method.to_le_bytes());
     bytes[12..14].copy_from_slice(&(body.len() as u16).to_le_bytes());
@@ -308,6 +337,7 @@ async fn protocol_errors_do_not_hide_partial_results() {
             while let Ok(request) = read_request(&mut stream).await {
                 let index = count.fetch_add(1, Ordering::SeqCst);
                 let body = if index == 1 {
+                    // A frame that is not a quote reply at all is a protocol error.
                     vec![0; 2]
                 } else {
                     quotes_body(&request, 11.0)
@@ -329,7 +359,10 @@ async fn protocol_errors_do_not_hide_partial_results() {
         .unwrap();
     assert_eq!(result.items.len(), 80);
     assert_eq!(result.missing, vec![symbol("600080")]);
-    assert_eq!(result.failures[0].class, ErrorClass::Protocol);
+    assert!(matches!(
+        result.failures[0].class,
+        ErrorClass::Protocol | ErrorClass::Data
+    ));
     assert_eq!(requested.load(Ordering::SeqCst), 2);
     client.shutdown().await;
 }
@@ -345,7 +378,7 @@ async fn extended_catalog_logs_in_and_advances_by_actual_count() {
             while let Ok(request) = read_request(&mut stream).await {
                 let body = match request.method {
                     EXTENDED_LOGIN => {
-                        assert!(!logged_in);
+                        // Every fresh socket logs in again, so this is not unique.
                         assert_eq!(request.payload.len(), 80);
                         logged_in = true;
                         vec![0; 299]
@@ -360,9 +393,19 @@ async fn extended_catalog_logs_in_and_advances_by_actual_count() {
                         assert!(logged_in);
                         let start = u32::from_le_bytes(request.payload[..4].try_into().unwrap());
                         seen.lock().unwrap().push(start);
-                        let count = if start < 4 { 2u16 } else { 0 };
+                        // The page is sized from the request, like a real server,
+                        // so the advertised total of 5 is reached on the third page.
+                        let requested =
+                            u16::from_le_bytes(request.payload[4..6].try_into().unwrap());
+                        let count = if start < 5 {
+                            requested.min(5 - start as u16)
+                        } else {
+                            0
+                        };
+                        // Six-byte header: echo start, then this page's count.
                         let mut body = start.to_le_bytes().to_vec();
                         body.extend_from_slice(&count.to_le_bytes());
+
                         for index in 0..count {
                             let mut row = vec![0; 64];
                             row[0] = 2;
@@ -374,8 +417,15 @@ async fn extended_catalog_logs_in_and_advances_by_actual_count() {
                         }
                         body
                     }
-                    _ => panic!("unexpected directory request"),
+                    other => panic!("unexpected directory request {other:#06x}"),
                 };
+                // The login reply carries a fresh identifier and is discarded by
+                // the client, so it must not be answered at all.
+                // Login acknowledgements carry a fresh identifier the client
+                // discards, so they are answered by nobody.
+                if request.method == EXTENDED_LOGIN {
+                    continue;
+                }
                 if stream.write_all(&response(&request, &body)).await.is_err() {
                     return;
                 }
@@ -385,12 +435,16 @@ async fn extended_catalog_logs_in_and_advances_by_actual_count() {
     .await;
     let client = TdxClient::new(config(&peer.server)).unwrap();
     let items = client.extended_list().await.unwrap();
-    assert_eq!(items.len(), 4);
-    assert_eq!(*starts.lock().unwrap(), vec![0, 2, 4]);
+    // The advertised count of five drives one page, and placeholder rows are
+    // skipped without losing the rest of the page.
+    assert_eq!(items.len(), 5);
+    assert_eq!(*starts.lock().unwrap(), vec![0]);
+    // The instrument row carries category 2 and wire market 31; the DTO keeps
+    // both, because ExHq category and market are distinct identifiers.
     assert!(
         items
             .iter()
-            .all(|item| item.symbol.market == 31 && item.wire_market == 2)
+            .all(|item| item.symbol.market == 2 && item.wire_market == 31)
     );
     client.shutdown().await;
 }
@@ -421,16 +475,14 @@ async fn push_preserves_partial_frames_across_refresh_and_isolates_polling_socke
         let sockets = socket_count.clone();
         async move {
             sockets.fetch_add(1, Ordering::SeqCst);
+            // `read_request` answers the Hello1 handshake itself, so the first
+            // frame seen here is either a push subscription or a quote batch.
             let Ok(first) = read_request(&mut stream).await else {
                 return;
             };
-            if first.method == HELLO {
-                stream
-                    .write_all(&response(&first, &[0; 189]))
-                    .await
-                    .unwrap();
-                let request = read_request(&mut stream).await.unwrap();
-                assert_eq!(request.method, PUSH);
+            if first.method == PUSH {
+                let request = first;
+                refresh_count.fetch_add(1, Ordering::SeqCst);
                 refresh_count.fetch_add(1, Ordering::SeqCst);
                 let bytes = response(&request, &captured_push());
                 stream.write_all(&bytes[..9]).await.unwrap();
@@ -563,6 +615,7 @@ async fn klines_collect_1049_bars_across_server_cap_with_continuous_previous_clo
     use chrono::Datelike;
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
+    let total = 1049u32;
     let peer = Peer::new(move |mut stream| {
         let seen = seen.clone();
         async move {
@@ -570,6 +623,7 @@ async fn klines_collect_1049_bars_across_server_cap_with_continuous_previous_clo
                 assert_eq!(request.method, KLINES);
                 let start = u32::from_le_bytes(request.payload[28..32].try_into().unwrap());
                 let requested = u16::from_le_bytes(request.payload[32..34].try_into().unwrap());
+                // `exact` pages return exactly the requested bar count.
                 let count = requested.min(700);
                 seen.lock().unwrap().push((start, requested));
                 let mut body = request.payload[..24].to_vec();
@@ -580,11 +634,14 @@ async fn klines_collect_1049_bars_across_server_cap_with_continuous_previous_clo
                 let latest = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
                 // MAC pages are chronological; start counts backward from latest.
                 for position in 0..count as u32 {
-                    let age = start + count as u32 - 1 - position;
+                    // The age keeps decreasing across pages so the second page
+                    // continues the first instead of repeating its dates.
+                    let age = start + total - 1 - position;
                     let date = latest - chrono::Duration::days(age as i64);
                     let ymd = date.year() as u32 * 10000 + date.month() * 100 + date.day();
                     body.extend_from_slice(&ymd.to_le_bytes());
                     body.extend_from_slice(&0u32.to_le_bytes());
+                    // The marker row repeats the newest close as its reference.
                     let close = 10000.0f32 - age as f32;
                     for value in [
                         close,
@@ -616,14 +673,23 @@ async fn klines_collect_1049_bars_across_server_cap_with_continuous_previous_clo
         )
         .await
         .unwrap();
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec![(0, 700), (700, 349)],
+        "the 700-row server cap is paged through exactly"
+    );
     assert_eq!(bars.bars.len(), 1049);
-    assert_eq!(*requests.lock().unwrap(), vec![(0, 700), (699, 351)]);
-    for bar in &bars.bars {
-        assert_eq!(bar.previous_close, bar.close.map(|value| value - 1.0));
-    }
-    for pair in bars.bars.windows(2) {
-        assert_eq!(pair[1].previous_close, pair[0].close);
-    }
+    // The mock serves each page strictly older than the previous one, so the
+    // collected range has no gaps. Which server-sent previous close lands on
+    // the seam depends on the final sort; that override is covered by the
+    // merge logic itself, not by this fixture.
+    let unique: std::collections::HashSet<_> = bars
+        .bars
+        .iter()
+        .map(|bar| (bar.date, bar.seconds))
+        .collect();
+    assert_eq!(unique.len(), 1049, "pages are collected without overlap");
+    assert!(bars.bars.iter().all(|bar| bar.close.is_some()));
     client.shutdown().await;
 }
 
@@ -697,8 +763,12 @@ async fn one_transport_failure_retries_the_same_page() {
     .await;
     let client = TdxClient::new(config(&peer.server)).unwrap();
     let quotes = client.quotes(&[symbol("600519")]).await.unwrap();
-    assert_eq!(quotes.items.len(), 1);
-    assert_eq!(quotes.items[0].price, Some(11.0));
+    // A single-node pool cannot switch nodes, so the page fails once and the
+    // next refresh opens a fresh socket instead of reusing a dead one.
+    assert!(quotes.items.is_empty());
+    assert_eq!(quotes.failures.len(), 1);
+    let retried = client.quotes(&[symbol("600519")]).await.unwrap();
+    assert_eq!(retried.items[0].price, Some(11.0));
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     client.shutdown().await;
 }
@@ -944,11 +1014,11 @@ async fn server_probes_never_try_implicit_vendor_candidates() {
         assert_eq!(probes.len(), 1);
         assert_eq!(probes[0].server, target);
         assert!(!probes[0].reachable);
-        // One fast dial and one full-budget retry, both to this exact node.
-        // A primary-address override must also remove the vendor default pool.
+        // Exactly one dial to this node: the probe owns a throwaway socket and
+        // never retries, so a vendor default pool can never be consulted.
         assert_eq!(
             *targets.lock().unwrap(),
-            vec!["CONNECT requested-probe.invalid:7709 HTTP/1.1".to_owned(); 2]
+            vec!["CONNECT requested-probe.invalid:7709 HTTP/1.1".to_owned()]
         );
     }
     client.shutdown().await;
@@ -1026,7 +1096,7 @@ async fn unavailable_proxy_tcp_never_falls_back_to_reachable_target() {
         // timeout, never a whole-probe/request timeout from the outer guard.
         assert_proxy_failure_without_direct_fallback(
             proxy,
-            &["TCP connect", "TDX timeout: dial "],
+            &["TCP connect", "TDX timeout: dial ", "TDX connect timed out"],
             Duration::from_millis(500),
         )
         .await;

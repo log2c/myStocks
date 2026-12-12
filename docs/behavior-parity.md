@@ -7,7 +7,7 @@
 | 证券身份、旧编码/科创指数 | watchlist_utils / config_manager | domain/security、infrastructure/config/storage | 离线迁移和持久化测试 |
 | 报价合并、成本、reset/partial | quote_model | domain/quote、application/presentation、apps/services/quotes | 领域与组装回归 |
 | 竞价/昨收/交易时钟 | app_controller、bridge/main | domain/chart/sessions、tdx/projection、application/runtime | 固定时钟与服务端戳测试 |
-| 连接池 / 换站 / epoch | bridge/lanes、servers | vendored gotdx-rs、tdx/client | 本地模拟服务、取消、重建池回归 |
+| 连接池 / 换站 / epoch | bridge/lanes、servers | vendored tdx、tdx/pool 与 tdx/client | 本地模拟服务、取消、重建池回归 |
 | 独立 0x0547 价格推送 | bridge/push | tdx/push、tdx/wire、apps/services/quotes | 固定捕获报文、碎片/变长整数测试、真实链路诊断 |
 | 分时 0x123E / 完整分钟量 | bridge/main、timeline_popup | tdx/map/projection、domain/chart/volume、ui-gpui/charts | 字段映射、领域计算与桌面绘制验收 |
 | 日周月 / 1049 历史 / 单位 | bridge/main、daily_kline_chart | tdx/map/projection、domain/chart | 映射分页与均线预热测试 |
@@ -19,7 +19,7 @@
 | THS 分布/成交额/热度/涨跌停池 | quote_provider、limit_pool_provider | infrastructure/ths | 端点解析及本地分页模拟 |
 | 分组、自选、成本编辑、排序 | settings_dialog、app_controller | domain/watchlist、application/runtime、ui-gpui/settings | 领域/状态机/文件事务 + 界面待验收 |
 | Qt INI 和 YAML 兼容 | config_manager | infrastructure/qt_ini/config/storage | 真实 Qt 样本、往返、坏文档及隐藏项测试 |
-| 网卡、代理及 UA | network_utils、bridge/proxy | platform/network、infrastructure/http、tdx/network（gotdx Connector） | 互斥、绑定失败、代理协议、本地模拟 |
+| 网卡、代理及 UA | network_utils、bridge/proxy | platform/network、infrastructure/http、tdx/network（统一拨号） | 互斥、绑定失败、代理协议、本地模拟 |
 | Gist 手动/自动 | settings_dialog、app_controller | infrastructure/gist、application/runtime | 模拟 HTTP；不使用真实凭证测试上传 |
 | 更新、版本比较、加速下载 | updater、update_dialog | infrastructure/updater、application/runtime、ui-gpui | 版本/平台选择/取消/截断模拟 |
 | 托盘、热键、单实例 | app_controller、main | platform/tray/hotkey/instance | 纯逻辑与临时锁；真实系统菜单/焦点待验收 |

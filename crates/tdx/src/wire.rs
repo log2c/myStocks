@@ -1,8 +1,8 @@
 //! Framing for the dedicated 0x0547 push channel.
 //!
-//! Ordinary request/response traffic goes through `gotdx-client`; this module
-//! only keeps the incremental frame decoder and request encoder that the push
-//! socket needs, because push replies arrive without a matching request.
+//! Ordinary request/response traffic goes through `tdx` transports; this
+//! module only keeps the incremental frame decoder and request encoder that the
+//! push socket needs, because push replies arrive without a matching request.
 use std::io::Read;
 
 use flate2::read::ZlibDecoder;

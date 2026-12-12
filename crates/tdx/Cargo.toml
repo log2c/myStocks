@@ -6,7 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license = "MIT"
 repository.workspace = true
-description = "myStocks adapter over the vendored gotdx rust-port TongDaXin client"
+description = "myStocks adapter over the vendored tdx (rust-rewrite) TongDaXin client"
 
 [dependencies]
 chrono.workspace = true
@@ -16,7 +16,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 mystocks-platform.workspace = true
-gotdx.workspace = true
+tdx.workspace = true
 base64 = "0.22"
 rusqlite = { version = "0.43", features = ["bundled", "serialize"] }
 
