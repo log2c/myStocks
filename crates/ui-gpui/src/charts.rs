@@ -199,6 +199,8 @@ impl AppView {
             latest_index.and_then(|index| candle_reference(&chart, index))
         };
         let change = chart_change(latest_price, reference);
+        // 分时涨跌额与涨跌幅同基准（昨收），缺失时保持未知而不是伪造成 0。
+        let amount = chart_change_amount(latest_price, reference);
         let (_, change_label) = chart_period_labels(chart.period);
         let selected = (!chart.period.is_timeline())
             .then(|| {
@@ -228,18 +230,16 @@ impl AppView {
                     .child(
                         div()
                             .id("chart-drag-region")
-                            .flex_1()
-                            .min_w_0()
+                            .flex_shrink_0()
                             .h_flex()
                             .items_center()
-                            .gap_4()
+                            .gap_2()
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 crate::windows::start_window_drag(window)
                             })
                             .child(
                                 div()
                                     .v_flex()
-                                    .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
                                     .child(
@@ -260,43 +260,73 @@ impl AppView {
                                             .child(display_code),
                                     ),
                             )
+                            .when(chart.period.is_timeline(), |this| {
+                                // 分时：价格、涨跌幅、涨跌额紧跟在名称之后，三种颜色同源。
+                                this.child(
+                                    div()
+                                        .id("chart-timeline-quote")
+                                        .test_support()
+                                        .h_flex()
+                                        .flex_shrink_0()
+                                        .items_baseline()
+                                        .gap_2()
+                                        .text_color(chart_change_color(&chart, change))
+                                        .child(
+                                            div()
+                                                .id("chart-latest-price")
+                                                .text_2xl()
+                                                .when(compact, |this| this.text_lg())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(number(latest_price, 3)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("chart-period-change")
+                                                .text_xs()
+                                                .child(percent(change)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("chart-period-amount")
+                                                .text_xs()
+                                                .child(change_amount(amount)),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_end()
                             .child(
                                 div()
-                                    .v_flex()
-                                    .flex_shrink_0()
-                                    .items_end()
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_3()
-                                            .text_color(chart_change_color(&chart, change))
-                                            .child(
-                                                div()
-                                                    .id("chart-latest-price")
-                                                    .text_2xl()
-                                                    .when(compact, |this| this.text_lg())
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(number(latest_price, 3)),
-                                            )
-                                            .child(
-                                                div().id("chart-period-change").text_xs().child(
-                                                    // 分时右上角只保留涨跌幅数值，不再重复“日涨幅”。
-                                                    if chart.period.is_timeline() {
-                                                        percent(change)
-                                                    } else {
-                                                        format!(
-                                                            "{change_label} {}",
-                                                            percent(change)
-                                                        )
-                                                    },
-                                                ),
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .text_color(chart_change_color(&chart, change))
+                                    .when(!chart.period.is_timeline(), |this| {
+                                        this.child(
+                                            div()
+                                                .id("chart-latest-price")
+                                                .text_2xl()
+                                                .when(compact, |this| this.text_lg())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(number(latest_price, 3)),
+                                        )
+                                    })
+                                    .when(!chart.period.is_timeline(), |this| {
+                                        this.child(
+                                            div().id("chart-period-change").text_xs().child(
+                                                format!("{change_label} {}", percent(change)),
                                             ),
-                                    )
-                                    .when(chart.cost.is_some(), |this| {
-                                        this.child(chart_cost_summary(&chart, latest_price))
+                                        )
                                     }),
-                            ),
+                            )
+                            .when(chart.cost.is_some(), |this| {
+                                this.child(chart_cost_summary(&chart, latest_price))
+                            }),
                     )
                     .when(!hover, |this| {
                         this.child(crate::components::close_button(
@@ -605,6 +635,23 @@ fn chart_change(price: Option<f64>, reference: Option<f64>) -> Option<f64> {
         .zip(reference.filter(|value| value.is_finite() && *value > 0.))
         .map(|(price, reference)| (price - reference) / reference * 100.)
         .filter(|value| value.is_finite())
+}
+
+/// 涨跌额：与 `chart_change` 共用同一价格与基准，任一无效即未知。
+fn chart_change_amount(price: Option<f64>, reference: Option<f64>) -> Option<f64> {
+    price
+        .filter(|value| value.is_finite())
+        .zip(reference.filter(|value| value.is_finite() && *value > 0.))
+        .map(|(price, reference)| price - reference)
+        .filter(|value| value.is_finite())
+}
+
+/// 涨跌额与涨跌幅同色、同符号宽度（`+0.000` / `-0.000`）。
+fn change_amount(value: Option<f64>) -> String {
+    value
+        .filter(|value| value.is_finite())
+        .map(|value| format!("{value:+.3}"))
+        .unwrap_or_else(|| "—".into())
 }
 
 fn candle_reference(chart: &ChartView, index: usize) -> Option<f64> {
@@ -2255,9 +2302,9 @@ fn text_sized(
 mod tests {
     use super::{
         Candle, ChartPeriod, ChartView, axis_label, breadth_axis, breadth_count_label,
-        candle_change_to_latest, candle_reference, chart_change, chart_identity,
-        chart_period_labels, ma_legend_rows, price_axis_range, timeline_axis, timeline_data_range,
-        timeline_price_extrema, timeline_volume_width,
+        candle_change_to_latest, candle_reference, change_amount, chart_change,
+        chart_change_amount, chart_identity, chart_period_labels, ma_legend_rows, price_axis_range,
+        timeline_axis, timeline_data_range, timeline_price_extrema, timeline_volume_width,
     };
     use chrono::TimeZone as _;
     use mystocks_application::ui::{TimelinePoint, WindowKind};
@@ -2670,6 +2717,28 @@ mod tests {
         assert_eq!(candle_change_to_latest(&chart, 0), None);
         chart.period = ChartPeriod::FiveDay;
         assert_eq!(candle_change_to_latest(&chart, 0), None);
+    }
+
+    #[test]
+    fn timeline_header_amount_shares_the_percent_baseline_and_tone() {
+        // 分时头部：涨跌额 = 最新价 − 昨收，与涨跌幅同色、同符号。
+        assert_eq!(chart_change_amount(Some(10.5), Some(10.)), Some(0.5));
+        assert_eq!(change_amount(Some(0.5)), "+0.500");
+        assert_eq!(change_amount(Some(-0.5)), "-0.500");
+        assert_eq!(change_amount(Some(0.)), "+0.000");
+        // 与百分比一致：基准无效时两者都未知，不能显示 0。
+        for reference in [None, Some(0.), Some(-1.), Some(f64::NAN)] {
+            assert_eq!(chart_change_amount(Some(10.5), reference), None);
+            assert_eq!(change_amount(None), "—");
+        }
+        for price in [None, Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(chart_change_amount(price, Some(10.)), None);
+        }
+        // 额度与百分比来自同一对输入，符号不会互相矛盾。
+        let (price, reference) = (9.98, 10.);
+        let amount = chart_change_amount(Some(price), Some(reference)).unwrap();
+        assert!((amount + 0.02).abs() < 1e-9, "{amount}");
+        assert!(chart_change(Some(price), Some(reference)).unwrap() < 0.);
     }
 
     #[test]
