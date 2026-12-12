@@ -1,7 +1,7 @@
 //! Tokio-based TongDaXin market data adapter for myStocks.
 //!
 //! `TdxClient` is UI independent. Its clones share small per-family pools of
-//! vendored `tdx` transports, while `PushSubscription` owns an additional
+//! `tdx` transports, while `PushSubscription` owns an additional
 //! independent 0x0547 connection. Configuration and DTOs are serde-compatible;
 //! proxy secrets are redacted.
 //!
@@ -18,7 +18,7 @@
 //! ```
 //!
 //! Wire codecs come from <https://github.com/log2c/tdx/tree/rust-rewrite>
-//! (MIT, vendored under `vendor/tdx`); this crate keeps the connection pools,
+//! (MIT, pinned to a commit in `Cargo.lock`); this crate keeps the connection pools,
 //! proxy/interface dialing, DTOs, aggregation policy, calendar handling and the
 //! 0x0547 push socket. No Go, Qt, dynamic library or helper process.
 

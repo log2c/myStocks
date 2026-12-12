@@ -55,4 +55,4 @@ Tokio 多线程运行时持有网络、文件和应用状态机。GPUI 在平台
 
 测试分纯领域、应用状态机、协议固定报文/本地模拟服务、临时目录持久化和平台纯逻辑。真实原生窗口、桌面焦点和穿透需要 macOS/Windows 桌面验收，不能用无显示测试代替。
 
-第三方协议参考与许可见 `vendor/tdx/LICENSE` 与 `crates/tdx/LICENSE`；本项目授权仍为根 LICENSE。
+第三方协议参考与许可见上游 [`log2c/tdx`](https://github.com/log2c/tdx/tree/rust-rewrite) 的 `LICENSE` 与 `crates/tdx/LICENSE`；本项目授权仍为根 LICENSE。

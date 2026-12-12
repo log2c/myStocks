@@ -164,13 +164,14 @@ Gist 仅同步 `data.yaml`，不包含网络、令牌或普通设置。旧证券
 | `crates/infrastructure` | INI/YAML、HTTP、Gist、更新与日志 |
 | `crates/platform` | 托盘、热键、窗口、网卡和系统服务 |
 | `crates/ui-gpui` | GPUI 窗口、控件、图表绘制与输入 |
-| `vendor/tdx` | MIT 许可的上游 Rust 行情协议库及本地补充 |
+
+MIT 许可的上游 Rust 行情协议库 [`log2c/tdx`](https://github.com/log2c/tdx/tree/rust-rewrite)（`rust-rewrite` 分支）作为 git 依赖引入，由 `Cargo.lock` 锁定到具体提交。
 
 业务层与 UI 分离；界面通过 `Arc` 共享快照，更新视口时直接借用图表数据，避免每个窗口重复复制分时和 K 线数组。图表缓存最多保留 32 项，命令、事件及日志队列均有容量上限。
 
 工程已移除不参与 Cargo 构建的旧 Qt/Go 源码、CMake 构建文件，以及未接入应用的文件监听模块；同时收紧 Tokio、Futures、tracing-subscriber 和 UI 后端特性。旧实现保留在 Git 历史中，托盘兼容素材仍保留供旧配置使用。源码和依赖清理会减少维护及构建负担；运行内存下降比例需要在相同负载下另行测量。
 
-架构见 [architecture.md](docs/architecture.md)，依赖补充和同步步骤见 [VENDORED.md](vendor/tdx/VENDORED.md)。
+架构见 [architecture.md](docs/architecture.md)，tdx 依赖的锁定与升级步骤见 [rust-development.md](docs/rust-development.md#tdx-依赖)。
 
 ## 授权与鸣谢
 

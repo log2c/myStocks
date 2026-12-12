@@ -7321,6 +7321,7 @@ dependencies = [
 [[package]]
 name = "tdx"
 version = "0.1.0"
+source = "git+https://github.com/log2c/tdx.git?branch=rust-rewrite#65cffec7d6ee80dffac97edeb1450e9d7450c905"
 dependencies = [
  "chrono",
  "encoding_rs",

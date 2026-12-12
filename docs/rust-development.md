@@ -8,17 +8,22 @@ macOS 需要 Xcode（含 Metal 编译工具）及 Command Line Tools。Windows �
 
 ## tdx 依赖
 
-行情协议来自 vendored 的 `tdx` 协议库：`vendor/tdx`（上游 `log2c/tdx` 的 `rust-rewrite` 分支，MIT）。它作为独立 Cargo package 保留，根 workspace 通过 `exclude` 排除它，`crates/tdx` 以 path 依赖引入并自带连接池、拨号与推送。
+行情协议来自上游 `tdx` 协议库：<https://github.com/log2c/tdx> 的 `rust-rewrite` 分支（MIT），以 git 依赖引入。`Cargo.lock` 锁定到具体提交（`source = "git+https://github.com/log2c/tdx.git?branch=rust-rewrite#<sha>"`），因此 `--locked` 的构建与 CI 始终使用同一份代码，分支推进不会悄悄改变构建结果。`crates/tdx` 只保留应用侧内容：DTO、聚合、交易日历、`pool.rs` 连接池、统一代理/网卡拨号与 0x0547 推送；上游库不再以副本形式留在仓库里。
 
-本地只保留 `VENDORED.md` 中列出的少量补丁：代理/网卡拨号器、取消时丢弃半读连接、公开 `execute_protocol`、保留 MAC 分时未分组原始点、连接池预填充/等待窗口，以及关闭上游默认的期货日历特性。升级步骤：
+协议修补请直接提交到 `log2c/tdx` 的 `rust-rewrite` 分支，再用下面的步骤升级到这里，不要改成本地 fork。升级前先确认上游能离线测试：
 
 ```sh
-rm -rf vendor/tdx
-cp -R /path/to/tdx vendor/tdx
-rm -rf vendor/tdx/target
-# 重新应用 VENDORED.md 的补丁，然后：
-cargo test --manifest-path vendor/tdx/Cargo.toml --all-features
+# 在 tdx 仓库中
+cargo test --all-features
+
+# 在本仓库中，把锁定的提交移到 rust-rewrite 的最新提交
+cargo update -p tdx
+git diff Cargo.lock   # 只应出现 tdx 的 source 行
+cargo build -p mystocks --locked
+cargo test -p mystocks-tdx --locked
 ```
+
+只想固定到某个提交而不跟随分支尖端时，用 `cargo update -p tdx --precise <sha>`。首次拉取需要访问 GitHub；之后 git 依赖缓存在 `$CARGO_HOME/git`，`--offline` 可复用该缓存。Cargo 不会自动刷新 git 依赖，换机器或清理缓存后才会重新 clone。
 
 ## 构建与运行
 
@@ -49,7 +54,6 @@ cargo build -p mystocks --release --locked
 ```sh
 cargo test -p mystocks-domain -p mystocks-application --locked
 cargo test -p mystocks-tdx -p mystocks-infrastructure -p mystocks-platform --locked
-cargo test --manifest-path vendor/tdx/Cargo.toml --all-features
 ```
 
 测试使用本地模拟服务器、固定报文和临时目录，不要求真实 Gist 或行情服务器响应。真实行情连接诊断独立执行。

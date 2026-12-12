@@ -10,7 +10,6 @@ members = [
     "apps/mystocks",
 ]
 default-members = ["apps/mystocks"]
-exclude = ["vendor/tdx"]
 
 [workspace.package]
 version = "1.0.0-beta.8"
@@ -27,9 +26,9 @@ mystocks-tdx = { path = "crates/tdx" }
 mystocks-infrastructure = { path = "crates/infrastructure" }
 mystocks-platform = { path = "crates/platform" }
 mystocks-ui-gpui = { path = "crates/ui-gpui" }
-# TongDaXin protocol library (`rust-rewrite`). Vendored so the workspace builds
-# offline and CI does not depend on a moving branch; see VENDORED.md there.
-tdx = { path = "vendor/tdx", default-features = false, features = ["client"] }
+# 通达信协议库。Cargo.lock 锁定 rust-rewrite 上的具体提交，只有 `cargo update -p tdx`
+# 才会移动；升级步骤见 docs/rust-development.md。
+tdx = { git = "https://github.com/log2c/tdx.git", branch = "rust-rewrite", default-features = false, features = ["client"] }
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
