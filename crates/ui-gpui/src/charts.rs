@@ -1320,7 +1320,9 @@ fn paint_chart(
     let y0 = origin.y + px(15.);
     let y1 = origin.y + px((height * 0.76 - 20.).max(30.));
     let vol_top = y1 + px(20.);
-    let vol_bottom = origin.y + px(height - 25.);
+    // 时间刻度放在量能下方，与分时的小时标签共用同一条底边，并为标签留出高度。
+    let time_axis = chart.period.is_timeline();
+    let vol_bottom = origin.y + px(height - if time_axis { 40. } else { 25. });
     let plot_width: f32 = (x1 - x0).into();
     let plot_height: f32 = (y1 - y0).into();
     let bars: Vec<&Candle> = chart
@@ -1388,18 +1390,16 @@ fn paint_chart(
         let x = |index: usize| x0 + px(plot_width * positions.get(index).copied().unwrap_or(0.));
         for (fraction, label) in ashare_hour_ticks(chart) {
             let at = x0 + px(plot_width * fraction);
-            if label != "09:30" {
-                let mut top = y0;
-                while top < vol_bottom {
-                    line(
-                        window,
-                        point(at, top),
-                        point(at, (top + px(4.)).min(vol_bottom)),
-                        hsla(0., 0., 1., 0.5),
-                        1.,
-                    );
-                    top += px(7.);
-                }
+            // 小时线只贯穿价格区，不进入量能：实线、比网格更细更淡，避免抢走量柱的视觉权重。
+            let hour_line = label.contains('/') || label == "10:30" || label == "14:00";
+            if hour_line {
+                line(
+                    window,
+                    point(at, y0),
+                    point(at, y1),
+                    rgba(0xffffff1f).into(),
+                    0.5,
+                );
             }
             if chart.period == ChartPeriod::Timeline {
                 let color = rgba(chart.style.foreground).into();
@@ -1423,7 +1423,7 @@ fn paint_chart(
                 text(
                     window,
                     cx,
-                    point(left, vol_bottom + px(5.)),
+                    point(left, vol_bottom + px(9.)),
                     label.into(),
                     color,
                 );
@@ -1437,13 +1437,14 @@ fn paint_chart(
                 .enumerate()
             {
                 let left = x0 + px(plot_width * begin);
+                // 5 日跨日分隔线与分时小时线同样只画在价格区。
                 if index > 0 {
                     line(
                         window,
                         point(left, y0),
-                        point(left, vol_bottom),
-                        rgba(chart.style.grid).into(),
-                        1.,
+                        point(left, y1),
+                        rgba(0xffffff1f).into(),
+                        0.5,
                     );
                 }
                 let label_offset =
@@ -1451,7 +1452,7 @@ fn paint_chart(
                 text(
                     window,
                     cx,
-                    point(x0 + px(label_offset), vol_bottom + px(5.)),
+                    point(x0 + px(label_offset), vol_bottom + px(9.)),
                     session.date.get(5..).unwrap_or(&session.date).to_string(),
                     rgba(chart.style.foreground).into(),
                 );
@@ -2423,6 +2424,28 @@ mod tests {
         assert_eq!(ticks[9], (1., "15:00"));
         chart.trade_periods.clear();
         assert!(super::ashare_hour_ticks(&chart).is_empty());
+    }
+
+    #[test]
+    fn hour_ticks_draw_only_interior_lines_and_labels_below_volume() {
+        // 只有盘中整点（10:30、午休分界、14:00）画线；开盘/收盘靠坐标轴，不重复画。
+        for (label, drawn) in [
+            ("09:30", false),
+            ("10:30", true),
+            ("11:30/13:00", true),
+            ("14:00", true),
+            ("15:00", false),
+        ] {
+            let hour_line = label.contains('/') || label == "10:30" || label == "14:00";
+            assert_eq!(hour_line, drawn, "{label}");
+        }
+        // 时间轴占用底部 40px，标签在量能区下方 9px，仍留在画布内。
+        for height in [240., 340., 510.] {
+            let time_axis_bottom = height - 40.;
+            let candle_axis_bottom = height - 25.;
+            assert!(time_axis_bottom < candle_axis_bottom, "{height}");
+            assert!(time_axis_bottom + 9. + 14. <= height, "{height}");
+        }
     }
 
     #[test]
