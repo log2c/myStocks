@@ -22,7 +22,7 @@
 
 myStocks 是面向 **Windows x64** 和 **macOS Apple Silicon（ARM64）** 的原生桌面看盘工具。自选与指数放在透明悬浮窗中，大盘、分时和 K 线按需打开；支持系统托盘、全局快捷键、置顶、鼠标穿透和阅读增强。
 
-当前版本：**1.0.0-beta.8**。测试版仍在迭代，升级前请备份 `data.yaml` 和 `settings.ini`。
+当前版本：**1.0.0-beta.9**。测试版仍在迭代，升级前请备份 `data.yaml` 和 `settings.ini`。
 
 ## 界面预览
 
