@@ -365,7 +365,7 @@ pub enum KlinePeriod {
     Weekly = 5,
     Monthly = 6,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[repr(u16)]
 pub enum Adjustment {
     #[default]

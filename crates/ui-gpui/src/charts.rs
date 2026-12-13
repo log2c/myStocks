@@ -7,11 +7,17 @@ use crate::{
 use chrono::{TimeZone as _, Timelike as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    component::{button::*, notification::Notification, *},
+    component::{
+        button::*,
+        menu::{DropdownMenu as _, PopupMenuItem},
+        notification::Notification,
+        *,
+    },
     *,
 };
 use mystocks_application::ui::{
-    BreadthPoint, Candle, ChartPeriod, ChartView, DistributionBucket, UiCommand, WindowKind,
+    BreadthPoint, Candle, ChartPeriod, ChartView, DistributionBucket, KlineAdjustment, UiCommand,
+    WindowKind,
 };
 use mystocks_domain::{ViewWindow, moving_average_values};
 use mystocks_platform::raw_window_handle::HasWindowHandle;
@@ -132,6 +138,34 @@ impl ChartState {
 }
 
 impl AppView {
+    /// 底部“分享”按钮左侧的复权选择器：按钮显示当前方式，点击选择
+    /// 前复权 / 除权 / 后复权，选择结果写入设置并立即按新方式重载 K 线。
+    fn chart_adjustment_picker(&self, chart: &ChartView) -> impl IntoElement {
+        let current = chart.style.adjustment;
+        let bridge = self.bridge.clone();
+        Button::new("chart-adjustment")
+            .small()
+            .ghost()
+            .label(current.label())
+            .icon(gpui_kit::assets::IconName::ChevronDown)
+            .tooltip("K 线复权方式")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                KlineAdjustment::ALL.into_iter().fold(menu, |menu, option| {
+                    let bridge = bridge.clone();
+                    menu.item(
+                        PopupMenuItem::new(option.label())
+                            .checked(option == current)
+                            .on_click(move |_, _, _| {
+                                send(
+                                    &bridge,
+                                    UiCommand::SetChartAdjustment { adjustment: option },
+                                );
+                            }),
+                    )
+                })
+            })
+    }
+
     /// 底部“分享”按钮：把当前窗口截图复制到剪贴板，并给出 toast 反馈。
     fn chart_share_button(&self, cx: &Context<Self>) -> Button {
         Button::new("chart-share")
@@ -431,6 +465,7 @@ impl AppView {
                     &chart,
                     &self.chart_state,
                     compact,
+                    self.chart_adjustment_picker(&chart),
                     self.chart_share_button(cx),
                 )),
             );
@@ -580,6 +615,7 @@ impl AppView {
             &chart,
             &self.chart_state,
             compact,
+            self.chart_adjustment_picker(&chart),
             self.chart_share_button(cx),
         )))
     }
@@ -1023,6 +1059,7 @@ fn chart_footer(
     chart: &ChartView,
     state: &ChartState,
     compact: bool,
+    adjustment: impl IntoElement,
     share: Button,
 ) -> Stateful<Div> {
     let quote_age = if chart.period.is_timeline() {
@@ -1093,6 +1130,7 @@ fn chart_footer(
                     .child(format!("行情 {age}")),
             )
         })
+        .child(adjustment)
         .child(share)
 }
 

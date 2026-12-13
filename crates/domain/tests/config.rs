@@ -10,6 +10,7 @@ fn defaults_and_persisted_column_ids_match_old_app() {
     assert_eq!(cfg.chart.daily_kline_ma_periods, vec![5, 10, 20, 30]);
     assert_eq!(cfg.chart.timeline_chart_hover_delay_ms, 500);
     assert_eq!(cfg.chart.timeline_chart_candle_style, "hollow");
+    assert_eq!(cfg.chart.timeline_chart_adjustment, "forward");
     assert!(cfg.tdx.main_auto_select && cfg.tdx.ex_auto_select);
     assert!(cfg.tdx.main_server_pool.is_empty() && cfg.tdx.ex_server_pool.is_empty());
     assert_eq!(cfg.tdx.quote_source, "tdx");
@@ -180,6 +181,7 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     cfg.chart.timeline_chart_hover_delay_ms = 20000;
     cfg.chart.daily_kline_ma_periods = vec![250, 10, 10, 99, 60];
     cfg.chart.timeline_chart_candle_style = "diagonal".into();
+    cfg.chart.timeline_chart_adjustment = "Backward".into();
     cfg.tdx.quote_source = "eastmoney".into();
     cfg.watch.hot_rank_flip_secs = 0.1;
     cfg.watch.hot_sector_count = -4;
@@ -202,6 +204,7 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     assert_eq!(cfg.chart.timeline_chart_hover_delay_ms, 10000);
     assert_eq!(cfg.chart.daily_kline_ma_periods, vec![10, 60, 250]);
     assert_eq!(cfg.chart.timeline_chart_candle_style, "hollow");
+    assert_eq!(cfg.chart.timeline_chart_adjustment, "backward");
     assert_eq!(cfg.tdx.quote_source, "tdx");
     assert_eq!(cfg.watch.hot_rank_flip_secs, 0.5);
     assert_eq!(cfg.watch.hot_sector_count, 1);

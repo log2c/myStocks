@@ -256,6 +256,7 @@ impl AppServices for Mock {
         &self,
         _item: &WatchItem,
         period: ChartPeriod,
+        _adjustment: KlineAdjustment,
         _cancel: CancellationToken,
     ) -> ServiceResult<ChartData> {
         self.0.calls.lock().unwrap().push(Call::Chart(period));

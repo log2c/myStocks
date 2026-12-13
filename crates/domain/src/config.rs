@@ -395,6 +395,8 @@ pub struct ChartConfig {
     pub market_breadth_enabled: bool,
     pub timeline_chart_fixed_range_enabled: bool,
     pub timeline_chart_candle_style: String,
+    /// K 线复权方式：`forward` 前复权、`none` 除权、`backward` 后复权。
+    pub timeline_chart_adjustment: String,
     pub timeline_chart_bg_color: Color,
     pub timeline_chart_grid_color: Color,
     pub timeline_chart_price_line_color: Color,
@@ -416,6 +418,7 @@ impl Default for ChartConfig {
             market_breadth_enabled: true,
             timeline_chart_fixed_range_enabled: false,
             timeline_chart_candle_style: "hollow".into(),
+            timeline_chart_adjustment: "forward".into(),
             timeline_chart_bg_color: Color::rgba(14, 18, 24, 238),
             timeline_chart_grid_color: Color::rgba(255, 255, 255, 45),
             timeline_chart_price_line_color: Color::rgb(60, 178, 239),
@@ -436,6 +439,8 @@ impl ChartConfig {
             normalize_daily_kline_ma_periods(&self.daily_kline_ma_periods);
         self.timeline_chart_candle_style =
             normalize_timeline_candle_style(&self.timeline_chart_candle_style).into();
+        self.timeline_chart_adjustment =
+            normalize_kline_adjustment(&self.timeline_chart_adjustment).into();
         self.timeline_chart_price_line_width =
             normalize_line_width(self.timeline_chart_price_line_width, 1.);
         self.timeline_chart_avg_line_width =
@@ -642,6 +647,14 @@ pub fn normalize_timeline_candle_style(raw: &str) -> &'static str {
         "solid"
     } else {
         "hollow"
+    }
+}
+/// K 线复权设置；未知值回落到默认的前复权。
+pub fn normalize_kline_adjustment(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" => "none",
+        "backward" => "backward",
+        _ => "forward",
     }
 }
 pub fn normalize_hover_reading_ui_mode(raw: &str) -> &'static str {

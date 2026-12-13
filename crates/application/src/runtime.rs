@@ -868,6 +868,33 @@ impl Runtime {
                 chart.error = None;
                 self.fetch_chart(hover);
             }
+            UiCommand::SetChartAdjustment { adjustment } => {
+                if self.config.chart.timeline_chart_adjustment != adjustment.id() {
+                    let value = serde_json::Value::String(adjustment.id().into());
+                    if let Err(error) = settings::set_value(
+                        &mut self.draft,
+                        "chart.timeline_chart_adjustment",
+                        value,
+                    ) {
+                        self.settings_failure(error);
+                        return;
+                    }
+                    self.draft_revision = self.draft_revision.wrapping_add(1);
+                    self.schedule_settings_save();
+                }
+                // 窗口里已有的图表立即换用新复权方式；两种窗口都重载，保持全局一致。
+                for hover in [false, true] {
+                    let chart = if hover {
+                        &mut self.state.hover_chart
+                    } else {
+                        &mut self.state.chart
+                    };
+                    chart.style.adjustment = adjustment;
+                }
+                self.cancel_chart(false);
+                self.cancel_chart(true);
+                self.fetch_visible_charts();
+            }
             UiCommand::CloseChart { hover } => {
                 self.cancel_chart(hover);
                 if hover {
@@ -1656,10 +1683,11 @@ impl Runtime {
         chart.loading = true;
         chart.error = None;
         let period = chart.period;
+        let adjustment = chart.style.adjustment;
         let services = self.services.clone();
         let events = self.events.clone();
         tokio::spawn(async move {
-            tokio::select! { biased; _ = cancel.cancelled() => {}, result = services.chart(&item, period, cancel.clone()) => { if !cancel.is_cancelled() { let _ = events.send(Event::Chart { generation, hover, result }).await; } } }
+            tokio::select! { biased; _ = cancel.cancelled() => {}, result = services.chart(&item, period, adjustment, cancel.clone()) => { if !cancel.is_cancelled() { let _ = events.send(Event::Chart { generation, hover, result }).await; } } }
         });
     }
     fn fetch_constituents(&mut self, code: String, name: String) {

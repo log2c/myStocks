@@ -345,6 +345,12 @@ const FIELDS: &[Field] = &[
     ),
     f!(
         "chart",
+        timeline_chart_adjustment,
+        "ui/timelineChartAdjustment",
+        String
+    ),
+    f!(
+        "chart",
         timeline_chart_bg_color,
         "ui/timelineChartBgColor",
         Color

@@ -57,7 +57,7 @@ struct Inner {
     files_gate: AsyncMutex<()>,
     quote_gate: AsyncMutex<()>,
     quotes: Mutex<QuoteState>,
-    chart_cache: Mutex<HashMap<(SecurityId, ChartPeriod), Timed<ChartData>>>,
+    chart_cache: Mutex<HashMap<(SecurityId, ChartPeriod, tdx::Adjustment), Timed<ChartData>>>,
     market: Mutex<market::MarketState>,
     market_changed: Notify,
     remote: Mutex<Option<GistSnapshot>>,
@@ -283,8 +283,18 @@ impl Services {
         // failed quote still leaves useful timeline/K-line diagnostics in --check.
         let (quotes, timeline, bars) = tokio::join!(
             self.quotes(&items, true),
-            self.chart(chart_item, ChartPeriod::Timeline, CancellationToken::new()),
-            self.chart(chart_item, ChartPeriod::Day, CancellationToken::new()),
+            self.chart(
+                chart_item,
+                ChartPeriod::Timeline,
+                KlineAdjustment::default(),
+                CancellationToken::new()
+            ),
+            self.chart(
+                chart_item,
+                ChartPeriod::Day,
+                KlineAdjustment::default(),
+                CancellationToken::new()
+            ),
         );
         let mut counts = None;
         match quotes {
@@ -488,9 +498,11 @@ impl AppServices for Services {
         &self,
         item: &WatchItem,
         period: ChartPeriod,
+        adjustment: KlineAdjustment,
         cancel: CancellationToken,
     ) -> ServiceResult<ChartData> {
-        self.fetch_chart(item, period, cancel).await
+        let adjustment = mapping::kline_adjustment(adjustment.id());
+        self.fetch_chart(item, period, adjustment, cancel).await
     }
     async fn market(&self, force: bool) -> ServiceResult<MarketView> {
         self.fetch_market(force).await

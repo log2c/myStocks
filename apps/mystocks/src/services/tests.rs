@@ -505,7 +505,12 @@ async fn canceled_chart_and_update_do_not_connect() {
     cancel.cancel();
     assert!(
         services
-            .chart(&item, ChartPeriod::Day, cancel.clone())
+            .chart(
+                &item,
+                ChartPeriod::Day,
+                KlineAdjustment::default(),
+                cancel.clone()
+            )
             .await
             .is_err()
     );

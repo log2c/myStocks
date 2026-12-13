@@ -264,6 +264,7 @@ pub(crate) fn chart_style(config: &Config) -> ChartStyle {
         down: rgba(c.timeline_chart_down_color),
         cost: rgba(config.appearance.cost_line_color),
         solid_candles: c.timeline_chart_candle_style == "solid",
+        adjustment: crate::ui::KlineAdjustment::from_id(&c.timeline_chart_adjustment),
         fixed_range: c.timeline_chart_fixed_range_enabled,
         default_count: c.daily_kline_days as usize,
         ma_periods: c

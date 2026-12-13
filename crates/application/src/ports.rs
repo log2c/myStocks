@@ -1,7 +1,8 @@
 //! 应用依赖的端口。实现位于基础设施和可执行程序的组装层。
 
 use crate::ui::{
-    Candle, ChartPeriod, ConstituentView, MarketView, RankedRow, TimelinePoint, WatchEntry,
+    Candle, ChartPeriod, ConstituentView, KlineAdjustment, MarketView, RankedRow, TimelinePoint,
+    WatchEntry,
 };
 use async_trait::async_trait;
 use mystocks_domain::{Config, QuotePatch, WatchItem, Watchlist};
@@ -98,6 +99,7 @@ pub trait AppServices: Send + Sync + 'static {
         &self,
         item: &WatchItem,
         period: ChartPeriod,
+        adjustment: KlineAdjustment,
         cancel: CancellationToken,
     ) -> ServiceResult<ChartData>;
     async fn market(&self, force: bool) -> ServiceResult<MarketView>;

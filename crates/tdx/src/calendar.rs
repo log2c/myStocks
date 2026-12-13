@@ -464,4 +464,51 @@ mod tests {
         client.shutdown().await;
         result.unwrap();
     }
+
+    /// 对比三种复权方式返回的日 K：除权过的股票（如贵州茅台）前复权与
+    /// 后复权的旧收盘价应不同，且都不与不复权相同，才能确认服务端认这个参数。
+    #[tokio::test]
+    #[ignore = "explicit live TDX adjustment verification; requires network"]
+    async fn live_adjustment_changes_historical_closes() {
+        let client = crate::TdxClient::new(crate::Config::default()).unwrap();
+        let result = async {
+            client.prepare_servers(MarketFamily::Main).await?;
+            for (code, market) in [("600519", 1u16), ("000001", 0u16)] {
+                let symbol = Symbol::main(market, code)?;
+                let mut closes = Vec::new();
+                for adjustment in [
+                    crate::Adjustment::None,
+                    crate::Adjustment::Forward,
+                    crate::Adjustment::Backward,
+                ] {
+                    let series = client
+                        .klines(
+                            &symbol,
+                            crate::KlineRequest {
+                                period: KlinePeriod::Daily,
+                                count: 1049,
+                                adjustment,
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                    let oldest = series.bars.first().map(|bar| bar.close);
+                    let newest = series.bars.last().map(|bar| bar.close);
+                    println!(
+                        "{code} {adjustment:?}: bars={} oldest={oldest:?} newest={newest:?}",
+                        series.bars.len()
+                    );
+                    closes.push((oldest, newest));
+                }
+                assert_ne!(closes[0], closes[1], "{code} forward adjustment ignored");
+                assert_ne!(closes[0], closes[2], "{code} backward adjustment ignored");
+                // 前复权只改历史，最新一根保持真实成交价。
+                assert_eq!(closes[0].1, closes[1].1, "{code} newest close moved");
+            }
+            Ok::<(), crate::Error>(())
+        }
+        .await;
+        client.shutdown().await;
+        result.unwrap();
+    }
 }

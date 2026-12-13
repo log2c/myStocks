@@ -244,6 +244,43 @@ impl ChartPeriod {
     }
 }
 
+/// K 线复权方式。设置里以字符串持久化，这里是界面与端口共用的类型。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KlineAdjustment {
+    #[default]
+    Forward,
+    None,
+    Backward,
+}
+
+impl KlineAdjustment {
+    pub const ALL: [Self; 3] = [Self::Forward, Self::None, Self::Backward];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::None => "none",
+            Self::Backward => "backward",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Self {
+        match mystocks_domain::normalize_kline_adjustment(raw) {
+            "none" => Self::None,
+            "backward" => Self::Backward,
+            _ => Self::Forward,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Forward => "前复权",
+            Self::None => "除权",
+            Self::Backward => "后复权",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TimelineSession {
     pub date: String,
@@ -295,6 +332,9 @@ pub struct ChartStyle {
     pub down: u32,
     pub cost: u32,
     pub solid_candles: bool,
+    /// K 线复权方式，取自设置。
+    #[serde(default)]
+    pub adjustment: KlineAdjustment,
     pub fixed_range: bool,
     pub default_count: usize,
     pub ma_periods: Vec<usize>,
@@ -314,6 +354,7 @@ impl Default for ChartStyle {
             down: 0x4eba70ff,
             cost: 0xd66823ff,
             solid_candles: false,
+            adjustment: KlineAdjustment::default(),
             fixed_range: false,
             default_count: 60,
             ma_periods: vec![5, 10, 20, 30],
@@ -569,6 +610,10 @@ pub enum UiCommand {
     SetChartPeriod {
         period: ChartPeriod,
         hover: bool,
+    },
+    /// 切换 K 线复权方式：立即按新设置重载图表，并写入设置文件。
+    SetChartAdjustment {
+        adjustment: KlineAdjustment,
     },
     CloseChart {
         hover: bool,

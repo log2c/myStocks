@@ -274,6 +274,14 @@ pub(super) fn kline_period(period: ChartPeriod) -> tdx::KlinePeriod {
     }
 }
 
+pub(super) fn kline_adjustment(raw: &str) -> tdx::Adjustment {
+    match mystocks_domain::normalize_kline_adjustment(raw) {
+        "none" => tdx::Adjustment::None,
+        "backward" => tdx::Adjustment::Backward,
+        _ => tdx::Adjustment::Forward,
+    }
+}
+
 pub(super) fn ranked(value: tdx::RankItem) -> RankedRow {
     RankedRow {
         code: value.symbol.canonical(),

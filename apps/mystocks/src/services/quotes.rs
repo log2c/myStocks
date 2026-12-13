@@ -294,6 +294,7 @@ impl Services {
         &self,
         item: &WatchItem,
         period: ChartPeriod,
+        adjustment: tdx::Adjustment,
         cancel: CancellationToken,
     ) -> ServiceResult<ChartData> {
         self.ensure_running()?;
@@ -303,7 +304,7 @@ impl Services {
         let symbol = mapping::symbol(&item.security)?;
         let config = self.config();
         let cache_ttl = chart_cache_ttl(period, &config);
-        let key = (item.security.clone(), period);
+        let key = (item.security.clone(), period, adjustment);
         if let Some(cached) = cache_ttl.and_then(|ttl| {
             lock(&self.inner.chart_cache)
                 .get(&key)
@@ -339,6 +340,7 @@ impl Services {
                             tdx::KlineRequest {
                                 period: mapping::kline_period(period),
                                 count: 1049,
+                                adjustment,
                                 ..Default::default()
                             },
                         )
@@ -655,6 +657,21 @@ mod tests {
                 config.refresh.daily_kline_refresh_secs as u64
             ))
         );
+    }
+
+    #[test]
+    fn kline_adjustment_maps_every_persisted_value() {
+        assert_eq!(
+            mapping::kline_adjustment("forward"),
+            tdx::Adjustment::Forward
+        );
+        assert_eq!(mapping::kline_adjustment("none"), tdx::Adjustment::None);
+        assert_eq!(
+            mapping::kline_adjustment("backward"),
+            tdx::Adjustment::Backward
+        );
+        // 未知值与前复权（本应用默认）保持一致。
+        assert_eq!(mapping::kline_adjustment(""), tdx::Adjustment::Forward);
     }
 
     #[test]

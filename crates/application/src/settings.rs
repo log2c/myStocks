@@ -183,6 +183,11 @@ fn choices(field: &str) -> Option<Vec<(String, String)>> {
             ("command", "Command (macOS)"),
         ],
         "timeline_chart_candle_style" => &[("hollow", "上涨空心"), ("solid", "全部实心")],
+        "timeline_chart_adjustment" => &[
+            ("forward", "前复权"),
+            ("none", "除权"),
+            ("backward", "后复权"),
+        ],
         "hot_sector_sort_field" | "hot_concept_sort_field" => {
             &[("mainnetinflow", "主力净流入"), ("pct", "涨跌幅")]
         }
@@ -236,6 +241,7 @@ fn help(field: &str) -> &'static str {
         "timeline_chart_price_line_width" | "timeline_chart_avg_line_width" => {
             "0.5–4 像素；默认价格线 1.0、均价线 0.8。"
         }
+        "timeline_chart_adjustment" => "前复权、除权、后复权对全部股票生效，并在重启后保持。",
         "main_server_pool" | "ex_server_pool" => {
             "每行一个 host:port，或输入 JSON 数组。最多 64 个节点。"
         }
@@ -331,6 +337,7 @@ fn label(field: &str) -> &str {
         "market_breadth_enabled" => "启用大盘行情",
         "timeline_chart_fixed_range_enabled" => "分时固定涨跌范围",
         "timeline_chart_candle_style" => "蜡烛实体样式",
+        "timeline_chart_adjustment" => "K 线复权",
         "timeline_chart_bg_color" => "图表背景",
         "timeline_chart_grid_color" => "图表网格",
         "timeline_chart_price_line_color" => "分时价格线",
@@ -385,6 +392,7 @@ fn english_label(field: &str) -> String {
         "quote_snapshot_secs" => "Full snapshot interval (seconds)".into(),
         "daily_kline_ma_periods" => "Moving average periods".into(),
         "daily_kline_days" => "Visible candle count".into(),
+        "timeline_chart_adjustment" => "K-line adjustment".into(),
         "timeline_chart_price_line_width" => "Timeline price line width (px)".into(),
         "timeline_chart_avg_line_width" => "Average line width (px)".into(),
         "global_right_click_close" => "Close windows with right click".into(),
@@ -439,6 +447,9 @@ fn english_choice(field: &str, value: &str, fallback: &str) -> String {
         ("hover_reading_ui_mode", "light") => "Light",
         ("timeline_chart_candle_style", "hollow") => "Hollow rising candles",
         ("timeline_chart_candle_style", "solid") => "Solid candles",
+        ("timeline_chart_adjustment", "forward") => "Forward adjusted",
+        ("timeline_chart_adjustment", "none") => "Ex-rights",
+        ("timeline_chart_adjustment", "backward") => "Backward adjusted",
         (_, "mainnetinflow") => "Main net inflow",
         (_, "pct") => "Change %",
         (_, "desc") => "Highest first",
