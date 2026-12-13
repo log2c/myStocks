@@ -1,0 +1,1568 @@
+//! Main-thread window coordinator. Polling uses GPUI timers, never a Tokio block.
+use crate::{AppView, components::send};
+use gpui_kit::{
+    component::{Theme, ThemeMode},
+    *,
+};
+use mystocks_application::ui::WindowKind;
+use mystocks_application::ui::*;
+use mystocks_domain::{
+    CHART_WINDOW_DEFAULT_SIZE, CHART_WINDOW_MIN_SIZE, CHART_WINDOW_RATIO,
+    normalize_chart_window_size,
+};
+use mystocks_platform::{
+    hotkey::{HotkeyAction, HotkeyManager, HotkeyState},
+    modifiers::{self, Modifier},
+    raw_window_handle::HasWindowHandle,
+    threading::MainThread,
+    tray::{Tray, TrayAction, TrayEvent, TrayMouseButton, TrayOptions},
+    window::{self as native, NativeWindow},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const SETTINGS_DEFAULT_SIZE: (f32, f32) = (840., 595.);
+const SETTINGS_MIN_SIZE: (f32, f32) = (816., 578.);
+const SETTINGS_RATIO: (f32, f32) = (24., 17.);
+const MARKET_DEFAULT_SIZE: (f32, f32) = (760., 632.);
+/// 大盘最小尺寸为默认尺寸的 1.2 倍。
+const MARKET_MIN_SIZE: (f32, f32) = (MARKET_DEFAULT_SIZE.0 * 1.2, MARKET_DEFAULT_SIZE.1 * 1.2);
+const MARKET_RATIO: (f32, f32) = MARKET_DEFAULT_SIZE;
+
+const KINDS: [WindowKind; 7] = [
+    WindowKind::Floating,
+    WindowKind::Market,
+    WindowKind::Settings,
+    WindowKind::Chart,
+    WindowKind::HoverChart,
+    WindowKind::Constituents,
+    WindowKind::Update,
+];
+
+struct RuntimeGlobal {
+    _runtime: Entity<UiRuntime>,
+}
+impl Global for RuntimeGlobal {}
+
+struct Slot {
+    kind: WindowKind,
+    handle: Option<AnyWindowHandle>,
+    view: Option<WeakEntity<AppView>>,
+    opening: bool,
+    retry_after: Instant,
+}
+
+pub(crate) struct UiRuntime {
+    bridge: UiBridge,
+    snapshot: Arc<AppSnapshot>,
+    slots: Vec<Slot>,
+    thread: Option<MainThread>,
+    tray: Option<Tray>,
+    hotkeys: Option<HotkeyManager>,
+    bindings_signature: String,
+    tray_icon_signature: String,
+    regular: bool,
+}
+
+pub(crate) fn launch(bridge: UiBridge, cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+    let runtime = cx.new(|cx| UiRuntime::new(bridge, cx));
+    cx.set_global(RuntimeGlobal { _runtime: runtime });
+}
+
+impl UiRuntime {
+    fn new(mut bridge: UiBridge, cx: &mut Context<Self>) -> Self {
+        let snapshot = bridge.take_snapshot();
+        let thread = MainThread::new()
+            .map_err(|error| tracing::warn!(%error, "native UI unavailable"))
+            .ok();
+        let tray = thread.as_ref().and_then(|thread| {
+            Tray::new(
+                thread,
+                TrayOptions {
+                    icon: tray_source(""),
+                    window_visible: snapshot.visibility.floating,
+                    ..Default::default()
+                },
+            )
+            .map_err(|error| tracing::error!(%error, "tray initialization failed"))
+            .ok()
+        });
+        let hotkeys = thread.as_ref().and_then(|thread| {
+            HotkeyManager::new(thread)
+                .map_err(|error| tracing::warn!(%error, "global hotkeys unavailable"))
+                .ok()
+        });
+        let mut state = Self {
+            bridge,
+            snapshot,
+            thread,
+            tray,
+            hotkeys,
+            bindings_signature: String::new(),
+            tray_icon_signature: String::new(),
+            regular: false,
+            slots: KINDS
+                .into_iter()
+                .map(|kind| Slot {
+                    kind,
+                    handle: None,
+                    view: None,
+                    opening: false,
+                    retry_after: Instant::now(),
+                })
+                .collect(),
+        };
+        state.reconcile(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let running = this.update(cx, |this, cx| this.tick(cx))?;
+                if !running {
+                    break;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach_and_log_err(cx);
+        state
+    }
+
+    // An asynchronous open can finish after a reset reached the bridge.
+    fn refresh_snapshot(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.bridge.has_changed() {
+            let previous_reset = self.snapshot.position_reset_revision;
+            let previous_hover_source = self.snapshot.hover_chart_source;
+            self.snapshot = self.bridge.take_snapshot();
+            if previous_hover_source != self.snapshot.hover_chart_source
+                && let Some(slot) = self
+                    .slots
+                    .iter_mut()
+                    .find(|slot| slot.kind == WindowKind::HoverChart)
+            {
+                if let Some(handle) = slot.handle.take() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                slot.view = None;
+            }
+            if self.snapshot.position_reset_revision != previous_reset {
+                for slot in &mut self.slots {
+                    if matches!(slot.kind, WindowKind::Floating | WindowKind::Market) {
+                        if let Some(handle) = slot.handle.take() {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        }
+                        slot.view = None;
+                    }
+                }
+            }
+            if self.snapshot.quit {
+                cx.quit();
+                return false;
+            }
+            if let Some(tray) = self.tray.as_mut() {
+                if let Err(error) = tray.set_window_visible(self.snapshot.visibility.floating) {
+                    tracing::warn!(%error, "tray label update failed");
+                }
+                let tooltip = self
+                    .snapshot
+                    .rows
+                    .iter()
+                    .take(16)
+                    .map(|row| {
+                        let cells = row
+                            .cells
+                            .iter()
+                            .skip(2)
+                            .take(2)
+                            .map(|cell| cell.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("  ");
+                        format!("{} {}  {}", row.code, row.name, cells)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let settings_key = |key: &str| {
+                    self.snapshot
+                        .committed_settings
+                        .iter()
+                        .flat_map(|section| &section.fields)
+                        .find(|field| field.key == key)
+                        .map(|field| field.value.clone())
+                };
+                let tooltip_enabled = settings_key("appearance.tray_tooltip_enabled")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let tooltip = if tooltip_enabled {
+                    tooltip.as_str()
+                } else {
+                    "myStocks"
+                };
+                if let Err(error) = tray.set_tooltip(if tooltip.is_empty() {
+                    "myStocks · 等待行情"
+                } else {
+                    tooltip
+                }) {
+                    tracing::warn!(%error, "tray tooltip update failed");
+                }
+            }
+            self.reconcile(cx);
+        }
+        true
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.refresh_snapshot(cx) {
+            return false;
+        }
+        self.poll_native(cx);
+        self.apply_passthrough(cx);
+        self.close_market_preview_outside(cx);
+        // Retrying only failed openings avoids a single transient native error losing a window.
+        if self.slots.iter().any(|slot| {
+            slot.handle.is_none()
+                && !slot.opening
+                && visible(&self.snapshot, slot.kind)
+                && Instant::now() >= slot.retry_after
+        }) {
+            self.reconcile(cx);
+        }
+        true
+    }
+
+    fn poll_native(&mut self, cx: &mut Context<Self>) {
+        let events = self.tray.as_mut().map(Tray::drain).unwrap_or_default();
+        for event in events {
+            let command = match event {
+                TrayEvent::Action(action) => Some(match action {
+                    TrayAction::ToggleWindow => UiCommand::ToggleWindow(WindowKind::Floating),
+                    TrayAction::ToggleMarketBreadth => UiCommand::ToggleWindow(WindowKind::Market),
+                    TrayAction::Settings => UiCommand::SetWindowVisible {
+                        window: WindowKind::Settings,
+                        visible: true,
+                    },
+                    TrayAction::Reload => UiCommand::Reload,
+                    TrayAction::ResetPosition => UiCommand::ResetPosition,
+                    TrayAction::OpenDataDirectory => UiCommand::OpenDirectory("data".into()),
+                    TrayAction::OpenLogDirectory => UiCommand::OpenDirectory("log".into()),
+                    TrayAction::OpenConfigDirectory => UiCommand::OpenDirectory("config".into()),
+                    // Quit is user intent with the highest priority. Do not wait
+                    // for another snapshot round-trip; the application task still
+                    // receives the command for ordered shutdown.
+                    TrayAction::Quit => UiCommand::Quit,
+                }),
+                TrayEvent::Click {
+                    button: TrayMouseButton::Left,
+                    ..
+                } => Some(UiCommand::ToggleWindow(WindowKind::Floating)),
+                _ => None,
+            };
+            if let Some(command) = command {
+                let quit = matches!(command, UiCommand::Quit);
+                send(&self.bridge, command);
+                if quit {
+                    cx.quit();
+                    return;
+                }
+            }
+        }
+        for event in self
+            .hotkeys
+            .as_mut()
+            .map(HotkeyManager::drain)
+            .unwrap_or_default()
+        {
+            if event.state != HotkeyState::Pressed {
+                continue;
+            }
+            match event.action {
+                HotkeyAction::ToggleWindow => {
+                    send(&self.bridge, UiCommand::ToggleWindow(WindowKind::Floating))
+                }
+                HotkeyAction::ToggleMarketBreadth => {
+                    send(&self.bridge, UiCommand::ToggleWindow(WindowKind::Market))
+                }
+                HotkeyAction::SwitchGroup(index) => {
+                    let group = if index == 0 {
+                        self.snapshot.groups.iter().find(|g| g.is_all)
+                    } else {
+                        self.snapshot
+                            .groups
+                            .iter()
+                            .filter(|g| !g.is_all)
+                            .nth(index - 1)
+                    };
+                    if let Some(group) = group {
+                        send(&self.bridge, UiCommand::SelectGroup(group.name.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn reconcile(&mut self, cx: &mut Context<Self>) {
+        self.register_hotkeys();
+        let icon = self
+            .snapshot
+            .committed_settings
+            .iter()
+            .flat_map(|section| &section.fields)
+            .find(|field| field.key == "appearance.tray_icon_path")
+            .and_then(|field| field.value.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if icon != self.tray_icon_signature {
+            self.tray_icon_signature = icon.clone();
+            if let Some(tray) = self.tray.as_mut() {
+                let source = tray_source(&icon);
+                if let Err(error) =
+                    tray.set_icon(source, cfg!(target_os = "macos") && icon.is_empty())
+                {
+                    tracing::warn!(%error,"tray icon update failed");
+                }
+            }
+        }
+        let regular = self.snapshot.visibility.market
+            || self.snapshot.visibility.settings
+            || self.snapshot.visibility.chart
+            || self.snapshot.visibility.constituents
+            || self.snapshot.visibility.update;
+        if regular != self.regular {
+            self.regular = regular;
+            #[cfg(target_os = "macos")]
+            if let Some(thread) = &self.thread
+                && let Err(error) = native::set_activation_policy(
+                    thread,
+                    if regular {
+                        native::ActivationPolicy::Regular
+                    } else {
+                        native::ActivationPolicy::Accessory
+                    },
+                )
+            {
+                tracing::warn!(%error, "application activation policy failed");
+            }
+        }
+        for index in 0..self.slots.len() {
+            let kind = self.slots[index].kind;
+            let wanted = visible(&self.snapshot, kind);
+            if !wanted {
+                if let Some(handle) = self.slots[index].handle.take() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                self.slots[index].view = None;
+                continue;
+            }
+            if let Some(view) = self.slots[index]
+                .view
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+            {
+                let snapshot = self.snapshot.clone();
+                let reading = view.update(cx, |view, cx| {
+                    view.set_snapshot(snapshot, cx);
+                    view.reading
+                });
+                if let Some(handle) = self.slots[index].handle {
+                    let thread = self.thread.clone();
+                    let snapshot = self.snapshot.clone();
+                    let _ = handle.update(cx, |_, window, _| {
+                        apply_native(window, kind, &snapshot, reading, thread.as_ref())
+                    });
+                }
+            } else if !self.slots[index].opening && Instant::now() >= self.slots[index].retry_after
+            {
+                self.open(index, cx);
+            }
+        }
+    }
+
+    fn open(&mut self, index: usize, cx: &mut Context<Self>) {
+        let kind = self.slots[index].kind;
+        self.slots[index].opening = true;
+        let snapshot = self.snapshot.clone();
+        let opening_revision = snapshot.position_reset_revision;
+        let opening_hover_source = snapshot.hover_chart_source;
+        let bridge = self.bridge.clone();
+        let thread = self.thread.clone();
+        let hover_anchor = if kind == WindowKind::HoverChart {
+            self.slots
+                .iter()
+                .find(|slot| {
+                    slot.kind == snapshot.hover_chart_source.unwrap_or(WindowKind::Floating)
+                })
+                .and_then(|slot| slot.handle)
+                .and_then(|handle| {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window
+                                .display(cx)
+                                .map(|display| (window.bounds(), display.id()))
+                        })
+                        .ok()
+                        .flatten()
+                })
+        } else {
+            None
+        };
+        let options = options(kind, &snapshot, hover_anchor, cx);
+        let pending = gpui_kit::open_window(options, cx, move |window, cx| {
+            apply_native(window, kind, &snapshot, false, thread.as_ref());
+            show_native(window, kind, thread.as_ref());
+            let view = cx.new(|cx| AppView::new(kind, bridge, snapshot, window, cx));
+            bind_window_close(&view, window, cx);
+            view
+        });
+        cx.spawn(async move |this, cx| {
+            let result = pending.await;
+            this.update(cx, |this, cx| {
+                // Keep opening set while refreshing so reconcile cannot launch
+                // another opening for this slot before this result is settled.
+                let running = this.refresh_snapshot(cx);
+                this.slots[index].opening = false;
+                match result {
+                    Ok((handle, view)) => {
+                        let stale_geometry = (matches!(kind, WindowKind::Floating | WindowKind::Market)
+                            && opening_revision != this.snapshot.position_reset_revision)
+                            || (kind == WindowKind::HoverChart
+                                && opening_hover_source != this.snapshot.hover_chart_source);
+                        if running && visible(&this.snapshot, kind) && !stale_geometry {
+                            if let Err(error) = handle.update(cx, |_, window, cx| {
+                                configure_root_background(kind, window, cx);
+                            }) {
+                                tracing::warn!(?kind, %error, "window root background setup failed");
+                            }
+                            view.update(cx, |view, cx| {
+                                view.set_snapshot(this.snapshot.clone(), cx)
+                            });
+                            this.slots[index].handle = Some(handle);
+                            this.slots[index].view = Some(view.downgrade());
+                        } else {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            if running && stale_geometry {
+                                // GPUI 0.3.16 exposes resize, but no move/bounds
+                                // setter. Reopen from latest options; Explicit
+                                // quit mode keeps the tray app alive in the gap.
+                                this.reconcile(cx);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(?kind, %error, "window could not be opened");
+                        this.slots[index].retry_after = Instant::now() + Duration::from_secs(3);
+                    }
+                }
+            })?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn register_hotkeys(&mut self) {
+        let value = |key: &str| {
+            self.snapshot
+                .committed_settings
+                .iter()
+                .flat_map(|s| &s.fields)
+                .find(|f| f.key == key)
+                .and_then(|f| f.value.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let toggle = value("interaction.hotkey");
+        let market = value("interaction.market_breadth_hotkey");
+        let prefix = value("interaction.group_switch_hotkey_prefix");
+        let all_position = self
+            .snapshot
+            .groups
+            .iter()
+            .position(|g| g.is_all)
+            .unwrap_or(0);
+        let signature = format!(
+            "{toggle}|{market}|{prefix}|{}|{all_position}",
+            self.snapshot.groups.len()
+        );
+        if signature == self.bindings_signature {
+            return;
+        }
+        self.bindings_signature = signature;
+        if let Some(hotkeys) = self.hotkeys.as_mut() {
+            for failure in hotkeys.unregister_all() {
+                tracing::warn!(?failure, "hotkey removal failed");
+            }
+            let mut statuses = hotkeys.register_application(&toggle, &market);
+            statuses.extend(hotkeys.register_groups(
+                &prefix,
+                self.snapshot.groups.iter().filter(|g| !g.is_all).count(),
+                all_position,
+            ));
+            for status in statuses {
+                if let Some(error) = status.error {
+                    tracing::warn!(%error, shortcut = %status.binding.shortcut, "hotkey registration failed");
+                }
+            }
+        }
+    }
+
+    fn close_market_preview_outside(&self, cx: &mut Context<Self>) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let Some(slot) = self
+            .slots
+            .iter()
+            .find(|slot| slot.kind == WindowKind::Market)
+        else {
+            return;
+        };
+        let Some(view) = slot.view.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        if view.read(cx).hover_code.is_none() {
+            return;
+        }
+        let Some(handle) = slot.handle else {
+            return;
+        };
+        let inside = handle
+            .update(cx, |_, window, _| {
+                let raw = HasWindowHandle::window_handle(window).ok()?;
+                NativeWindow::from_handle(raw, thread)
+                    .ok()?
+                    .pointer_inside()
+                    .ok()
+            })
+            .ok()
+            .flatten();
+        if inside == Some(false) {
+            view.update(cx, |view, cx| {
+                view.close_preview();
+                cx.notify();
+            });
+        }
+    }
+
+    fn apply_passthrough(&self, cx: &mut Context<Self>) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let Some(handle) = self
+            .slots
+            .iter()
+            .find(|s| s.kind == WindowKind::Floating)
+            .and_then(|s| s.handle)
+        else {
+            return;
+        };
+        let style = &self.snapshot.floating_style;
+        let activation = style
+            .activation_key
+            .parse::<Modifier>()
+            .unwrap_or(Modifier::Control);
+        let state = modifiers::physical_state().unwrap_or_default();
+        let Some(view) = self
+            .slots
+            .iter()
+            .find(|s| s.kind == WindowKind::Floating)
+            .and_then(|s| s.view.as_ref())
+            .and_then(WeakEntity::upgrade)
+        else {
+            return;
+        };
+        let dragging = view.read(cx).dragging;
+        let passthrough =
+            modifiers::should_passthrough(style.mouse_passthrough, activation, state, dragging);
+        let passthrough = handle
+            .update(cx, |_, window, _| {
+                let raw = HasWindowHandle::window_handle(window).ok()?;
+                let native = NativeWindow::from_handle(raw, thread).ok()?;
+                // Cached `window.mouse_position()` stops updating once the
+                // pointer leaves, so containment must come from the live OS
+                // cursor. Fall back to the cached value only on native errors.
+                let inside = native.pointer_inside().unwrap_or_else(|_| {
+                    let mouse = window.mouse_position();
+                    let size = window.bounds().size;
+                    mouse.x >= px(0.)
+                        && mouse.y >= px(0.)
+                        && mouse.x <= size.width
+                        && mouse.y <= size.height
+                });
+                let enabled = passthrough || (style.mouse_passthrough && !inside && !dragging);
+                if let Err(error) = native.set_input_passthrough(enabled) {
+                    tracing::debug!(%error, "passthrough unavailable");
+                    return None;
+                }
+                Some((enabled, inside))
+            })
+            .ok()
+            .flatten()
+            // On failure keep the window interactive and assume the pointer is
+            // inside, so a transient native error never drops reading state.
+            .unwrap_or((passthrough, true));
+        // Entity updates happen outside the native-window closure: no re-entry
+        // through render/native.apply, and no second physical-key poll.
+        let reading = view.update(cx, |view, cx| {
+            let previous = view.reading;
+            view.floating_passthrough = passthrough.0;
+            // A fast exit can miss `on_hover(false)` entirely (layered windows,
+            // pointer jumps, alt-tab). Poll containment so reading always
+            // restores and a hover preview always closes once the pointer leaves.
+            let left = crate::floating::floating_pointer_left(
+                view.floating_hovered,
+                view.snapshot.visibility.floating,
+                view.dragging,
+                view.press.is_some(),
+                passthrough.1,
+            );
+            // Native `on_hover(true)` can be missed for transparent/layered windows.
+            // The 50ms live-cursor poll also repairs enter state so the reading dwell
+            // timer starts reliably even without a GPUI hover transition.
+            let entered = crate::floating::floating_pointer_entered(
+                view.snapshot.visibility.floating,
+                view.dragging,
+                view.press.is_some(),
+                passthrough.0,
+                passthrough.1,
+            ) && !view.floating_hovered;
+            if left {
+                view.set_floating_hovered(false);
+                view.close_preview();
+            } else if entered {
+                view.set_floating_hovered(true);
+            } else {
+                view.reading_tick();
+            }
+            if previous != view.reading || left || entered {
+                cx.notify();
+            }
+            view.reading
+        });
+        let _ = handle.update(cx, |_, window, _| {
+            sync_floating_opacity(window, style, reading);
+        });
+    }
+}
+
+/// Override the existing Base Root after gpui-kit has installed its plugins.
+/// Instance styles win over the component plugin's opaque theme background.
+pub(crate) fn configure_root_background(kind: WindowKind, window: &mut Window, cx: &mut App) {
+    if matches!(
+        kind,
+        WindowKind::Floating | WindowKind::Chart | WindowKind::HoverChart
+    ) {
+        gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+            root.style().background = Some(transparent_black().into());
+            cx.notify();
+        });
+    }
+}
+
+pub(crate) fn bind_window_close(view: &Entity<AppView>, window: &mut Window, cx: &mut App) {
+    let view = view.downgrade();
+    window.on_window_should_close(cx, move |_, cx| {
+        let _ = view.update(cx, |view, cx| view.request_close(cx));
+        // Application visibility owns removal after the ordered input/close commands.
+        false
+    });
+}
+
+fn tray_source(value: &str) -> mystocks_platform::tray::TrayIconSource {
+    use mystocks_platform::tray::TrayIconSource;
+    let filename = value.rsplit('/').next().unwrap_or_default();
+    let executable = std::env::current_exe().ok();
+    let bundled = executable
+        .as_ref()
+        .and_then(|path| path.parent())
+        .map(|directory| {
+            if cfg!(target_os = "macos") {
+                directory.join("../Resources")
+            } else {
+                directory.to_path_buf()
+            }
+        });
+    if value.is_empty() {
+        if let Some(resources) = bundled
+            && resources.join("icon-runtime.png").exists()
+        {
+            return TrayIconSource::File(resources.join("icon-runtime.png"));
+        }
+        return TrayIconSource::File(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/icons/icon-runtime.png"),
+        );
+    }
+    if value.starts_with(":/") {
+        if let Some(resources) = bundled
+            && resources.join("tray").join(filename).exists()
+        {
+            return TrayIconSource::File(resources.join("tray").join(filename));
+        }
+        return TrayIconSource::File(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/tray")
+                .join(filename),
+        );
+    }
+    TrayIconSource::File(value.into())
+}
+
+fn visible(snapshot: &AppSnapshot, kind: WindowKind) -> bool {
+    let v = &snapshot.visibility;
+    match kind {
+        // Keep startup failures actionable even before application data is ready.
+        WindowKind::Floating => {
+            v.floating
+                || matches!(
+                    snapshot.startup,
+                    StartupState::Preparing
+                        | StartupState::Connecting { .. }
+                        | StartupState::Failed { .. }
+                )
+        }
+        WindowKind::Market => v.market,
+        WindowKind::Settings => v.settings,
+        WindowKind::Chart => v.chart,
+        WindowKind::HoverChart => v.hover_chart,
+        WindowKind::Constituents => v.constituents,
+        WindowKind::Update => v.update,
+    }
+}
+
+fn options(
+    kind: WindowKind,
+    snapshot: &AppSnapshot,
+    hover_anchor: Option<(Bounds<Pixels>, DisplayId)>,
+    cx: &App,
+) -> WindowOptions {
+    let starting = matches!(
+        snapshot.startup,
+        StartupState::Preparing | StartupState::Connecting { .. } | StartupState::Failed { .. }
+    );
+    let (width, height) = match kind {
+        WindowKind::Floating if starting => (420., 210.),
+        WindowKind::Floating => (760., 280.),
+        // 大盘保持 760×632 的固定比例，比旧版的 860×715 更紧凑。
+        WindowKind::Market => MARKET_DEFAULT_SIZE,
+        WindowKind::Settings => SETTINGS_DEFAULT_SIZE,
+        WindowKind::Chart => CHART_WINDOW_DEFAULT_SIZE,
+        WindowKind::HoverChart => CHART_WINDOW_MIN_SIZE,
+        WindowKind::Constituents => (920., 680.),
+        WindowKind::Update => (620., 520.),
+    };
+    let saved = match kind {
+        // The startup splash is intentionally compact; the floating window
+        // resizes to its saved/content bounds once startup finishes.
+        WindowKind::Floating if starting => None,
+        WindowKind::Floating => snapshot.floating_rect,
+        WindowKind::Market => snapshot.market_rect,
+        WindowKind::Chart => snapshot.chart_rect,
+        _ => None,
+    };
+    let mut bounds = if kind == WindowKind::Floating && starting {
+        // Keep the user's saved origin for the compact splash so finishing
+        // startup does not overwrite the floating window position.
+        let compact = size(px(width), px(height));
+        match snapshot.floating_rect.filter(valid_rect) {
+            Some(rect) => Bounds::new(point(px(rect.x), px(rect.y)), compact),
+            None => Bounds::centered(None, compact, cx),
+        }
+    } else {
+        saved
+            .filter(valid_rect)
+            .map(|rect| {
+                if kind == WindowKind::Chart {
+                    normalize_chart_rect(rect)
+                } else if kind == WindowKind::Market {
+                    normalize_market_rect(rect)
+                } else {
+                    rect
+                }
+            })
+            .map(|r| Bounds::new(point(px(r.x), px(r.y)), size(px(r.width), px(r.height))))
+            .unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx))
+    };
+    // Read the live anchor/display together. Snapshot geometry is only a fallback
+    // when the floating handle or its display could not be read.
+    let hover_anchor = hover_anchor.filter(|_| kind == WindowKind::HoverChart);
+    let anchor = if kind == WindowKind::HoverChart {
+        hover_anchor.map(|(bounds, _)| bounds).or_else(|| {
+            let rect = match snapshot.hover_chart_source {
+                Some(WindowKind::Market) => snapshot.market_rect,
+                _ => snapshot.floating_rect,
+            };
+            rect.filter(valid_rect).map(|rect| {
+                Bounds::new(
+                    point(px(rect.x), px(rect.y)),
+                    size(px(rect.width), px(rect.height)),
+                )
+            })
+        })
+    } else {
+        None
+    };
+    let mut displays = cx.displays();
+    let primary = cx.primary_display();
+    if displays.is_empty()
+        && let Some(display) = primary.as_ref()
+    {
+        displays.push(display.clone());
+    }
+    let display_rects = displays
+        .iter()
+        .map(|display| (display.id(), display.bounds()))
+        .collect::<Vec<_>>();
+    let display_id = select_display_rect(
+        anchor.unwrap_or(bounds),
+        &display_rects,
+        hover_anchor.map(|(_, id)| id),
+        cx.active_display().map(|display| display.id()),
+        primary.map(|display| display.id()),
+    );
+    if let Some(display) = displays
+        .iter()
+        .find(|display| Some(display.id()) == display_id)
+    {
+        let available = display.visible_bounds();
+        if matches!(kind, WindowKind::Chart | WindowKind::HoverChart) {
+            bounds.size = chart_size_for_display(kind, bounds.size, available.size);
+            bounds = match anchor {
+                Some(anchor) => hover_bounds(anchor, bounds.size, available),
+                None => clamp_origin(bounds, available),
+            };
+        } else if kind == WindowKind::Market {
+            bounds.size = market_size_for_display(bounds.size, available.size);
+            bounds = clamp_origin(bounds, available);
+        } else if kind == WindowKind::Settings {
+            bounds.size = settings_size_for_display(bounds.size, available.size);
+            bounds = clamp_origin(bounds, available);
+        } else {
+            bounds = clamp_bounds(bounds, available);
+        }
+    }
+    let floating = matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // GPUI must open on the same display used for geometry and clamping,
+        // including ordinary saved-window restores.
+        display_id,
+        window_min_size: if kind == WindowKind::Market {
+            Some(size(px(MARKET_MIN_SIZE.0), px(MARKET_MIN_SIZE.1)))
+        } else if kind == WindowKind::Settings {
+            Some(size(px(SETTINGS_MIN_SIZE.0), px(SETTINGS_MIN_SIZE.1)))
+        } else {
+            matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
+                .then(|| size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1)))
+        },
+        // Every myStocks window draws its own header. Hide native controls on
+        // macOS/Windows, including the floating window's unwanted close button.
+        titlebar: None,
+        is_minimizable: false,
+        // Rounded app content must reveal the desktop, not an opaque surface.
+        window_background: if floating || kind == WindowKind::Chart {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        focus: !floating,
+        kind: if kind == WindowKind::HoverChart {
+            gpui_kit::WindowKind::PopUp
+        } else {
+            gpui_kit::WindowKind::Normal
+        },
+        show: true,
+        app_owns_titlebar_drag: true,
+        is_resizable: !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn normalize_chart_rect(mut rect: WindowRect) -> WindowRect {
+    let (width, height) =
+        normalize_chart_window_size(f64::from(rect.width), f64::from(rect.height));
+    rect.width = width as f32;
+    rect.height = height as f32;
+    rect
+}
+
+fn market_constraints() -> native::SizeConstraints {
+    native::SizeConstraints::new(
+        MARKET_MIN_SIZE.0,
+        MARKET_MIN_SIZE.1,
+        MARKET_RATIO.0,
+        MARKET_RATIO.1,
+    )
+    .expect("built-in market size constraints are valid")
+}
+
+fn normalize_market_rect(mut rect: WindowRect) -> WindowRect {
+    // 旧版本保存过更大的大盘窗口；上限取默认尺寸与最小尺寸的较大者，
+    // 保证恢复出来的窗口不会小于新设的最小尺寸。
+    let ceiling = f64::from(MARKET_DEFAULT_SIZE.0.max(MARKET_MIN_SIZE.0));
+    let width = f64::from(rect.width).min(ceiling);
+    let (width, height) = market_constraints().normalize(width, f64::from(rect.height));
+    rect.width = width as f32;
+    rect.height = height as f32;
+    rect
+}
+
+fn market_size_for_display(requested: Size<Pixels>, available: Size<Pixels>) -> Size<Pixels> {
+    let available_width: f32 = available.width.into();
+    let available_height: f32 = available.height.into();
+    let width: f32 = requested.width.into();
+    let fitting_width = (available_width.min(available_height * MARKET_RATIO.0 / MARKET_RATIO.1)
+        - 0.5)
+        .max(MARKET_MIN_SIZE.0);
+    let (width, height) = market_constraints().from_width(f64::from(width.min(fitting_width)));
+    size(px(width as f32), px(height as f32))
+}
+
+fn settings_size_for_display(requested: Size<Pixels>, available: Size<Pixels>) -> Size<Pixels> {
+    let constraints = native::SizeConstraints::new(
+        SETTINGS_MIN_SIZE.0,
+        SETTINGS_MIN_SIZE.1,
+        SETTINGS_RATIO.0,
+        SETTINGS_RATIO.1,
+    )
+    .expect("built-in settings size constraints are valid");
+    let available_width: f32 = available.width.into();
+    let available_height: f32 = available.height.into();
+    let width: f32 = requested.width.into();
+    let fitting_width = available_width.min(available_height * SETTINGS_RATIO.0 / SETTINGS_RATIO.1);
+    let (width, height) = constraints.from_width(f64::from(width.min(fitting_width)));
+    size(px(width as f32), px(height as f32))
+}
+
+fn chart_size_for_display(
+    kind: WindowKind,
+    requested: Size<Pixels>,
+    available: Size<Pixels>,
+) -> Size<Pixels> {
+    if kind == WindowKind::HoverChart {
+        return size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1));
+    }
+    let available_width: f32 = available.width.into();
+    let available_height: f32 = available.height.into();
+    let requested_width: f32 = requested.width.into();
+    // Fit proportionally when possible. A display smaller than the native
+    // minimum cannot satisfy both requirements; keep the minimum and place the
+    // top-left on screen rather than breaking the ratio or shrinking Hover.
+    let fitting_width =
+        available_width.min(available_height * CHART_WINDOW_RATIO.0 / CHART_WINDOW_RATIO.1);
+    let (width, height) = normalize_chart_window_size(
+        f64::from(requested_width.min(fitting_width)),
+        f64::from(CHART_WINDOW_MIN_SIZE.1),
+    );
+    size(px(width as f32), px(height as f32))
+}
+
+fn clamp_origin(mut bounds: Bounds<Pixels>, available: Bounds<Pixels>) -> Bounds<Pixels> {
+    bounds.origin.x = bounds.origin.x.clamp(
+        available.origin.x,
+        available.origin.x + (available.size.width - bounds.size.width).max(px(0.)),
+    );
+    bounds.origin.y = bounds.origin.y.clamp(
+        available.origin.y,
+        available.origin.y + (available.size.height - bounds.size.height).max(px(0.)),
+    );
+    bounds
+}
+
+fn valid_rect(rect: &WindowRect) -> bool {
+    rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite()
+        && rect.width > 100.
+        && rect.height > 50.
+}
+
+/// Use GPUI logical rectangles unchanged, including negative origins. A known
+/// window display wins even when mixed-DPI display rectangles overlap.
+fn select_display_rect(
+    anchor: Bounds<Pixels>,
+    displays: &[(DisplayId, Bounds<Pixels>)],
+    known: Option<DisplayId>,
+    active: Option<DisplayId>,
+    primary: Option<DisplayId>,
+) -> Option<DisplayId> {
+    if let Some(id) = known
+        && displays.iter().any(|(candidate, _)| *candidate == id)
+    {
+        return Some(id);
+    }
+    let center = anchor.center();
+    let score = |(id, rect): &(DisplayId, Bounds<Pixels>)| {
+        // Half-open edges assign a center on a seam to exactly one display.
+        let contains_center = center.x >= rect.left()
+            && center.x < rect.right()
+            && center.y >= rect.top()
+            && center.y < rect.bottom();
+        let width = (anchor.right().min(rect.right()) - anchor.left().max(rect.left()))
+            .max(px(0.))
+            .as_f32();
+        let height = (anchor.bottom().min(rect.bottom()) - anchor.top().max(rect.top()))
+            .max(px(0.))
+            .as_f32();
+        (contains_center, width * height, *id)
+    };
+    displays
+        .iter()
+        .max_by(|a, b| {
+            let (a_center, a_area, a_id) = score(a);
+            let (b_center, b_area, b_id) = score(b);
+            // Center, then overlap. Equal geometry (including no overlap) uses
+            // active, then primary, then the lower ID, never enumeration order.
+            a_center
+                .cmp(&b_center)
+                .then_with(|| a_area.total_cmp(&b_area))
+                .then_with(|| (Some(a_id) == active).cmp(&(Some(b_id) == active)))
+                .then_with(|| (Some(a_id) == primary).cmp(&(Some(b_id) == primary)))
+                .then_with(|| u64::from(b_id).cmp(&u64::from(a_id)))
+        })
+        .map(|(id, _)| *id)
+}
+
+/// Keep a preview on its anchor's display: right, left, then clamp its origin
+/// on that same display. Preserve the chart minimum/ratio even on a tiny screen.
+fn hover_bounds(
+    anchor: Bounds<Pixels>,
+    requested: Size<Pixels>,
+    available: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    let right = anchor.right() + px(8.);
+    let left = anchor.left() - requested.width - px(8.);
+    let fits = |x| x >= available.left() && x + requested.width <= available.right();
+    let x = if fits(right) {
+        right
+    } else if fits(left) {
+        left
+    } else {
+        right
+    };
+    clamp_origin(Bounds::new(point(x, anchor.top()), requested), available)
+}
+
+fn clamp_bounds(mut bounds: Bounds<Pixels>, available: Bounds<Pixels>) -> Bounds<Pixels> {
+    bounds.size.width = bounds.size.width.min(available.size.width);
+    bounds.size.height = bounds.size.height.min(available.size.height);
+    bounds.origin.x = bounds.origin.x.clamp(
+        available.origin.x,
+        available.origin.x + available.size.width - bounds.size.width,
+    );
+    bounds.origin.y = bounds.origin.y.clamp(
+        available.origin.y,
+        available.origin.y + available.size.height - bounds.size.height,
+    );
+    bounds
+}
+
+/// Narrow alpha synchronization used by input callbacks and the runtime tick.
+/// Never applies decorations, constraints, sizing or GPUI root background.
+pub(crate) fn sync_floating_opacity(window: &mut Window, style: &FloatingStyle, reading: bool) {
+    if let Ok(thread) = MainThread::new()
+        && let Ok(raw) = HasWindowHandle::window_handle(window)
+        && let Ok(native) = NativeWindow::from_handle(raw, &thread)
+        && let Err(error) =
+            native.set_opacity(crate::floating::effective_floating_opacity(style, reading))
+    {
+        tracing::debug!(%error, "floating opacity unavailable");
+    }
+}
+
+fn apply_native(
+    window: &mut Window,
+    kind: WindowKind,
+    snapshot: &AppSnapshot,
+    reading: bool,
+    thread: Option<&MainThread>,
+) {
+    apply_native_settings(window, kind, snapshot, reading, thread);
+    // titlebar: None still creates a titled NSWindow; hide its native controls
+    // after style updates, including when native handle setup returned early.
+    #[cfg(target_os = "macos")]
+    window.set_native_titlebar_visibility(false);
+}
+
+fn apply_native_settings(
+    window: &mut Window,
+    kind: WindowKind,
+    snapshot: &AppSnapshot,
+    reading: bool,
+    thread: Option<&MainThread>,
+) {
+    let Some(thread) = thread else {
+        return;
+    };
+    let Ok(raw) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let Ok(native_window) = NativeWindow::from_handle(raw, thread) else {
+        return;
+    };
+    let mut options = match kind {
+        WindowKind::Floating => {
+            native::WindowOptions::floating(snapshot.floating_style.always_on_top)
+        }
+        WindowKind::HoverChart => native::WindowOptions {
+            transparent: true,
+            no_activate: cfg!(target_os = "macos"),
+            show_in_taskbar: false,
+            level: native::WindowLevel::Popup,
+            space_behavior: if cfg!(target_os = "macos") {
+                native::SpaceBehavior::AllSpaces
+            } else {
+                native::SpaceBehavior::Default
+            },
+            ..Default::default()
+        },
+        _ => native::WindowOptions {
+            transparent: kind == WindowKind::Chart,
+            space_behavior: if cfg!(target_os = "macos") {
+                native::SpaceBehavior::Managed
+            } else {
+                native::SpaceBehavior::Default
+            },
+            ..Default::default()
+        },
+    };
+    if kind == WindowKind::Floating {
+        options.opacity =
+            crate::floating::effective_floating_opacity(&snapshot.floating_style, reading);
+    }
+    if let Err(error) = native_window.apply(&options) {
+        tracing::warn!(%error, ?kind, "native window settings failed");
+    }
+    let resizable = !matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
+    if let Err(error) = native_window.configure_decoration(resizable) {
+        tracing::warn!(%error, ?kind, "native window decoration setup failed");
+    }
+    if kind == WindowKind::Market
+        && let Err(error) = native_window.set_size_constraints(
+            MARKET_MIN_SIZE.0,
+            MARKET_MIN_SIZE.1,
+            MARKET_RATIO.0,
+            MARKET_RATIO.1,
+        )
+    {
+        tracing::warn!(%error, ?kind, "native market size constraints failed");
+    }
+    if kind == WindowKind::Settings
+        && let Err(error) = native_window.set_size_constraints(
+            SETTINGS_MIN_SIZE.0,
+            SETTINGS_MIN_SIZE.1,
+            SETTINGS_RATIO.0,
+            SETTINGS_RATIO.1,
+        )
+    {
+        tracing::warn!(%error, ?kind, "native settings size constraints failed");
+    }
+    if matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
+        && let Err(error) = native_window.set_size_constraints(
+            CHART_WINDOW_MIN_SIZE.0,
+            CHART_WINDOW_MIN_SIZE.1,
+            CHART_WINDOW_RATIO.0,
+            CHART_WINDOW_RATIO.1,
+        )
+    {
+        tracing::warn!(%error, ?kind, "native chart size constraints failed");
+    }
+}
+
+/// A newly created window has to be ordered front explicitly. `orderFront`
+/// alone can leave an accessory app's startup window behind the active app.
+/// Starts a window move on the platform that owns it. Windows needs the native
+/// `WM_NCLBUTTONDOWN` path; GPUI's `start_window_move` is a no-op there.
+pub(crate) fn start_window_drag(window: &mut Window) {
+    #[cfg(windows)]
+    {
+        if let Ok(thread) = MainThread::new()
+            && let Ok(raw) = HasWindowHandle::window_handle(window)
+            && let Ok(native_window) = NativeWindow::from_handle(raw, &thread)
+            && native_window.begin_drag().is_ok()
+        {
+            return;
+        }
+    }
+    window.start_window_move();
+}
+
+fn show_native(window: &mut Window, kind: WindowKind, thread: Option<&MainThread>) {
+    let Some(thread) = thread else {
+        return;
+    };
+    let Ok(raw) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let Ok(native_window) = NativeWindow::from_handle(raw, thread) else {
+        return;
+    };
+    let activate = !matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
+    if let Err(error) = native_window.show(activate) {
+        tracing::warn!(%error, ?kind, "native window show failed");
+    }
+}
+
+#[cfg(test)]
+mod display_geometry_tests {
+    use super::{clamp_bounds, hover_bounds, select_display_rect};
+    use gpui_kit::{Bounds, DisplayId, Pixels, point, px, size};
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn preview_stays_on_anchor_display_with_fixed_requested_size() {
+        let cases = [
+            (
+                "right first",
+                rect(0., 0., 1920., 1040.),
+                rect(120., 120., 300., 140.),
+                rect(428., 120., 540., 340.),
+            ),
+            (
+                "left display seam flips left",
+                rect(-1280., 0., 1280., 984.),
+                rect(-280., 120., 260., 140.),
+                rect(-828., 120., 540., 340.),
+            ),
+            (
+                "left display bottom corner",
+                rect(-1280., 0., 1280., 984.),
+                rect(-1280., 900., 200., 120.),
+                rect(-1072., 644., 540., 340.),
+            ),
+            (
+                "negative y stays in logical pixels",
+                rect(-1600., -1080., 1600., 1040.),
+                rect(-1500., -1020., 200., 100.),
+                rect(-1292., -1020., 540., 340.),
+            ),
+            (
+                "neither side fits clamps right on same display",
+                rect(0., 0., 800., 600.),
+                rect(280., 120., 240., 100.),
+                rect(260., 120., 540., 340.),
+            ),
+            (
+                "small work area keeps minimum and overflows from visible origin",
+                rect(-400., -300., 400., 260.),
+                rect(-390., -290., 300., 120.),
+                rect(-400., -300., 540., 340.),
+            ),
+            (
+                "right side fits exactly at seam",
+                rect(-1280., 0., 1280., 984.),
+                rect(-748., 50., 200., 100.),
+                rect(-540., 50., 540., 340.),
+            ),
+        ];
+        for (case, available, anchor, expected) in cases {
+            assert_eq!(
+                hover_bounds(anchor, size(px(540.), px(340.)), available),
+                expected,
+                "{case}",
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_anchor_selects_left_display_before_preview_positioning() {
+        let left = DisplayId::new(1);
+        let main = DisplayId::new(2);
+        let displays = [
+            (main, rect(0., 0., 1920., 1080.)),
+            (left, rect(-1280., 0., 1280., 1024.)),
+        ];
+        let anchor = rect(-260., 100., 240., 100.);
+        let selected = select_display_rect(anchor, &displays, None, Some(main), Some(main));
+        assert_eq!(selected, Some(left));
+        let available = displays
+            .iter()
+            .find(|(id, _)| Some(*id) == selected)
+            .unwrap()
+            .1;
+        assert_eq!(
+            hover_bounds(anchor, size(px(540.), px(340.)), available),
+            rect(-808., 100., 540., 340.),
+        );
+        // A center exactly on the seam belongs to the display starting there.
+        assert_eq!(
+            select_display_rect(
+                rect(-100., 100., 200., 100.),
+                &displays,
+                None,
+                Some(left),
+                Some(left)
+            ),
+            Some(main),
+        );
+    }
+
+    #[test]
+    fn snapshot_without_center_containment_uses_largest_overlap() {
+        let left = DisplayId::new(1);
+        let right = DisplayId::new(2);
+        let displays = [
+            (right, rect(200., 0., 1280., 1024.)),
+            (left, rect(-1280., 0., 1280., 1024.)),
+        ];
+        // The center lies in the gap; overlap is 200 px left versus 100 px right.
+        assert_eq!(
+            select_display_rect(
+                rect(-200., 100., 500., 100.),
+                &displays,
+                None,
+                Some(right),
+                Some(right)
+            ),
+            Some(left),
+        );
+    }
+
+    #[test]
+    fn equal_geometry_and_offscreen_fallback_are_stable() {
+        let id = DisplayId::new;
+        let displays = [9, 3, 7].map(|value| (id(value), rect(0., 0., 1280., 1024.)));
+        let reversed = [displays[2], displays[1], displays[0]];
+        for anchor in [
+            rect(100., 100., 200., 100.),
+            rect(-5000., -5000., 200., 100.),
+        ] {
+            for displays in [&displays, &reversed] {
+                for (active, primary, expected) in [
+                    (Some(id(9)), Some(id(7)), id(9)),
+                    (Some(id(99)), Some(id(7)), id(7)),
+                    (None, Some(id(99)), id(3)),
+                    (None, None, id(3)),
+                ] {
+                    assert_eq!(
+                        select_display_rect(anchor, displays, None, active, primary),
+                        Some(expected),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn known_display_beats_mixed_dpi_logical_overlap() {
+        let main = DisplayId::new(1);
+        let known = DisplayId::new(2);
+        // GPUI can report overlapping logical rectangles at different DPIs.
+        // These values are already logical: no application scale conversion.
+        let displays = [
+            (main, rect(0., 0., 1920., 1080.)),
+            (known, rect(1280., 0., 1706.6666, 960.)),
+        ];
+        let anchor = rect(1400., 100., 200., 120.);
+        assert_eq!(
+            select_display_rect(anchor, &displays, Some(known), Some(main), Some(main)),
+            Some(known),
+        );
+        assert_eq!(
+            hover_bounds(anchor, size(px(540.), px(340.)), displays[1].1),
+            rect(1608., 100., 540., 340.),
+        );
+        // A disconnected known display falls back to geometry and tie policy.
+        for known in [None, Some(DisplayId::new(99))] {
+            assert_eq!(
+                select_display_rect(anchor, &displays, known, Some(main), Some(main)),
+                Some(main),
+            );
+        }
+    }
+
+    #[test]
+    fn saved_window_uses_matching_display_before_clamp() {
+        let left = DisplayId::new(1);
+        let main = DisplayId::new(2);
+        let displays = [
+            (main, rect(0., 0., 1920., 1080.)),
+            (left, rect(-1280., 0., 1280., 1024.)),
+        ];
+        let saved = rect(-1250., 900., 1240., 820.);
+        let selected = select_display_rect(saved, &displays, None, Some(main), Some(main));
+        assert_eq!(selected, Some(left));
+        let available = displays
+            .iter()
+            .find(|(id, _)| Some(*id) == selected)
+            .unwrap()
+            .1;
+        assert_eq!(
+            clamp_bounds(saved, available),
+            rect(-1250., 204., 1240., 820.)
+        );
+    }
+
+    #[test]
+    fn no_displays_is_the_only_selection_without_an_id() {
+        assert_eq!(
+            select_display_rect(
+                rect(0., 0., 540., 340.),
+                &[],
+                Some(DisplayId::new(1)),
+                None,
+                None
+            ),
+            None,
+        );
+    }
+}
+
+#[cfg(test)]
+mod reset_geometry_tests {
+    use super::{
+        WindowKind, WindowRect, chart_size_for_display, clamp_bounds, clamp_origin,
+        normalize_chart_rect, settings_size_for_display, valid_rect,
+    };
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn settings_default_and_display_fit_keep_content_ratio_and_minimum() {
+        let default = size(px(840.), px(595.));
+        assert_eq!(
+            settings_size_for_display(default, size(px(1920.), px(1080.))),
+            default
+        );
+        let minimum = size(px(816.), px(578.));
+        assert_eq!(settings_size_for_display(default, minimum), minimum);
+        assert_eq!(
+            settings_size_for_display(default, size(px(640.), px(480.))),
+            minimum
+        );
+        let enlarged =
+            settings_size_for_display(size(px(1200.), px(850.)), size(px(1024.), px(768.)));
+        let width: f32 = enlarged.width.into();
+        let height: f32 = enlarged.height.into();
+        assert!((width / height - 24. / 17.).abs() < 0.001);
+        assert!(width <= 1024. && height <= 768.);
+    }
+
+    #[test]
+    fn chart_restore_save_and_display_fit_keep_ratio_and_minimum() {
+        let saved = WindowRect {
+            x: -900.,
+            y: -400.,
+            width: 920.,
+            height: 640.,
+        };
+        let normalized = normalize_chart_rect(saved);
+        assert_eq!(
+            (normalized.x, normalized.y, normalized.width),
+            (-900., -400., 920.)
+        );
+        assert!((normalized.height - 920. * 17. / 27.).abs() < 0.001);
+        assert_eq!(normalize_chart_rect(normalized), normalized);
+        let minimum = normalize_chart_rect(WindowRect {
+            width: 100.,
+            height: 20.,
+            ..saved
+        });
+        assert_eq!((minimum.width, minimum.height), (540., 340.));
+        let requested = size(px(810.), px(510.));
+        let available = size(px(640.), px(480.));
+        let fitted = chart_size_for_display(WindowKind::Chart, requested, available);
+        assert_eq!(fitted.width, px(640.));
+        let height: f32 = fitted.height.into();
+        assert!((height - 640. * 17. / 27.).abs() < 0.001);
+        let tiny = Bounds::new(point(px(-300.), px(40.)), size(px(320.), px(200.)));
+        for kind in [WindowKind::Chart, WindowKind::HoverChart] {
+            let size = chart_size_for_display(kind, requested, tiny.size);
+            assert_eq!(size, gpui_kit::size(px(540.), px(340.)));
+            let placed = clamp_origin(Bounds::new(point(px(100.), px(100.)), size), tiny);
+            assert_eq!(placed.origin, tiny.origin);
+            assert_eq!(placed.size, size);
+        }
+    }
+
+    #[test]
+    fn market_restore_and_display_fit_keep_default_minimum_and_ratio() {
+        let saved = WindowRect {
+            x: -900.,
+            y: -400.,
+            width: 1032.,
+            height: 900.,
+        };
+        let (default_width, default_height) = super::MARKET_DEFAULT_SIZE;
+        let (minimum_width, minimum_height) = super::MARKET_MIN_SIZE;
+        // 最小尺寸是默认尺寸的 1.2 倍，比例不变。
+        assert!((minimum_width - default_width * 1.2).abs() < 0.01);
+        assert!((minimum_height - default_height * 1.2).abs() < 0.01);
+        assert!((minimum_width / minimum_height - default_width / default_height).abs() < 0.001);
+        let restored = super::normalize_market_rect(saved);
+        // 保存的旧尺寸按宽度还原比例；超过 1.4 倍默认尺寸时收敛到最小尺寸。
+        assert_eq!(
+            (restored.x, restored.y, restored.width, restored.height),
+            (-900., -400., minimum_width, minimum_height)
+        );
+        let small = super::normalize_market_rect(WindowRect {
+            x: 0.,
+            y: 0.,
+            width: 800.,
+            height: 400.,
+        });
+        // 小于新最小尺寸的旧保存值在恢复时提升到最小尺寸，避免绕过 native min-size。
+        assert_eq!((small.width, small.height), (minimum_width, minimum_height));
+        assert_eq!(super::normalize_market_rect(restored), restored);
+        let minimum = size(px(minimum_width), px(minimum_height));
+        let default = size(px(default_width), px(default_height));
+        // 默认尺寸小于最小尺寸时，显示适配会把它抬到最小尺寸。
+        let opened = super::market_size_for_display(default, size(px(1920.), px(1080.)));
+        let (expected_width, expected_height) = super::market_constraints().minimum_size();
+        assert!((f32::from(opened.width) - expected_width as f32).abs() < 0.5);
+        assert!((f32::from(opened.height) - expected_height as f32).abs() < 0.5);
+        // 屏幕较小时同样退回最小尺寸。
+        let fitted = super::market_size_for_display(default, size(px(640.), px(480.)));
+        assert!((f32::from(fitted.width) - expected_width as f32).abs() < 0.5);
+        assert!((f32::from(fitted.height) - expected_height as f32).abs() < 0.5);
+        let fitted =
+            super::market_size_for_display(size(px(1720.), px(1430.)), size(px(1280.), px(1000.)));
+        let width: f32 = fitted.width.into();
+        let height: f32 = fitted.height.into();
+        assert!((width / height - default_width / default_height).abs() < 0.001);
+        assert!(width <= 1280. && height <= 1000.);
+        let tiny = Bounds::new(point(px(-640.), px(40.)), size(px(640.), px(480.)));
+        let placed = clamp_origin(Bounds::new(point(px(120.), px(120.)), minimum), tiny);
+        assert_eq!(placed.origin, tiny.origin);
+        assert_eq!(placed.size, minimum);
+    }
+
+    #[test]
+    fn empty_market_and_nonfinite_saved_rects_fall_back() {
+        assert!(!valid_rect(&WindowRect::default()));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for field in 0..4 {
+                let mut values = [120., 120., 760., 280.];
+                values[field] = invalid;
+                assert!(!valid_rect(&WindowRect {
+                    x: values[0],
+                    y: values[1],
+                    width: values[2],
+                    height: values[3],
+                }));
+            }
+        }
+        assert!(valid_rect(&WindowRect {
+            x: 120.,
+            y: 120.,
+            width: 760.,
+            height: 280.,
+        }));
+    }
+
+    #[test]
+    fn bounds_fit_negative_origin_display_and_small_work_area() {
+        let available = Bounds::new(point(px(-1280.), px(40.)), size(px(1280.), px(680.)));
+        let market = Bounds::new(point(px(120.), px(120.)), size(px(1240.), px(820.)));
+        assert_eq!(
+            clamp_bounds(market, available),
+            Bounds::new(point(px(-1240.), px(40.)), size(px(1240.), px(680.)))
+        );
+        let small = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
+        assert_eq!(clamp_bounds(market, small), small);
+    }
+}
