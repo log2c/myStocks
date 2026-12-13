@@ -26,6 +26,9 @@ const PLOT_SIDE: f32 = 55.;
 const CANDLE_BODY_GAP: f32 = 4.;
 /// 图表面板圆角，与分享截图四周的透明蒙版保持一致。
 const CHART_CORNER_RADIUS: f32 = 8.;
+/// 量能柱的满高比例：最大量能柱占量能区高度的 99%，留 1% 避免与边界重叠。
+/// 分时与日/周/月 K 共用同一比例，切换周期时量柱观感一致。
+const VOLUME_HEADROOM: f64 = 1. / 0.99;
 
 /// Canvas-local coordinates shared by candle painting and input.
 #[derive(Clone, Copy, Debug)]
@@ -1547,9 +1550,9 @@ fn paint_chart(
                 _ => previous_up,
             };
             if point_data.volume > 0. {
-                // 量能高度按已有最大量再留 3% 余量，最高一根不顶满量能区。
-                let bar_height =
-                    (vol_bottom - vol_top) * ((point_data.volume / (max_volume * 1.03)) as f32);
+                // 最大量能柱占量能区高度的 99%，其余按比例缩放。
+                let bar_height = (vol_bottom - vol_top)
+                    * ((point_data.volume / (max_volume * VOLUME_HEADROOM)) as f32);
                 quad(
                     window,
                     Bounds::new(
@@ -1727,8 +1730,9 @@ fn paint_chart(
                 );
             }
             if bar.volume > 0. {
-                // 量能高度按可见区域最大量再留 3% 余量。
-                let h = (vol_bottom - vol_top) * (bar.volume / (max_volume * 1.03)) as f32;
+                // 与分时一致：可见区域最大量能柱占量能区高度的 99%。
+                let h =
+                    (vol_bottom - vol_top) * (bar.volume / (max_volume * VOLUME_HEADROOM)) as f32;
                 quad(
                     window,
                     Bounds::new(
@@ -2552,10 +2556,11 @@ fn text_sized(
 #[cfg(test)]
 mod tests {
     use super::{
-        Candle, ChartPeriod, ChartView, axis_label, breadth_axis, breadth_count_label,
-        candle_change_to_latest, candle_reference, change_amount, chart_change,
-        chart_change_amount, chart_identity, chart_period_labels, ma_legend_rows, price_axis_range,
-        timeline_axis, timeline_data_range, timeline_price_extrema, timeline_volume_width,
+        Candle, ChartPeriod, ChartView, VOLUME_HEADROOM, axis_label, breadth_axis,
+        breadth_count_label, candle_change_to_latest, candle_reference, change_amount,
+        chart_change, chart_change_amount, chart_identity, chart_period_labels, ma_legend_rows,
+        price_axis_range, timeline_axis, timeline_data_range, timeline_price_extrema,
+        timeline_volume_width,
     };
     use chrono::{TimeZone as _, Timelike as _};
     use mystocks_application::ui::{TimelinePoint, WindowKind};
@@ -3311,6 +3316,21 @@ mod tests {
         assert!(timeline_volume_width(&sparse, 655.) < 5.);
         // 极端密集时至少 1px，保证可见。
         assert_eq!(timeline_volume_width(&[0., 0.0001], 300.), 1.);
+    }
+
+    #[test]
+    fn tallest_volume_bar_fills_ninety_nine_percent_of_the_pane() {
+        // 分时与 K 线共用同一比例：最高量能柱占量能区 0.99，不能顶满。
+        let pane = 120.0_f64;
+        let max = 120.0_f64; // 分时：当日最高量能
+        assert!((pane * (max / (max * VOLUME_HEADROOM)) - pane * 0.99).abs() < 1e-3);
+        // K 线：可见区最大量能，倍数相同。
+        let visible_max = 3_500.0_f64;
+        assert!(
+            (pane * (visible_max / (visible_max * VOLUME_HEADROOM)) - pane * 0.99).abs() < 1e-3
+        );
+        // 半量正好是一半略低。
+        assert!(pane * ((max / 2.) / (max * VOLUME_HEADROOM)) < pane / 2.);
     }
 
     #[test]
