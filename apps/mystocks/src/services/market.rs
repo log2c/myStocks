@@ -193,6 +193,7 @@ enum PartValue {
     Pool {
         date: NaiveDate,
         rows: Vec<LimitPoolRow>,
+        summary: mystocks_domain::LimitPoolSummary,
     },
 }
 
@@ -371,10 +372,31 @@ impl Services {
                         code: value.security.canonical(),
                         name: value.name,
                         pct: value.change_rate,
+                        price: value.latest,
+                        turnover: value.turnover,
+                        streak: value
+                            .tag
+                            .map(|tag| {
+                                // 跌停池只展示“跌停”；涨停池区分首板与回封。
+                                if tag == mystocks_domain::LimitPoolTag::Rebound
+                                    && value.reopened == Some(true)
+                                {
+                                    "回封"
+                                } else {
+                                    tag.label()
+                                }
+                                .to_string()
+                            })
+                            .unwrap_or_default(),
+                        reopened: value.reopened.unwrap_or(false),
                         ..Default::default()
                     })
                     .collect();
-                Ok(PartValue::Pool { date, rows })
+                Ok(PartValue::Pool {
+                    date,
+                    rows,
+                    summary: pool.summary,
+                })
             }
         }
     }
@@ -573,7 +595,20 @@ impl Services {
                             Part::Day => state.view.hot_day = values,
                             _ => {}
                         },
-                        PartValue::Pool { date, rows } => {
+                        PartValue::Pool {
+                            date,
+                            rows,
+                            summary,
+                        } => {
+                            state.view.limit_pool_summary =
+                                mystocks_application::ui::LimitPoolSummaryView {
+                                    up: summary.up,
+                                    up_open: summary.up_open,
+                                    up_previous: summary.up_previous,
+                                    down: summary.down,
+                                    down_open: summary.down_open,
+                                    down_previous: summary.down_previous,
+                                };
                             if state.session_date.is_none_or(|expected| expected == date) {
                                 if ticket.part == Part::LimitUp {
                                     state.view.limit_up = rows;

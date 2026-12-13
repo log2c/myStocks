@@ -180,10 +180,15 @@ fn limit_pool_pages_deduplicate_and_do_not_mix_trade_dates() {
         security: SecurityId::parse("600519").unwrap(),
         name: "Moutai".into(),
         change_rate: None,
+        latest: None,
+        turnover: None,
+        tag: None,
+        reopened: None,
     };
     let page = LimitPoolSnapshot {
         trade_date: date,
         stocks: vec![stock.clone(), stock],
+        ..Default::default()
     };
     let mut combined = LimitPoolSnapshot::default();
     combined.merge_page(&page);
@@ -197,7 +202,12 @@ fn limit_pool_pages_deduplicate_and_do_not_mix_trade_dates() {
             security: SecurityId::parse("000001").unwrap(),
             name: "Bank".into(),
             change_rate: Some(10.0),
+            latest: None,
+            turnover: None,
+            tag: None,
+            reopened: None,
         }],
+        ..Default::default()
     };
     combined.merge_page(&other);
     assert_eq!(combined.stocks.len(), 1);

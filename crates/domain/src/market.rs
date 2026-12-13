@@ -167,12 +167,56 @@ pub struct LimitPoolStock {
     pub security: SecurityId,
     pub name: String,
     pub change_rate: Option<f64>,
+    /// 现价，字段 10。
+    #[serde(default)]
+    pub latest: Option<f64>,
+    /// 成交额（元），字段 19。
+    #[serde(default)]
+    pub turnover: Option<f64>,
+    /// 首板 / 连板 / 回封等，来自 `change_tag`。
+    #[serde(default)]
+    pub tag: Option<LimitPoolTag>,
+    /// `is_again_limit`：当天是否曾开板后重新封板。
+    #[serde(default)]
+    pub reopened: Option<bool>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitPoolTag {
+    /// FIRST_LIMIT：当日首次封板。
+    First,
+    /// LIMIT_BACK：开板后回封。
+    Rebound,
+    /// LIMIT_DOWN：跌停池。
+    LimitDown,
+}
+impl LimitPoolTag {
+    /// 只有当天的封板形态已知并在榜上时才有含义；未知日期一律不展示。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::First => "首板",
+            Self::Rebound => "回封",
+            Self::LimitDown => "跌停",
+        }
+    }
+}
+/// 涨跌停池的当日汇总。`open` 是曾开板家数，`previous` 是上一交易日同向家数。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LimitPoolSummary {
+    pub up: Option<u32>,
+    pub up_open: Option<u32>,
+    pub up_previous: Option<u32>,
+    pub down: Option<u32>,
+    pub down_open: Option<u32>,
+    pub down_previous: Option<u32>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LimitPoolSnapshot {
     pub trade_date: Option<NaiveDate>,
     pub stocks: Vec<LimitPoolStock>,
+    pub summary: LimitPoolSummary,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -193,15 +237,25 @@ impl LimitPoolSnapshot {
             self.trade_date = page.trade_date;
         }
         for item in &page.stocks {
-            if !self
+            if let Some(index) = self
                 .stocks
                 .iter()
-                .any(|existing| existing.security == item.security)
+                .position(|existing| existing.security == item.security)
             {
-                let mut item = item.clone();
-                item.change_rate = finite(item.change_rate);
-                self.stocks.push(item);
+                // 重复证券保留信息更完整的一行，不把已解析出的现价/成交额丢掉。
+                if self.stocks[index].latest.is_none() && item.latest.is_some() {
+                    self.stocks[index] = item.clone();
+                }
+                continue;
             }
+            let mut item = item.clone();
+            item.change_rate = finite(item.change_rate);
+            item.latest = finite(item.latest);
+            item.turnover = finite(item.turnover);
+            self.stocks.push(item);
+        }
+        if self.summary == LimitPoolSummary::default() {
+            self.summary = page.summary;
         }
     }
 }

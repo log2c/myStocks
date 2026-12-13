@@ -257,18 +257,50 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             count,
         })
         .collect();
-    snapshot.market.limit_up = vec![LimitPoolRow {
-        code: "tdx:main:1:600519".into(),
-        name: "贵州茅台".into(),
-        pct: Some(10.),
-        ..LimitPoolRow::default()
-    }];
+    snapshot.market.limit_up = vec![
+        LimitPoolRow {
+            code: "tdx:main:1:600519".into(),
+            name: "贵州茅台".into(),
+            pct: Some(10.),
+            price: Some(1583.2),
+            turnover: Some(4.21e9),
+            streak: "首板".into(),
+            ..LimitPoolRow::default()
+        },
+        LimitPoolRow {
+            code: "tdx:main:0:300750".into(),
+            name: "宁德时代".into(),
+            pct: Some(20.),
+            price: Some(268.44),
+            turnover: Some(1.35e10),
+            streak: "回封".into(),
+            reopened: true,
+            ..LimitPoolRow::default()
+        },
+        LimitPoolRow {
+            code: "tdx:main:2:920001".into(),
+            name: "北交样例".into(),
+            pct: Some(30.),
+            ..LimitPoolRow::default()
+        },
+    ];
     snapshot.market.limit_down = vec![LimitPoolRow {
         code: "tdx:main:0:000001".into(),
         name: "平安银行".into(),
         pct: Some(-10.),
+        price: Some(9.87),
+        turnover: Some(8.6e8),
+        streak: "跌停".into(),
         ..LimitPoolRow::default()
     }];
+    snapshot.market.limit_pool_summary = LimitPoolSummaryView {
+        up: Some(57),
+        up_open: Some(15),
+        up_previous: Some(59),
+        down: Some(6),
+        down_open: Some(8),
+        down_previous: Some(1),
+    };
     snapshot.chart = ChartView {
         code: "tdx:main:1:600519".into(),
         name: "贵州茅台".into(),

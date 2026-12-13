@@ -175,15 +175,32 @@ pub struct RankedRow {
     pub board: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LimitPoolSummaryView {
+    pub up: Option<u32>,
+    pub up_open: Option<u32>,
+    pub up_previous: Option<u32>,
+    pub down: Option<u32>,
+    pub down_open: Option<u32>,
+    pub down_previous: Option<u32>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LimitPoolRow {
     pub code: String,
     pub name: String,
     pub pct: Option<f64>,
     pub price: Option<f64>,
+    /// 成交额（元）
+    #[serde(default)]
+    pub turnover: Option<f64>,
+    /// 首板 / 回封 / 跌停；未知形态留空
+    pub streak: String,
+    /// 当日曾开板后回封
+    #[serde(default)]
+    pub reopened: bool,
     pub first_time: String,
     pub last_time: String,
-    pub streak: String,
     pub reason: String,
 }
 
@@ -199,6 +216,9 @@ pub struct MarketView {
     pub hot_day: Vec<RankedRow>,
     pub limit_up: Vec<LimitPoolRow>,
     pub limit_down: Vec<LimitPoolRow>,
+    /// 涨跌停池的当日汇总（家数 / 曾开板 / 上一交易日）
+    #[serde(default)]
+    pub limit_pool_summary: LimitPoolSummaryView,
     pub loading: bool,
     pub error: Option<String>,
     /// 行业/概念榜单各自的失败原因，用于列表为空时给出明确提示。

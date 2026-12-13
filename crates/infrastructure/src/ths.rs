@@ -3,8 +3,8 @@
 use crate::{Error, Result, http::HttpClient};
 use chrono::{FixedOffset, NaiveDate, Utc};
 use mystocks_domain::{
-    HotRankItem, LimitDirection, LimitPoolSnapshot, LimitPoolStock, MarketBreadthDistributionItem,
-    MarketBreadthSnapshot, MarketBreadthTimelinePoint, SecurityId,
+    HotRankItem, LimitDirection, LimitPoolSnapshot, LimitPoolStock, LimitPoolSummary, LimitPoolTag,
+    MarketBreadthDistributionItem, MarketBreadthSnapshot, MarketBreadthTimelinePoint, SecurityId,
 };
 use reqwest::{RequestBuilder, Url};
 use serde_json::Value;
@@ -312,7 +312,8 @@ impl ThsClient {
                 query
                     .append_pair("page", &pagination.page.to_string())
                     .append_pair("limit", &pagination.page_size.to_string())
-                    .append_pair("field", "199112");
+                    // 199112=涨跌幅，10=现价，19=成交额；其余列由解析层按需读取。
+                    .append_pair("field", "199112,10,19");
                 if let Some(date) = pagination.snapshot.trade_date.or(trade_date) {
                     query.append_pair("date", &date.format("%Y%m%d").to_string());
                 }
@@ -433,6 +434,41 @@ fn numeric(value: &Value) -> Option<f64> {
         .as_f64()
         .or_else(|| value.as_str()?.trim().parse().ok())
         .filter(|v| v.is_finite())
+}
+/// 解析涨跌停池的日汇总：`today.num/history_num/open_num` 与 `yesterday.num`。
+/// 两个方向各自独立失败，缺哪项就留 None，界面显示 —。
+fn parse_pool_summary(data: &serde_json::Map<String, Value>) -> LimitPoolSummary {
+    let pick = |key: &str, day: &str, field: &str| {
+        data.get(key)
+            .and_then(|block| block.get(day))
+            .and_then(|day| day.get(field))
+            .and_then(|value| count(Some(value)))
+    };
+    LimitPoolSummary {
+        up: pick("limit_up_count", "today", "num"),
+        up_open: pick("limit_up_count", "today", "open_num"),
+        up_previous: pick("limit_up_count", "yesterday", "num"),
+        down: pick("limit_down_count", "today", "num"),
+        down_open: pick("limit_down_count", "today", "open_num"),
+        down_previous: pick("limit_down_count", "yesterday", "num"),
+    }
+}
+
+/// 同花顺用 0/1 数字而不是布尔值表示 `is_again_limit`，两种形状都接受。
+fn flag(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(value) => Some(*value),
+        other => numeric(other).map(|number| number != 0.),
+    }
+}
+/// 封板形态标签。未知取值保持 None，界面只显示已知形态。
+fn limit_pool_tag(value: &str) -> Option<LimitPoolTag> {
+    match value {
+        "FIRST_LIMIT" => Some(LimitPoolTag::First),
+        "LIMIT_BACK" => Some(LimitPoolTag::Rebound),
+        "LIMIT_DOWN" => Some(LimitPoolTag::LimitDown),
+        _ => None,
+    }
 }
 fn count(value: Option<&Value>) -> Option<u32> {
     let number = numeric(value?)?;
@@ -804,9 +840,20 @@ impl PoolPagination {
                 security,
                 name: name.into(),
                 change_rate: row.get("change_rate").and_then(numeric),
+                latest: row.get("latest").and_then(numeric),
+                turnover: row.get("turnover").and_then(numeric),
+                tag: row
+                    .get("change_tag")
+                    .and_then(Value::as_str)
+                    .and_then(limit_pool_tag),
+                reopened: row.get("is_again_limit").and_then(flag),
             });
         }
         self.snapshot.trade_date = Some(date);
+        // 每页都带同一份日汇总；只取首次成功解析的值，分页内容不会互相覆盖。
+        if self.snapshot.summary == LimitPoolSummary::default() {
+            self.snapshot.summary = parse_pool_summary(data);
+        }
         self.snapshot.stocks.extend(validated);
         self.codes = codes;
         self.total = Some(total);
@@ -944,6 +991,78 @@ mod tests {
 
     fn page(date: &str, number: usize, total: usize, limit: usize, rows: Value) -> Value {
         json!({"status_code":0,"data":{"date":date,"page":{"page":number,"total":total,"limit":limit},"info":rows}})
+    }
+
+    #[test]
+    fn pool_rows_keep_price_turnover_and_board_shape() {
+        // 2026-12-11 线上抓取的真实行形状：is_again_limit 是 0/1 数字。
+        let date = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let payload = json!({"status_code":0,"status_msg":"success","data":{
+            "page":{"limit":5,"total":4,"count":4,"page":1},
+            "info":[
+                {"code":"603166","is_new":0,"name":"福达股份","high_days_value":null,"market_id":17,
+                 "change_tag":"FIRST_LIMIT","turnover":760124190.0,"is_again_limit":0,
+                 "change_rate":9.9753,"market_type":"HS","latest":13.34},
+                {"code":"000409","is_new":0,"name":"云鼎科技","high_days_value":null,"market_id":33,
+                 "change_tag":"LIMIT_BACK","is_again_limit":1,"change_rate":10.0,"market_type":"HS","latest":10.32},
+                {"code":"001255","is_new":0,"name":"博菲电气","high_days_value":null,"market_id":33,
+                 "change_tag":"LIMIT_DOWN","turnover":72740360.0,"is_again_limit":0,"change_rate":-9.9928,"market_type":"HS","latest":24.86},
+                {"code":"002612","is_new":0,"name":"朗姿股份","high_days_value":null,"market_id":33,
+                 "is_again_limit":null,"change_rate":10.0063,"market_type":"HS","latest":17.59}
+            ],
+            "limit_up_count":{"today":{"num":57,"history_num":72,"rate":0.79,"open_num":15},
+                              "yesterday":{"num":59,"history_num":87,"rate":0.68,"open_num":28}},
+            "limit_down_count":{"today":{"num":6,"history_num":14,"rate":0.43,"open_num":8},
+                                "yesterday":{"num":1,"history_num":6,"rate":0.17,"open_num":5}},
+            "date":"20261211","msg":null,
+            "trade_status":{"id":"non_trading_day","name":"非交易日","start_time":"00:00","end_time":"23:59:59.999"}
+        },"status_msg":"success"});
+        let mut pages = PoolPagination::new(Some(date), date);
+        assert!(pages.accept(&payload).unwrap());
+        let snapshot = pages.snapshot;
+        assert_eq!(snapshot.trade_date, Some(date));
+        assert_eq!(snapshot.stocks.len(), 4);
+        let first = &snapshot.stocks[0];
+        assert_eq!(first.latest, Some(13.34));
+        assert_eq!(first.turnover, Some(760124190.0));
+        assert_eq!(first.tag, Some(LimitPoolTag::First));
+        assert_eq!(first.reopened, Some(false));
+        let rebound = &snapshot.stocks[1];
+        assert_eq!(rebound.tag, Some(LimitPoolTag::Rebound));
+        assert_eq!(rebound.reopened, Some(true));
+        assert_eq!(rebound.latest, Some(10.32));
+        assert_eq!(rebound.turnover, None, "missing turnover must stay unknown");
+        assert_eq!(snapshot.stocks[2].tag, Some(LimitPoolTag::LimitDown));
+        assert_eq!(snapshot.stocks[2].change_rate, Some(-9.9928));
+        // 未知形态与缺失的 is_again_limit 都不能伪造成首板。
+        assert_eq!(snapshot.stocks[3].tag, None);
+        assert_eq!(snapshot.stocks[3].reopened, None);
+        assert_eq!(snapshot.summary.up, Some(57));
+        assert_eq!(snapshot.summary.up_open, Some(15));
+        assert_eq!(snapshot.summary.up_previous, Some(59));
+        assert_eq!(snapshot.summary.down, Some(6));
+        assert_eq!(snapshot.summary.down_open, Some(8));
+        assert_eq!(snapshot.summary.down_previous, Some(1));
+    }
+
+    #[test]
+    fn pool_without_summary_block_leaves_counts_unknown() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let mut pages = PoolPagination::new(Some(date), date);
+        assert!(
+            pages
+                .accept(&page(
+                    "20261211",
+                    1,
+                    1,
+                    1,
+                    json!([
+            {"code":"603166","name":"福达股份","change_rate":9.9753}])
+                ))
+                .unwrap()
+        );
+        assert_eq!(pages.snapshot.summary, LimitPoolSummary::default());
+        assert_eq!(pages.snapshot.stocks[0].latest, None);
     }
     #[test]
     fn pagination_preserves_percent_units_zero_and_missing() {
