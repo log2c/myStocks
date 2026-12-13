@@ -106,6 +106,8 @@ struct AppView {
     search: Entity<InputState>,
     new_group: Entity<InputState>,
     market_tab: usize,
+    /// 点击刷新后开始旋转的时刻；None 表示没有进行中的手动刷新。
+    refresh_spin: Option<Instant>,
     /// 趋势图悬停时间（毫秒时间戳）；None 表示未悬停，图表显示最新采样。
     breadth_hover: Option<i64>,
     rank_tab: usize,
@@ -188,6 +190,7 @@ impl AppView {
             search,
             new_group,
             market_tab: 0,
+            refresh_spin: None,
             breadth_hover: None,
             rank_tab: 0,
             // 旧版大盘排行默认按涨跌幅降序。
@@ -254,6 +257,16 @@ impl AppView {
                     };
                     if this.last_quote_age_second != quote_age_second {
                         this.last_quote_age_second = quote_age_second;
+                        cx.notify();
+                    }
+                    // 手动刷新：从点击到行情返回（market.loading 落地）期间持续重绘，
+                    // 图标按每圈 900ms 匀速旋转；超时后停止，避免请求卡死时永久占用帧。
+                    if let Some(started) = this.refresh_spin {
+                        if !this.snapshot.market.loading
+                            || started.elapsed() >= std::time::Duration::from_secs(20)
+                        {
+                            this.refresh_spin = None;
+                        }
                         cx.notify();
                     }
                 })?;

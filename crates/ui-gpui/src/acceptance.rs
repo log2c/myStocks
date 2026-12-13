@@ -1418,7 +1418,11 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     window.click(("heat-watch", 0usize), cx);
                     window.click(("rank-tab", 3usize), cx);
                     assert!(window.find(("heat-card", 0usize)).visible());
+                    assert!(view.read(cx).refresh_spin.is_none());
                     window.click("window-refresh", cx);
+                    // 点击后进入旋转态；快照里 market.loading 仍为 false，旋转会在
+                    // 下一次 50ms tick 结束，这里只验证点击确实启动了它。
+                    assert!(view.read(cx).refresh_spin.is_some());
                     window.click("window-close", cx);
                 })?;
                 let emitted: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();

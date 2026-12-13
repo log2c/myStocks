@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 use mystocks_application::ui::WindowKind;
 use mystocks_application::ui::*;
+use std::time::Instant;
 
 /// 旧版大盘底部指数区固定 7 列 × 2 行。
 const MARKET_INDEX_COLUMNS: usize = 7;
@@ -122,16 +123,29 @@ impl AppView {
                                     .small()
                                     .ghost()
                                     .child(
+                                        // 手动刷新期间图标持续旋转（每圈 900ms），
+                                        // 行情返回后停在原位。
                                         svg()
                                             .path(gpui_kit::assets::IconName::RefreshCw.path())
                                             .size(px(12.))
-                                            .text_color(rgb(0xffffff)),
+                                            .text_color(rgb(0xffffff))
+                                            .with_transformation(gpui_kit::Transformation::rotate(
+                                                gpui_kit::radians(self.refresh_spin.map_or(
+                                                    0.,
+                                                    |started| {
+                                                        started.elapsed().as_secs_f32()
+                                                            * std::f32::consts::TAU
+                                                            / 0.9
+                                                    },
+                                                )),
+                                            )),
                                     )
                                     .tooltip("刷新")
-                                    .on_click({
-                                        let bridge = self.bridge.clone();
-                                        move |_, _, _| send(&bridge, UiCommand::Refresh)
-                                    }),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_spin = Some(Instant::now());
+                                        send(&this.bridge, UiCommand::Refresh);
+                                        cx.notify();
+                                    })),
                             )
                             .child(
                                 div()
