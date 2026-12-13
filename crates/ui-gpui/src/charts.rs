@@ -29,14 +29,14 @@ const CHART_CORNER_RADIUS: f32 = 8.;
 /// 量能柱的满高比例：最大量能柱占量能区高度的 99%，留 1% 避免与边界重叠。
 /// 分时与日/周/月 K 共用同一比例，切换周期时量柱观感一致。
 const VOLUME_HEADROOM: f64 = 1. / 0.99;
-/// 分时量能区占画布高度的比例。
-const TIMELINE_VOLUME_RATIO: f32 = 0.23;
-/// 分时量能区的最小高度，量能柱在这个高度上仍然可读。
-const TIMELINE_VOLUME_MIN_HEIGHT: f32 = 64.;
+/// 分时量能区占画布高度的比例。分时的重点是价格走势，量能只做辅助。
+const TIMELINE_VOLUME_RATIO: f32 = 0.17;
+/// 分时量能区的最小高度：悬浮窗变小后仍能看出量柱高低，但不挤占分时线。
+const TIMELINE_VOLUME_MIN_HEIGHT: f32 = 32.;
 /// 分时价格区的最小高度。
-const TIMELINE_PRICE_MIN_HEIGHT: f32 = 48.;
+const TIMELINE_PRICE_MIN_HEIGHT: f32 = 72.;
 /// 价格区与量能区之间的间隔。
-const PANE_GAP: f32 = 12.;
+const PANE_GAP: f32 = 10.;
 
 /// Canvas-local coordinates shared by candle painting and input.
 #[derive(Clone, Copy, Debug)]
@@ -3416,25 +3416,29 @@ mod tests {
 
 #[cfg(test)]
 mod pane_probe {
-    use super::{PANE_GAP, TIMELINE_VOLUME_MIN_HEIGHT, chart_panes};
+    use super::{PANE_GAP, chart_panes};
 
-    /// 悬浮分时窗口（540×340）里量能区必须足够高：按整窗 340 计仍有 64px，
-    /// 而不是被“整高 76%”的比例划分压到十几像素。
+    /// 悬浮分时窗口（540×340）里：量能区可读但不抢戏，分时价格区占主导。
+    ///
+    /// 曾经按整高 76% 划分，量能区只剩二十来像素；修好之后一度放大到 64px，
+    /// 又反过来压掉分时线。现在量能约占 17%、最低 32px，价格区优先。
     #[test]
-    fn timeline_volume_pane_keeps_a_readable_height_in_the_hover_window() {
-        // 悬浮窗口里的画布只有一百多像素高：量能区按比例保留，价格区不得低于最小值。
+    fn timeline_volume_pane_stays_secondary_to_the_price_plot() {
         let (y0, y1, vol_top, vol_bottom) = chart_panes(192., true);
+        let price = y1 - y0;
+        let volume = vol_bottom - vol_top;
         assert_eq!(vol_top - y1, PANE_GAP);
-        assert_eq!(vol_bottom - vol_top, TIMELINE_VOLUME_MIN_HEIGHT);
-        assert!(y1 - y0 >= 45., "{}", y1 - y0);
-        // 更高的窗口里量能区按比例放大，不再固定 64px。
-        let (_, _, tall_top, tall_bottom) = chart_panes(510., true);
-        assert!(tall_bottom - tall_top > vol_bottom - vol_top);
-        assert!(vol_bottom <= 340.);
-        // K 线沿用原来的比例划分：y1 = 0.76h − 20，量能底边 h − 25，两者之间留 20px。
-        let (_, y1, kline_top, kline_bottom) = chart_panes(340., false);
-        assert!((y1 - (340. * 0.76 - 20.)).abs() < 0.01);
-        assert!((kline_top - (y1 + PANE_GAP)).abs() < 0.01);
+        assert!(price > volume * 2., "price={price} volume={volume}");
+        assert!(price >= 90., "{price}");
+        assert!((32. ..=52.).contains(&volume), "{volume}");
+        // 更大的窗口里量能随高度增长，但始终远低于价格区。
+        let (tall_y0, tall_y1, tall_top, tall_bottom) = chart_panes(510., true);
+        assert!(tall_bottom - tall_top > volume);
+        assert!(tall_y1 - tall_y0 > (tall_bottom - tall_top) * 3.);
+        // K 线沿用原来的比例划分：y1 = 0.76h − 20，量能底边 h − 25。
+        let (_, kline_y1, kline_top, kline_bottom) = chart_panes(340., false);
+        assert!((kline_y1 - (340. * 0.76 - 20.)).abs() < 0.01);
+        assert!((kline_top - (kline_y1 + PANE_GAP)).abs() < 0.01);
         assert!((kline_bottom - 315.).abs() < 0.01);
     }
 }
