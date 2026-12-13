@@ -4,9 +4,17 @@
 
 # myStocks
 
-**常驻桌面的看盘悬浮窗，工作时随手看行情。**
+**常驻桌面的轻量看盘悬浮窗**
 
-Rust · GPUI Kit · 通达信行情
+<sub>所有代码纯 `AI` 驱动，完全没有牛马味儿</sub>
+
+<img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-0f766e" alt="platform" />
+<img src="https://img.shields.io/badge/Rust-1.100-CE422B?logo=rust&logoColor=white" alt="Rust 1.100" />
+<img src="https://img.shields.io/badge/GPUI-Kit-4B8BBE" alt="GPUI Kit" />
+<img src="https://img.shields.io/badge/%E8%A1%8C%E6%83%85-%E9%80%9A%E8%BE%BE%E4%BF%A1-dc2626" alt="通达信行情" />
+<img src="https://img.shields.io/badge/license-Non--Commercial-orange" alt="license" />
+
+<br />
 
 [下载安装](https://github.com/log2c/myStocks/releases) · [开发说明](docs/rust-development.md) · [旧版迁移](docs/migration.md)
 
