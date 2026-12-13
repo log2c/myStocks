@@ -7,6 +7,9 @@
 use crate::{Error, Result};
 use raw_window_handle::WindowHandle;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 /// 捕获窗口内容并返回 PNG 字节。`corner_radius` 为物理像素的四角半径，
 /// `corner` 为圆角外填充的窗口底色（RGB）。
 pub fn window_png(
@@ -18,7 +21,14 @@ pub fn window_png(
     {
         windows_png(handle, corner_radius, corner)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let raw_window_handle::RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+            return Err(Error::InvalidWindow("expected an AppKit NSView".into()));
+        };
+        macos::window_png(raw.ns_view, corner_radius, corner)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (handle, corner_radius, corner);
         Err(Error::unsupported("window content capture"))

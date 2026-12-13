@@ -212,7 +212,17 @@ impl AppView {
             }
             Err(error) => {
                 tracing::warn!(%error, "chart screenshot failed");
-                window.push_notification(Notification::error("截图失败，请稍后重试"), cx);
+                // 平台明确“不支持”时重试没有意义（如 Linux/Wayland 无窗口抓取 API）。
+                let message = match error.downcast_ref::<mystocks_platform::Error>() {
+                    Some(mystocks_platform::Error::Unsupported { .. }) => {
+                        "当前系统不支持窗口截图".to_string()
+                    }
+                    Some(mystocks_platform::Error::Native { message, .. }) => {
+                        format!("截图失败：{message}")
+                    }
+                    _ => "截图失败，请稍后重试".to_string(),
+                };
+                window.push_notification(Notification::error(message), cx);
             }
         }
     }
