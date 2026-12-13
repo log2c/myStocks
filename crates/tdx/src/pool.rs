@@ -9,9 +9,12 @@
 //! Failure policy:
 //! - a transport error discards the leased socket, so the next request opens a
 //!   fresh one instead of reusing a half-read stream;
-//! - once every configured node has failed, the pool advances to the next node
-//!   and retries, which is the old "empty node, switch" behaviour when a node
-//!   stops answering after having been leased.
+//! - the request itself is then retried once on a fresh socket (on the next
+//!   node when more than one is configured), because a server that dropped an
+//!   idle keep-alive connection answers immediately on a new one. Without this
+//!   the chart and quote refreshes showed a failure for a whole refresh cycle;
+//! - protocol, data and cancellation errors are never retried: they would fail
+//!   the same way and the caller needs the real error.
 use std::{
     sync::{
         Arc,
@@ -109,8 +112,9 @@ impl Pool {
 
     /// Run one request on a leased transport.
     ///
-    /// A transport failure discards the socket and retries on the next node
-    /// once; any other failure is returned unchanged.
+    /// A transport failure discards the socket and retries once on a fresh
+    /// socket (next node when several are configured); any other failure is
+    /// returned unchanged.
     pub(crate) async fn mac_request<T, F, Fut>(
         &self,
         context: &network::Context,
@@ -118,20 +122,10 @@ impl Pool {
         call: F,
     ) -> Result<T>
     where
-        F: FnOnce(MacClient) -> Fut,
+        F: FnMut(MacClient) -> Fut,
         Fut: std::future::Future<Output = std::result::Result<T, tdx::Error>>,
     {
-        context
-            .run(operation, async {
-                let lease = self.lease(context).await?;
-                match call(lease.mac()).await {
-                    Ok(value) => {
-                        lease.release().await;
-                        Ok(value)
-                    }
-                    Err(error) => self.failover(lease, error).await,
-                }
-            })
+        self.request_with(context, operation, call, |lease| lease.mac())
             .await
     }
 
@@ -143,32 +137,63 @@ impl Pool {
         call: F,
     ) -> Result<T>
     where
-        F: FnOnce(ExhqClient) -> Fut,
+        F: FnMut(ExhqClient) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, tdx::Error>>,
+    {
+        self.request_with(context, operation, call, |lease| lease.exhq())
+            .await
+    }
+
+    /// Shared request loop for both dialects.
+    ///
+    /// `build` turns a lease into the dialect-specific client; keeping it a
+    /// closure lets the retry construct a fresh client over the second socket.
+    /// The retry reuses the same [`network::Context`], so it still honours the
+    /// caller's cancellation and the original deadline instead of doubling the
+    /// time a stalled request can burn.
+    async fn request_with<T, C, F, B, Fut>(
+        &self,
+        context: &network::Context,
+        operation: &'static str,
+        mut call: F,
+        build: B,
+    ) -> Result<T>
+    where
+        F: FnMut(C) -> Fut,
+        B: Fn(&Lease<'_>) -> C,
         Fut: std::future::Future<Output = std::result::Result<T, tdx::Error>>,
     {
         context
             .run(operation, async {
-                let lease = self.lease(context).await?;
-                match call(lease.exhq()).await {
-                    Ok(value) => {
-                        lease.release().await;
-                        Ok(value)
+                // At most two attempts: the original and one retry.
+                for attempt in 0..2 {
+                    let lease = self.lease(context).await?;
+                    match call(build(&lease)).await {
+                        Ok(value) => {
+                            lease.release().await;
+                            return Ok(value);
+                        }
+                        Err(error) => {
+                            let mapped = crate::client::map_tdx_error(error);
+                            self.failover(lease, &mapped).await;
+                            if attempt > 0 || !mapped.is_transport() {
+                                return Err(mapped);
+                            }
+                        }
                     }
-                    Err(error) => self.failover(lease, error).await,
                 }
+                unreachable!("the retry loop returns on every path")
             })
             .await
     }
 
-    /// Discard a failed lease and, when another node exists, report that the
-    /// caller may retry on the advanced pool.
-    async fn failover<T>(&self, lease: Lease<'_>, error: tdx::Error) -> Result<T> {
-        let mapped = crate::client::map_tdx_error(error);
+    /// Discard a failed lease and, when another node exists, advance so the
+    /// retry (or the next request) dials elsewhere.
+    async fn failover(&self, lease: Lease<'_>, error: &Error) {
         lease.discard().await;
-        if mapped.is_transport() && self.nodes.len() > 1 {
+        if error.is_transport() && self.nodes.len() > 1 {
             self.advance_node();
         }
-        Err(mapped)
     }
 
     /// Open a dedicated socket for a long-lived directory scan.

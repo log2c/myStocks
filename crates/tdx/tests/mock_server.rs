@@ -267,6 +267,74 @@ async fn cancellation_discards_partial_response_and_next_request_reconnects() {
     client.shutdown().await;
 }
 
+/// 服务器把已闲置的 keep-alive 连接直接关掉时，同一次调用里换一条 socket
+/// 重试即可成功；否则图表和行情会整轮刷新都报错。
+#[tokio::test]
+async fn dropped_keepalive_connection_is_retried_within_the_same_call() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = connections.clone();
+    let peer = Peer::new(move |mut stream| {
+        // 第一条连接收到报价请求后不回包直接断开，模拟服务器关掉空闲连接。
+        let index = accepted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            let Some(request) = read_request(&mut stream).await.ok() else {
+                return;
+            };
+            if index > 0 {
+                let _ = stream
+                    .write_all(&response(&request, &quotes_body(&request, 11.0)))
+                    .await;
+                return;
+            }
+            drop(stream);
+        }
+    })
+    .await;
+    let client = TdxClient::new(config(&peer.server)).unwrap();
+    let quotes = client.quotes(&[symbol("600519")]).await.unwrap();
+    assert_eq!(quotes.items.len(), 1);
+    assert_eq!(quotes.items[0].price, Some(11.0));
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    client.shutdown().await;
+}
+
+/// 协议/数据错误重试也不会变好，只会让用户多等一轮；必须原样返回。
+#[tokio::test]
+async fn protocol_errors_are_not_retried() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let peer = Peer::new(move |mut stream| {
+        let count = count.clone();
+        async move {
+            while let Ok(request) = read_request(&mut stream).await {
+                count.fetch_add(1, Ordering::SeqCst);
+                // 报价体被截断：每一轮都是同一个数据错误。
+                let body = quotes_body(&request, 11.0);
+                let bytes = response(&request, &body[..body.len() - 8]);
+                if stream.write_all(&bytes).await.is_err() {
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    let client = TdxClient::new(config(&peer.server)).unwrap();
+    // 报价接口把单只失败放进 failures，关键是它只发了一次请求：
+    // 数据/协议错误不会像传输错误那样再换 socket 重试。
+    let result = client
+        .raw_quotes(&[symbol("600519")], FieldBitmap::quotes())
+        .await
+        .unwrap();
+    assert!(result.items.is_empty());
+    assert_eq!(result.failures.len(), 1);
+    assert!(matches!(
+        result.failures[0].class,
+        ErrorClass::Protocol | ErrorClass::Data
+    ));
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    client.shutdown().await;
+}
+
 #[tokio::test]
 async fn reconfigure_swaps_pools_without_cutting_the_inflight_request() {
     let started = Arc::new(tokio::sync::Semaphore::new(0));
@@ -762,14 +830,16 @@ async fn one_transport_failure_retries_the_same_page() {
     })
     .await;
     let client = TdxClient::new(config(&peer.server)).unwrap();
+    // The dead socket is dropped and the same request is retried once, so one
+    // dropped connection no longer costs the caller a whole refresh cycle.
     let quotes = client.quotes(&[symbol("600519")]).await.unwrap();
-    // A single-node pool cannot switch nodes, so the page fails once and the
-    // next refresh opens a fresh socket instead of reusing a dead one.
-    assert!(quotes.items.is_empty());
-    assert_eq!(quotes.failures.len(), 1);
-    let retried = client.quotes(&[symbol("600519")]).await.unwrap();
-    assert_eq!(retried.items[0].price, Some(11.0));
+    assert!(quotes.failures.is_empty());
+    assert_eq!(quotes.items[0].price, Some(11.0));
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    // Subsequent requests reuse a healthy socket without another retry.
+    let again = client.quotes(&[symbol("600519")]).await.unwrap();
+    assert_eq!(again.items[0].price, Some(11.0));
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
     client.shutdown().await;
 }
 
