@@ -29,6 +29,14 @@ const CHART_CORNER_RADIUS: f32 = 8.;
 /// 量能柱的满高比例：最大量能柱占量能区高度的 99%，留 1% 避免与边界重叠。
 /// 分时与日/周/月 K 共用同一比例，切换周期时量柱观感一致。
 const VOLUME_HEADROOM: f64 = 1. / 0.99;
+/// 分时量能区占画布高度的比例。
+const TIMELINE_VOLUME_RATIO: f32 = 0.23;
+/// 分时量能区的最小高度，量能柱在这个高度上仍然可读。
+const TIMELINE_VOLUME_MIN_HEIGHT: f32 = 64.;
+/// 分时价格区的最小高度。
+const TIMELINE_PRICE_MIN_HEIGHT: f32 = 48.;
+/// 价格区与量能区之间的间隔。
+const PANE_GAP: f32 = 12.;
 
 /// Canvas-local coordinates shared by candle painting and input.
 #[derive(Clone, Copy, Debug)]
@@ -497,6 +505,8 @@ impl AppView {
         root = root.child(
             div()
                 .id("chart-interaction")
+                // 验收测量量能区与绘图区高度时需要一个稳定锚点。
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .cursor_crosshair()
@@ -1356,6 +1366,42 @@ fn axis_label(period: ChartPeriod, value: f64, pre_close: Option<f64>) -> String
     format!("{value:.2}")
 }
 
+/// 量能柱的矩形：从量能区底边往上长，最高一根占区高 99%。
+///
+/// 画布把几何偏移加在画布坐标之上；只把偏移加一半会让量能柱整体下移，
+/// 底部被裁掉一截（悬浮窗里尤其明显），所以两处绘制共用这一个函数。
+fn volume_bar_rect(
+    origin: Point<Pixels>,
+    x: Pixels,
+    width: Pixels,
+    volume: f64,
+    max_volume: f64,
+    vol_top: Pixels,
+    vol_bottom: Pixels,
+) -> Bounds<Pixels> {
+    let height = (vol_bottom - vol_top) * (volume / (max_volume * VOLUME_HEADROOM)) as f32;
+    Bounds::new(
+        point(x, origin.y + (vol_bottom - height)),
+        size(width, height),
+    )
+}
+
+/// 绘图区与量能区的上下边界（画布坐标）。绘制和验收测量共用同一份计算。
+pub(crate) fn chart_panes(height: f32, time_axis: bool) -> (f32, f32, f32, f32) {
+    let y0 = 15.;
+    let vol_bottom = height - if time_axis { 40. } else { 25. };
+    let y1 = if time_axis {
+        // 量能按比例放大、但不低于最小高度；同时给价格区留出最小高度。
+        let volume_height = (height * TIMELINE_VOLUME_RATIO)
+            .max(TIMELINE_VOLUME_MIN_HEIGHT)
+            .min((vol_bottom - PANE_GAP - y0 - TIMELINE_PRICE_MIN_HEIGHT).max(1.));
+        vol_bottom - volume_height - PANE_GAP
+    } else {
+        (height * 0.76 - 20.).max(30.)
+    };
+    (y0, y1, y1 + PANE_GAP, vol_bottom)
+}
+
 fn paint_chart(
     bounds: Bounds<Pixels>,
     chart: &ChartView,
@@ -1368,12 +1414,11 @@ fn paint_chart(
     let height: f32 = bounds.size.height.into();
     let x0 = origin.x + px(PLOT_SIDE);
     let x1 = origin.x + px(width - PLOT_SIDE);
-    let y0 = origin.y + px(15.);
-    let y1 = origin.y + px((height * 0.76 - 20.).max(30.));
-    let vol_top = y1 + px(20.);
-    // 时间刻度放在量能下方，与分时的小时标签共用同一条底边，并为标签留出高度。
     let time_axis = chart.period.is_timeline();
-    let vol_bottom = origin.y + px(height - if time_axis { 40. } else { 25. });
+    let (y0, y1, vol_top, vol_bottom) = chart_panes(height, time_axis);
+    let (y0, y1) = (origin.y + px(y0), origin.y + px(y1));
+    let (vol_top, vol_bottom) = (px(vol_top), px(vol_bottom));
+    // 时间刻度放在量能下方，与分时的小时标签共用同一条底边，并为标签留出高度。
     let plot_width: f32 = (x1 - x0).into();
     let plot_height: f32 = (y1 - y0).into();
     let bars: Vec<&Candle> = chart
@@ -1474,7 +1519,8 @@ fn paint_chart(
                 text(
                     window,
                     cx,
-                    point(left, vol_bottom + px(9.)),
+                    // 与量能柱同一坐标系：几何偏移只计一次，刻度落在量能区下方。
+                    point(left, origin.y + vol_bottom + px(9.)),
                     label.into(),
                     color,
                 );
@@ -1503,7 +1549,7 @@ fn paint_chart(
                 text(
                     window,
                     cx,
-                    point(x0 + px(label_offset), vol_bottom + px(9.)),
+                    point(x0 + px(label_offset), origin.y + vol_bottom + px(9.)),
                     session.date.get(5..).unwrap_or(&session.date).to_string(),
                     rgba(chart.style.foreground).into(),
                 );
@@ -1560,14 +1606,16 @@ fn paint_chart(
                 _ => previous_up,
             };
             if point_data.volume > 0. {
-                // 最大量能柱占量能区高度的 99%，其余按比例缩放。
-                let bar_height = (vol_bottom - vol_top)
-                    * ((point_data.volume / (max_volume * VOLUME_HEADROOM)) as f32);
                 quad(
                     window,
-                    Bounds::new(
-                        point(x(index), vol_bottom - bar_height),
-                        size(px(volume_width), bar_height),
+                    volume_bar_rect(
+                        origin,
+                        x(index),
+                        px(volume_width),
+                        point_data.volume,
+                        max_volume,
+                        vol_top,
+                        vol_bottom,
                     ),
                     rgba(if up { chart.style.up } else { chart.style.down }).into(),
                 );
@@ -1589,7 +1637,7 @@ fn paint_chart(
                 line(
                     window,
                     point(cross_x, y0),
-                    point(cross_x, vol_bottom),
+                    point(cross_x, origin.y + vol_bottom),
                     rgb(0x8291a8).into(),
                     1.,
                 );
@@ -1740,14 +1788,16 @@ fn paint_chart(
                 );
             }
             if bar.volume > 0. {
-                // 与分时一致：可见区域最大量能柱占量能区高度的 99%。
-                let h =
-                    (vol_bottom - vol_top) * (bar.volume / (max_volume * VOLUME_HEADROOM)) as f32;
                 quad(
                     window,
-                    Bounds::new(
-                        point(x - px(body_width / 2.), vol_bottom - h),
-                        size(px(body_width), h),
+                    volume_bar_rect(
+                        origin,
+                        x - px(body_width / 2.),
+                        px(body_width),
+                        bar.volume,
+                        max_volume,
+                        vol_top,
+                        vol_bottom,
                     ),
                     color,
                 );
@@ -1834,7 +1884,7 @@ fn paint_chart(
             line(
                 window,
                 point(x, y0),
-                point(x, vol_bottom),
+                point(x, origin.y + vol_bottom),
                 rgb(0x8291a8).into(),
                 1.,
             );
@@ -3361,5 +3411,52 @@ mod tests {
         );
         assert_eq!(super::market_session_fraction(stamp(9, 30)), Some(0.));
         assert_eq!(super::market_session_fraction(stamp(15, 0)), Some(1.));
+    }
+}
+
+#[cfg(test)]
+mod pane_probe {
+    use super::{PANE_GAP, TIMELINE_VOLUME_MIN_HEIGHT, chart_panes};
+
+    /// 悬浮分时窗口（540×340）里量能区必须足够高：按整窗 340 计仍有 64px，
+    /// 而不是被“整高 76%”的比例划分压到十几像素。
+    #[test]
+    fn timeline_volume_pane_keeps_a_readable_height_in_the_hover_window() {
+        // 悬浮窗口里的画布只有一百多像素高：量能区按比例保留，价格区不得低于最小值。
+        let (y0, y1, vol_top, vol_bottom) = chart_panes(192., true);
+        assert_eq!(vol_top - y1, PANE_GAP);
+        assert_eq!(vol_bottom - vol_top, TIMELINE_VOLUME_MIN_HEIGHT);
+        assert!(y1 - y0 >= 45., "{}", y1 - y0);
+        // 更高的窗口里量能区按比例放大，不再固定 64px。
+        let (_, _, tall_top, tall_bottom) = chart_panes(510., true);
+        assert!(tall_bottom - tall_top > vol_bottom - vol_top);
+        assert!(vol_bottom <= 340.);
+        // K 线沿用原来的比例划分：y1 = 0.76h − 20，量能底边 h − 25，两者之间留 20px。
+        let (_, y1, kline_top, kline_bottom) = chart_panes(340., false);
+        assert!((y1 - (340. * 0.76 - 20.)).abs() < 0.01);
+        assert!((kline_top - (y1 + PANE_GAP)).abs() < 0.01);
+        assert!((kline_bottom - 315.).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod volume_rect_probe {
+    use super::{point, px, volume_bar_rect};
+
+    /// 量能柱必须落在画布可见区域内：画布原点不再重复参与纵向偏移，
+    /// 最高的一根贴住量能区底边并向上占满 99%。
+    #[test]
+    fn volume_bar_stays_inside_the_canvas() {
+        let origin = point(px(0.), px(0.));
+        let max = volume_bar_rect(origin, px(10.), px(4.), 100., 100., px(88.), px(152.));
+        assert!(
+            (f32::from(max.origin.y) - 88.64).abs() < 0.05,
+            "{}",
+            f32::from(max.origin.y)
+        );
+        assert!((f32::from(max.size.height) - 63.36).abs() < 0.05);
+        // 半量正好高度减半，底边对齐量能区底边。
+        let half = volume_bar_rect(origin, px(10.), px(4.), 50., 100., px(88.), px(152.));
+        assert!((f32::from(half.origin.y + half.size.height) - 152.).abs() < 0.05);
     }
 }
