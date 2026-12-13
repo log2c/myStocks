@@ -393,6 +393,12 @@ pub struct SettingsView {
     pub search_loading: bool,
     pub dirty: bool,
     pub status: String,
+    /// 正在进行的测速方向；两者都为 false 表示空闲。界面据此禁用按钮并
+    /// 在对应按钮上显示“正在测速…”，而不是让点击看起来毫无反应。
+    #[serde(default)]
+    pub probe_main_pending: bool,
+    #[serde(default)]
+    pub probe_extended_pending: bool,
     #[serde(default)]
     pub notice: Option<SettingsNotice>,
     /// FIFO setting commands processed by the runtime, including rejected/no-op edits.

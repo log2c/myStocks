@@ -276,6 +276,8 @@ struct Runtime {
     search_generation: u64,
     constituent_generation: u64,
     probe_generation: u64,
+    /// 当前测速的方向；None 表示空闲。用于让按钮显示对应状态。
+    probe_extended: Option<bool>,
     chart_generation: u64,
     hover_generation: u64,
     configure_generation: u64,
@@ -373,6 +375,7 @@ impl Runtime {
             search_generation: 0,
             constituent_generation: 0,
             probe_generation: 0,
+            probe_extended: None,
             chart_generation: 0,
             hover_generation: 0,
             configure_generation: 0,
@@ -609,6 +612,8 @@ impl Runtime {
         self.configuring = false;
         self.probe_generation = self.probe_generation.wrapping_add(1);
         self.probe_pending = false;
+        self.probe_extended = None;
+        self.sync_probe_flags();
         self.remote_generation = self.remote_generation.wrapping_add(1);
         self.remote_pending = false;
         self.remote_applying = false;
@@ -2147,6 +2152,12 @@ impl Runtime {
         self.last_poll = Instant::now() - Duration::from_secs(60);
     }
 
+    /// 把测速方向同步到设置快照，界面据此禁用两个按钮并显示进行中文案。
+    fn sync_probe_flags(&mut self) {
+        let pending = self.probe_pending;
+        self.state.settings.probe_main_pending = pending && self.probe_extended == Some(false);
+        self.state.settings.probe_extended_pending = pending && self.probe_extended == Some(true);
+    }
     fn probe_servers(&mut self, extended: bool) {
         if self.probe_pending
             || self.remote_pending
@@ -2158,10 +2169,17 @@ impl Runtime {
             return;
         }
         self.probe_pending = true;
+        self.probe_extended = Some(extended);
         self.probe_generation = self.probe_generation.wrapping_add(1);
         let generation = self.probe_generation;
         self.invalidate_reads();
-        self.state.settings.status = "正在测速并验证线路…".into();
+        self.state.settings.status = if extended {
+            "正在测速扩展行情：验证节点并连接 7727 端口…".into()
+        } else {
+            "正在测速主行情：验证节点并连接 7709 端口…".into()
+        };
+        // 立即给按钮一个可见的进行中状态，即使随后等待保存队列也不会像没反应。
+        self.sync_probe_flags();
         let context = self.draft.clone().normalized();
         let restore = self.config.clone();
         let services = self.services.clone();
@@ -2592,6 +2610,8 @@ impl Runtime {
             }
             Event::Probe(generation, result, restore) if generation == self.probe_generation => {
                 self.probe_pending = false;
+                self.probe_extended = None;
+                self.sync_probe_flags();
                 self.state.settings.status = match result {
                     Ok(rows) if rows.is_empty() => "测速完成，未返回节点".into(),
                     Ok(rows) => rows

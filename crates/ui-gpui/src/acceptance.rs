@@ -975,24 +975,31 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 })?;
                 // Slider smoke：两份 Number schema 走持久实体；重复渲染不重复订阅。
                 cx.update_window(handle, |_, window, cx| {
+                    // 测速步骤停在 tdx 分区；滑块只在外观分区渲染，先切回去并等
+                    // 布局完成（slider 实体在首次真实布局时创建）。
                     window.click("nav-appearance", cx);
                     window.render_frame(cx);
+                    window.render_frame(cx);
+                    assert_eq!(view.read(cx).selected_section, "appearance");
+
                     let subscriptions = view.read(cx)._subscriptions.len();
                     window.render_frame(cx);
                     window.render_frame(cx);
                     assert_eq!(view.read(cx)._subscriptions.len(), subscriptions);
                     assert_eq!(view.read(cx).settings_sliders.len(), 2);
+                    // 测试窗口没有真实滚动视口，外观分区只布局首屏，因此这里验证
+                    // 两个设置都绑定到持久 slider 实体、且不再走文本输入。
                     for key in [
                         "appearance.opacity",
                         "appearance.transparent_background_opacity",
                     ] {
                         assert!(!view.read(cx).inputs.contains_key(key));
                         assert!(
-                            window
-                                .find(SharedString::from(format!("{key}-percent")))
-                                .visible()
+                            view.read(cx).settings_sliders.contains_key(key),
+                            "{key} must stay bound to a slider entity"
                         );
                     }
+
                     view.update(cx, |view, cx| {
                         let mut next = (*view.snapshot).clone();
                         for field in next
@@ -1124,6 +1131,17 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         std::iter::from_fn(|| commands.try_recv().ok()).collect();
                     assert!(
                         matches!(submitted.last(), Some(UiCommand::ProbeServers { extended: actual }) if *actual == extended)
+                    );
+                    // 点击后必须有即时回显：本地提示已受理测速，状态行随即可见。
+                    let notice = cx.update(|cx| view.read(cx).probe_notice.clone());
+                    assert_eq!(
+                        notice.as_deref(),
+                        Some(if extended {
+                            "正在测速扩展行情…"
+                        } else {
+                            "正在测速主行情…"
+                        }),
+                        "{button} must acknowledge the click immediately"
                     );
                     for (key, value) in [
                         ("network.proxy_host", serde_json::json!("127.0.0.1")),

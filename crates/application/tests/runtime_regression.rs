@@ -3626,6 +3626,35 @@ async fn probe_details_and_results_survive_restore_failure() {
         snapshot.error.as_deref(),
         Some("恢复配置失败：restore rejected")
     );
+    // 结果落地后两个测速按钮都必须恢复可用。
+    assert!(!snapshot.settings.probe_main_pending);
+    assert!(!snapshot.settings.probe_extended_pending);
+    recovery.send(Ok(())).unwrap();
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn probe_marks_the_clicked_direction_pending_until_its_result_lands() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    mock.hold_configure().send(Ok(())).unwrap();
+    mock.hold_configure().send(Ok(())).unwrap();
+    let recovery = mock.hold_configure();
+    let probe = mock.hold_probe();
+    bridge
+        .send_async(UiCommand::ProbeServers { extended: true })
+        .await
+        .unwrap();
+    // 测速进行中：只有被点击的扩展行情按钮处于 pending，按钮可据此禁用。
+    let pending = wait_for(&bridge, |snapshot| snapshot.settings.probe_extended_pending).await;
+    assert!(!pending.settings.probe_main_pending);
+    assert!(pending.settings.probe_main_pending || pending.settings.status.contains("扩展行情"));
+    probe.send(Ok(vec![])).unwrap();
+    let done = wait_for(&bridge, |snapshot| {
+        !snapshot.settings.probe_extended_pending && snapshot.settings.status.contains("测速完成")
+    })
+    .await;
+    assert!(!done.settings.probe_main_pending);
     recovery.send(Ok(())).unwrap();
     stop(bridge, task).await;
 }

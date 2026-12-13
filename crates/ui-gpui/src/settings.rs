@@ -403,6 +403,10 @@ impl AppView {
                 input_validation_error(key, &text, &fields, &view.groups)
             })
             .collect();
+        if view.probe_main_pending || view.probe_extended_pending || !view.status.is_empty() {
+            // 应用状态已接管（进行中或已出结果），不再需要本地回显。
+            self.probe_notice = None;
+        }
         let mut navigation = div().v_flex().p_3().gap_1();
         let pages = [
             ("watchlist", "自选股票"),
@@ -511,35 +515,81 @@ impl AppView {
                         );
                     }
                     if self.selected_section == "tdx" {
+                        // 测速会重建连接，可能要几秒；按钮必须给出点击已受理的反馈，
+                        // 否则用户会以为按钮没反应而重复点击。
+                        let busy = view.probe_main_pending || view.probe_extended_pending;
                         body = body.child(
                             div()
-                                .h_flex()
+                                .v_flex()
                                 .gap_2()
                                 .child(
-                                    Button::new("probe-main")
-                                        .label("测速主行情")
-                                        .small()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.flush_settings_inputs(InputScope::Ordinary, cx)
-                                            {
-                                                this.command(UiCommand::ProbeServers {
-                                                    extended: false,
-                                                });
-                                            }
-                                        })),
+                                    div()
+                                        .h_flex()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("probe-main")
+                                                .label(if view.probe_main_pending {
+                                                    "正在测速主行情…"
+                                                } else {
+                                                    "测速主行情"
+                                                })
+                                                .small()
+                                                .disabled(busy)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if this.flush_settings_inputs(
+                                                        InputScope::Ordinary,
+                                                        cx,
+                                                    ) {
+                                                        this.probe_feedback("主行情", cx);
+                                                        this.command(UiCommand::ProbeServers {
+                                                            extended: false,
+                                                        });
+                                                    }
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("probe-ex")
+                                                .label(if view.probe_extended_pending {
+                                                    "正在测速扩展行情…"
+                                                } else {
+                                                    "测速扩展行情"
+                                                })
+                                                .small()
+                                                .disabled(busy)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if this.flush_settings_inputs(
+                                                        InputScope::Ordinary,
+                                                        cx,
+                                                    ) {
+                                                        this.probe_feedback("扩展行情", cx);
+                                                        this.command(UiCommand::ProbeServers {
+                                                            extended: true,
+                                                        });
+                                                    }
+                                                })),
+                                        ),
                                 )
                                 .child(
-                                    Button::new("probe-ex")
-                                        .label("测速扩展行情")
-                                        .small()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.flush_settings_inputs(InputScope::Ordinary, cx)
-                                            {
-                                                this.command(UiCommand::ProbeServers {
-                                                    extended: true,
-                                                });
-                                            }
-                                        })),
+                                    div()
+                                        .id("probe-status")
+                                        .test_support()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child({
+                                            // 优先显示应用的测速结果；点击后、快照回来前
+                                            // 先显示本地回显，避免中间真空。
+                                            let status = self
+                                                .probe_notice
+                                                .clone()
+                                                .filter(|_| busy && view.status.trim().is_empty());
+                                            status.unwrap_or_else(|| {
+                                                if view.status.trim().is_empty() {
+                                                    "测速会临时使用上方配置连接行情节点，完成后自动恢复当前连接。".into()
+                                                } else {
+                                                    view.status.clone()
+                                                }
+                                            })
+                                        }),
                                 ),
                         );
                     } else if self.selected_section == "sync" {
@@ -631,7 +681,13 @@ impl AppView {
                             .text_xs()
                             .text_color(rgb(if input_errors.is_empty() { MUTED } else { UP }))
                             .child(input_errors.first().cloned().unwrap_or_else(|| {
-                                "普通设置自动保存；自选与分组草稿仅通过区域按钮保存。".into()
+                                let status = view.status.trim();
+                                if status.is_empty() {
+                                    "普通设置自动保存；自选与分组草稿仅通过区域按钮保存。"
+                                        .to_string()
+                                } else {
+                                    status.to_string()
+                                }
                             })),
                     ),
             )
@@ -1112,6 +1168,11 @@ impl AppView {
             self.command(command);
         }
         true
+    }
+    /// 点击测速后先本地回显，等待应用状态；输入未通过校验时也会给出原因。
+    fn probe_feedback(&mut self, target: &str, cx: &mut Context<Self>) {
+        self.probe_notice = Some(format!("正在测速{target}…"));
+        cx.notify();
     }
     fn settings_network_interface(&self, field: SettingField) -> Div {
         let selected = field.value.as_str().unwrap_or_default();

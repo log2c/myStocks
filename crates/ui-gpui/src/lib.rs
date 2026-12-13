@@ -97,6 +97,8 @@ struct AppView {
     group_member_search: Entity<InputState>,
     confirm_group_delete: Option<String>,
     last_settings_notice: Option<u64>,
+    /// 点击测速后、应用快照更新前的本地回显，避免按钮看上去了无反应。
+    probe_notice: Option<String>,
     confirm_watch_delete: Option<String>,
     inputs: BTreeMap<String, Entity<InputState>>,
     settings_input_baselines: BTreeMap<String, String>,
@@ -181,6 +183,7 @@ impl AppView {
             group_member_search,
             confirm_group_delete: None,
             last_settings_notice,
+            probe_notice: None,
             confirm_watch_delete: None,
             inputs: BTreeMap::new(),
             settings_input_baselines: BTreeMap::new(),
