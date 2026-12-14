@@ -400,7 +400,11 @@ impl AppView {
                 if self.settings_input_baselines.get(key) == Some(&text) {
                     return None;
                 }
-                input_validation_error(key, &text, &fields, &view.groups)
+                if key.starts_with("alert-") {
+                    alert_input_command(key, &text, &view.alert_rules).err()
+                } else {
+                    input_validation_error(key, &text, &fields, &view.groups)
+                }
             })
             .collect();
         if view.probe_main_pending || view.probe_extended_pending || !view.status.is_empty() {
@@ -412,6 +416,7 @@ impl AppView {
             ("watchlist", "自选股票"),
             ("indexes", "常用指数"),
             ("groups", "自选分组"),
+            ("alerts", "条件提醒"),
         ];
         for (id, label) in pages
             .into_iter()
@@ -441,6 +446,7 @@ impl AppView {
             "watchlist" => self.settings_watchlist(window, cx),
             "indexes" => self.settings_indexes(cx),
             "groups" => self.settings_groups(window, cx),
+            "alerts" => self.settings_alerts(window, cx),
             "about" => {
                 section("myStocks", cx)
                     .gap_4()
@@ -1029,7 +1035,10 @@ impl AppView {
         if self.settings_input_baselines.get(key) == Some(&text) {
             return Ok(());
         }
-        if let Some(code) = key.strip_prefix("cost:") {
+        if let Some(command) = alert_input_command(key, &text, &self.snapshot.settings.alert_rules)?
+        {
+            self.command(command);
+        } else if let Some(code) = key.strip_prefix("cost:") {
             self.command(UiCommand::MutateWatchlist(WatchMutation::SetCost {
                 code: code.into(),
                 cost: cost_value(&text)?,
@@ -1104,7 +1113,11 @@ impl AppView {
                 continue;
             }
             let result: Result<(), String> = (|| {
-                if let Some(code) = key.strip_prefix("cost:") {
+                if let Some(command) =
+                    alert_input_command(key, &text, &self.snapshot.settings.alert_rules)?
+                {
+                    commands.push(command);
+                } else if let Some(code) = key.strip_prefix("cost:") {
                     if self
                         .snapshot
                         .settings
@@ -1353,6 +1366,178 @@ impl AppView {
         body
     }
 
+    fn settings_alerts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        use mystocks_domain::AlertCondition;
+        let mut body = section("条件提醒", cx).gap_3()
+            .child(div().text_sm().text_color(rgb(MUTED)).child(
+                "默认静默，仅在条件由不满足变为满足时记录。首条报价建立基线；冷却期内的穿越不补发。修改规则、成本或重新连接后重新建立基线。一次性规则触发后自动禁用。"));
+        let mut securities = self.snapshot.settings.watchlist.clone();
+        securities.extend(self.snapshot.settings.indexes.clone());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut add = div().h_flex().flex_wrap().gap_2();
+        for entry in securities
+            .into_iter()
+            .filter(|entry| seen.insert(entry.code.clone()))
+        {
+            let code = entry.code.clone();
+            add = add.child(action_button(
+                SharedString::from(format!("alert-add-{code}")),
+                format!("+ {} {}", entry.name, code),
+                &self.bridge,
+                UiCommand::MutateAlert(AlertMutation::Create { code }),
+            ));
+        }
+        body = body
+            .child(div().text_sm().child("为已有自选或指数创建规则"))
+            .child(add);
+        for rule in self.snapshot.settings.alert_rules.clone() {
+            let id = rule.id;
+            let name = self
+                .snapshot
+                .settings
+                .watchlist
+                .iter()
+                .chain(&self.snapshot.settings.indexes)
+                .find(|entry| {
+                    mystocks_domain::SecurityId::parse(&entry.code)
+                        .is_ok_and(|s| s == rule.security)
+                })
+                .map(|entry| entry.name.clone())
+                .unwrap_or_default();
+            let mut card = div()
+                .v_flex()
+                .gap_2()
+                .p_3()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded_md()
+                .child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(format!("{} {} · #{}", name, rule.security.canonical(), id))
+                        .child(action_button(
+                            SharedString::from(format!("alert-toggle-{id}")),
+                            if rule.enabled { "禁用" } else { "启用" },
+                            &self.bridge,
+                            UiCommand::MutateAlert(AlertMutation::SetEnabled {
+                                id,
+                                enabled: !rule.enabled,
+                            }),
+                        ))
+                        .child(action_button(
+                            SharedString::from(format!("alert-once-{id}")),
+                            if rule.one_shot {
+                                "一次性：开"
+                            } else {
+                                "一次性：关"
+                            },
+                            &self.bridge,
+                            UiCommand::MutateAlert(AlertMutation::SetOneShot {
+                                id,
+                                one_shot: !rule.one_shot,
+                            }),
+                        ))
+                        .child(action_button(
+                            SharedString::from(format!("alert-delete-{id}")),
+                            "删除",
+                            &self.bridge,
+                            UiCommand::MutateAlert(AlertMutation::Remove(id)),
+                        )),
+                );
+            let mut conditions = div().h_flex().flex_wrap().gap_2();
+            for (index, condition) in AlertCondition::ALL.into_iter().enumerate() {
+                let bridge = self.bridge.clone();
+                conditions = conditions.child(
+                    Button::new((SharedString::from(format!("alert-kind-{id}")), index))
+                        .label(condition.label())
+                        .small()
+                        .when(rule.condition == condition, |b| b.primary())
+                        .on_click(move |_, _, _| {
+                            send(
+                                &bridge,
+                                UiCommand::MutateAlert(AlertMutation::SetCondition {
+                                    id,
+                                    condition,
+                                }),
+                            )
+                        }),
+                );
+            }
+            card = card.child(conditions);
+            let mut values = div().h_flex().gap_3().items_center();
+            if !rule.condition.uses_cost() {
+                let input = self.settings_bound_input(
+                    &format!("alert-threshold:{id}"),
+                    &rule.threshold.to_string(),
+                    false,
+                    window,
+                    cx,
+                );
+                values = values.child("阈值").child(Input::new(&input).w(px(120.)));
+            } else {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("使用已保存的自选成本；没有有效成本时暂停该规则。"),
+                );
+            }
+            let input = self.settings_bound_input(
+                &format!("alert-cooldown:{id}"),
+                &rule.cooldown_secs.to_string(),
+                false,
+                window,
+                cx,
+            );
+            body = body.child(
+                card.child(
+                    values
+                        .child("冷却（秒）")
+                        .child(Input::new(&input).w(px(100.))),
+                ),
+            );
+        }
+        body = body.child(
+            div()
+                .h_flex()
+                .gap_3()
+                .items_center()
+                .child(format!(
+                    "最近提醒（最多 {} 条，本次会话）",
+                    mystocks_domain::ALERT_EVENT_LIMIT
+                ))
+                .child(action_button(
+                    "alert-clear",
+                    "清空记录",
+                    &self.bridge,
+                    UiCommand::ClearAlertEvents,
+                )),
+        );
+        if self.snapshot.alert_events.is_empty() {
+            body = body.child(div().text_sm().text_color(rgb(MUTED)).child("暂无触发记录"));
+        }
+        for event in self.snapshot.alert_events.iter().rev() {
+            let time = chrono::DateTime::from_timestamp_millis(event.triggered_at_ms)
+                .map(|time| {
+                    time.with_timezone(&chrono::Local)
+                        .format("%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            body = body.child(div().text_sm().child(format!(
+                "#{seq} {time}  {name} {code} · {kind} {threshold:.3} · 当前 {value:.3}",
+                seq = event.sequence,
+                name = event.name,
+                code = event.security.canonical(),
+                kind = event.condition.label(),
+                threshold = event.threshold,
+                value = event.value
+            )));
+        }
+        body
+    }
     fn settings_watchlist(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let original = self.snapshot.settings.watchlist.clone();
         let entries = if self.sort_column == COST_SORT_COLUMN {
@@ -2489,6 +2674,41 @@ fn group_stock_label(watch: &[WatchEntry], code: &str) -> String {
             )
         })
         .unwrap_or_else(|| code.into())
+}
+
+fn alert_input_command(
+    key: &str,
+    text: &str,
+    rules: &[mystocks_domain::AlertRule],
+) -> Result<Option<UiCommand>, String> {
+    let (kind, raw_id) = match key.split_once(':') {
+        Some((kind @ ("alert-threshold" | "alert-cooldown"), id)) => (kind, id),
+        _ => return Ok(None),
+    };
+    let id = raw_id.parse::<u64>().map_err(|_| "提醒 ID 无效")?;
+    let Some(rule) = rules.iter().find(|r| r.id == id) else {
+        return Ok(None);
+    };
+    let mutation = if kind == "alert-threshold" {
+        let threshold = text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "提醒阈值需要有效数字")?;
+        let mut candidate = rule.clone();
+        candidate.threshold = threshold;
+        candidate.validate()?;
+        AlertMutation::SetThreshold { id, threshold }
+    } else {
+        let seconds = text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| "冷却时间需要非负整数秒")?;
+        if seconds > mystocks_domain::ALERT_MAX_COOLDOWN_SECS {
+            return Err("冷却时间范围为 0–86400 秒".into());
+        }
+        AlertMutation::SetCooldown { id, seconds }
+    };
+    Ok(Some(UiCommand::MutateAlert(mutation)))
 }
 
 fn input_validation_error(

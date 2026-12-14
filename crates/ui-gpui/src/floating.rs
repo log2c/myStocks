@@ -500,6 +500,23 @@ impl AppView {
                 .items_center()
                 .gap_2()
                 .overflow_hidden()
+                .when(!snapshot.alert_events.is_empty(), |bar| {
+                    bar.child(
+                        div()
+                            .id("floating-alerts")
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(rgba(0xe5b667ff))
+                            .child(format!("提醒 {}", snapshot.alert_events.len()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.command(UiCommand::SetWindowVisible {
+                                    window: WindowKind::Settings,
+                                    visible: true,
+                                });
+                            })),
+                    )
+                })
                 .children(snapshot.groups.iter().enumerate().map(|(index, group)| {
                     let bridge = self.bridge.clone();
                     let name = group.name.clone();

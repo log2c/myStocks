@@ -588,6 +588,22 @@ fn decode_config(document: &QtIniDocument) -> Result<ConfigLoad> {
             .filter_map(|v| i32::try_from(v).ok())
             .collect();
     }
+    if let Some(raw) = document.get("alerts/rulesJson") {
+        let parsed = raw
+            .as_string()
+            .and_then(|text| serde_json::from_str::<Vec<mystocks_domain::AlertRule>>(&text).ok());
+        match parsed {
+            Some(rules) => {
+                let count = rules.len();
+                config.alert_rules = rules;
+                mystocks_domain::normalize_alert_rules(&mut config.alert_rules);
+                if config.alert_rules.len() != count {
+                    warnings.push("alerts/rulesJson 包含无效或重复规则，已忽略".into());
+                }
+            }
+            None => warnings.push("alerts/rulesJson 格式无效，已禁用条件提醒".into()),
+        }
+    }
     if !config.tdx.remember_token {
         config.tdx.token.clear();
     }
@@ -602,6 +618,11 @@ fn decode_config(document: &QtIniDocument) -> Result<ConfigLoad> {
 fn encode_config(document: &mut QtIniDocument, config: &Config) -> Result<()> {
     let config = config.for_persistence();
     let json = serde_json::to_value(&config).map_err(|_| Error::Config("无法序列化配置".into()))?;
+    document.insert(
+        "alerts/rulesJson",
+        serde_json::to_string(&config.alert_rules)
+            .map_err(|_| Error::Config("无法序列化提醒规则".into()))?,
+    );
     for field in FIELDS {
         document.insert(
             field.key,
@@ -808,6 +829,71 @@ fn decode_indexes(document: &QtIniDocument) -> WatchIndexes {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn alert_rules_json_roundtrip_legacy_defaults_and_malformed_fallback() {
+        use mystocks_domain::{AlertCondition, AlertRule};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("settings.ini"));
+        assert!(store.load_config().unwrap().alert_rules.is_empty());
+        store
+            .edit(|doc| {
+                doc.insert("future/keep", "preserved");
+                Ok(())
+            })
+            .unwrap();
+        let mut config = Config::default();
+        config.alert_rules = AlertCondition::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, condition)| AlertRule {
+                id: i as u64 + 1,
+                security: SecurityId::parse("600519").unwrap(),
+                condition,
+                threshold: 12.5,
+                enabled: i % 2 == 0,
+                one_shot: i % 2 == 1,
+                cooldown_secs: 60,
+            })
+            .collect();
+        store.save(&config).unwrap();
+        assert_eq!(store.load_config().unwrap(), config);
+        let doc = store.load_document().unwrap();
+        assert_eq!(
+            doc.get("future/keep").unwrap().as_string().unwrap(),
+            "preserved"
+        );
+        let rules = doc.get("alerts/rulesJson").unwrap().as_string().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<AlertRule>>(&rules).unwrap(),
+            config.alert_rules
+        );
+        store
+            .edit(|doc| {
+                doc.insert("alerts/rulesJson", "{broken");
+                Ok(())
+            })
+            .unwrap();
+        let loaded = store.load().unwrap();
+        assert!(loaded.config.alert_rules.is_empty());
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("alerts/rulesJson"))
+        );
+        store.save(&loaded.config).unwrap();
+        assert!(store.load().unwrap().warnings.is_empty());
+        assert_eq!(
+            store
+                .load_document()
+                .unwrap()
+                .get("future/keep")
+                .unwrap()
+                .as_string()
+                .unwrap(),
+            "preserved"
+        );
+    }
     #[test]
     fn historical_groups_migrations_and_token_opt_in() {
         let dir = tempfile::tempdir().unwrap();

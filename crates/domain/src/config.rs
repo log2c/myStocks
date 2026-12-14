@@ -61,6 +61,7 @@ pub struct Config {
     pub sync: SyncConfig,
     pub update: UpdateConfig,
     pub log: LogConfig,
+    pub alert_rules: Vec<crate::AlertRule>,
 }
 /// 便于旧应用层逐步迁移的别名，与 `Config` 完全相同。
 pub type AppConfig = Config;
@@ -605,6 +606,7 @@ impl Config {
         self.interaction.normalize();
         self.watch.normalize();
         self.log.normalize();
+        crate::normalize_alert_rules(&mut self.alert_rules);
     }
     pub fn normalized(mut self) -> Self {
         self.normalize();

@@ -3,7 +3,8 @@
 use crate::{ports::*, presentation, settings, ui::*};
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveTime, Timelike, Utc};
 use mystocks_domain::{
-    Config, MarketFamily, QuoteSnapshot, Rect, SecurityId, StockGroup, WatchItem, Watchlist,
+    AlertEvaluator, AlertRule, Config, MarketFamily, QuoteSnapshot, Rect, SecurityId, StockGroup,
+    WatchItem, Watchlist,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -62,6 +63,7 @@ impl Application {
 
 #[derive(Clone)]
 enum ConfigIntent {
+    DisableAlertOneShots(Vec<AlertRule>),
     Geometry {
         window: WindowKind,
         rect: Rect,
@@ -272,6 +274,8 @@ struct Runtime {
     draft_indexes: Vec<WatchItem>,
     // name 仅存 API 元数据；自选别名在展示时应用，绝不写入此缓存。
     quotes: BTreeMap<SecurityId, QuoteSnapshot>,
+    alerts: AlertEvaluator,
+    next_alert_id: u64,
     generation: u64,
     search_generation: u64,
     constituent_generation: u64,
@@ -369,6 +373,8 @@ impl Runtime {
             indexes: Vec::new(),
             draft_indexes: Vec::new(),
             quotes: BTreeMap::new(),
+            alerts: AlertEvaluator::default(),
+            next_alert_id: 1,
             events,
             event_receiver,
             generation: 0,
@@ -500,6 +506,9 @@ impl Runtime {
         self.state.hover_chart.style = self.state.chart.style.clone();
         self.refresh_chart_names();
         self.state.settings.sections = settings::sections(&self.draft);
+        self.state.settings.alert_rules = self.draft.alert_rules.clone();
+        self.state.alert_events = self.alerts.events().cloned().collect();
+        self.state.alert_sequence = self.alerts.sequence();
         for field in self
             .state
             .settings
@@ -572,6 +581,8 @@ impl Runtime {
         chart.loading = false;
     }
     fn invalidate_reads(&mut self) {
+        self.alerts.sync_rules(&self.config.alert_rules);
+        self.alerts.reset_baselines();
         self.generation = self.generation.wrapping_add(1);
         self.quote_pending = false;
         self.market_pending = false;
@@ -944,6 +955,12 @@ impl Runtime {
                     }
                 }
             }
+            UiCommand::MutateAlert(mutation) => {
+                if let Err(error) = self.mutate_alert(mutation) {
+                    self.settings_failure(error);
+                }
+            }
+            UiCommand::ClearAlertEvents => self.alerts.clear_events(),
             UiCommand::SaveSettings => self.save_settings(),
             UiCommand::ExportDiagnostics => self.export_diagnostics(),
             UiCommand::CloseSettings => {
@@ -1000,6 +1017,92 @@ impl Runtime {
             self.state.settings.last_setting_receipt = receipt;
         }
         self.dirty = true;
+    }
+    fn mutate_alert(&mut self, mutation: AlertMutation) -> Result<(), String> {
+        let mut rules = self.draft.alert_rules.clone();
+        match mutation {
+            AlertMutation::Create { code } => {
+                let security = SecurityId::parse(&code).map_err(|e| e.to_string())?;
+                if !self
+                    .draft_indexes
+                    .iter()
+                    .chain(&self.draft_watchlist.stocks)
+                    .any(|item| item.security == security && item.security.is_supported())
+                {
+                    return Err("请选择已有自选或指数".into());
+                }
+                if rules.len() >= mystocks_domain::ALERT_RULE_LIMIT {
+                    return Err("提醒规则数量已达上限".into());
+                }
+                self.next_alert_id = self.next_alert_id.max(
+                    rules
+                        .iter()
+                        .map(|r| r.id)
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1),
+                );
+                let threshold = self
+                    .quotes
+                    .get(&security)
+                    .and_then(|q| mystocks_domain::positive(q.price))
+                    .unwrap_or(1.);
+                rules.push(AlertRule {
+                    id: self.next_alert_id,
+                    security,
+                    condition: mystocks_domain::AlertCondition::PriceAbove,
+                    threshold,
+                    enabled: true,
+                    one_shot: false,
+                    cooldown_secs: 60,
+                });
+                self.next_alert_id = self.next_alert_id.saturating_add(1);
+            }
+            AlertMutation::Remove(id) => rules.retain(|rule| rule.id != id),
+            mutation => {
+                let id = match mutation {
+                    AlertMutation::SetEnabled { id, .. }
+                    | AlertMutation::SetCondition { id, .. }
+                    | AlertMutation::SetThreshold { id, .. }
+                    | AlertMutation::SetCooldown { id, .. }
+                    | AlertMutation::SetOneShot { id, .. } => id,
+                    _ => unreachable!(),
+                };
+                let rule = rules
+                    .iter_mut()
+                    .find(|r| r.id == id)
+                    .ok_or("提醒规则已删除")?;
+                match mutation {
+                    AlertMutation::SetEnabled { enabled, .. } => rule.enabled = enabled,
+                    AlertMutation::SetCondition { condition, .. } => {
+                        rule.condition = condition;
+                        if matches!(
+                            condition,
+                            mystocks_domain::AlertCondition::PriceAbove
+                                | mystocks_domain::AlertCondition::PriceBelow
+                        ) && rule.threshold <= 0.
+                        {
+                            rule.threshold = self
+                                .quotes
+                                .get(&rule.security)
+                                .and_then(|q| mystocks_domain::positive(q.price))
+                                .unwrap_or(1.);
+                        }
+                    }
+                    AlertMutation::SetThreshold { threshold, .. } => rule.threshold = threshold,
+                    AlertMutation::SetCooldown { seconds, .. } => rule.cooldown_secs = seconds,
+                    AlertMutation::SetOneShot { one_shot, .. } => rule.one_shot = one_shot,
+                    _ => unreachable!(),
+                }
+                rule.validate()?;
+            }
+        }
+        if self.draft.alert_rules != rules {
+            self.draft.alert_rules = rules;
+            self.draft_revision = self.draft_revision.wrapping_add(1);
+            self.schedule_settings_save();
+        }
+        Ok(())
     }
     fn export_diagnostics(&mut self) {
         if self.diagnostics_export_pending {
@@ -1439,6 +1542,9 @@ impl Runtime {
     }
     fn refresh_quote_items(&mut self) {
         let items = self.merged_items();
+        self.alerts.sync_rules(&self.config.alert_rules);
+        self.alerts
+            .retain_securities(&items.iter().map(|item| item.security.clone()).collect());
         let mut active: BTreeSet<_> = items.iter().map(|item| item.security.clone()).collect();
         active.extend(
             [&self.state.chart, &self.state.hover_chart]
@@ -1779,6 +1885,13 @@ impl Runtime {
         let mut config = self.config.clone();
         let mut indexes = self.indexes.clone();
         match &intent {
+            ConfigIntent::DisableAlertOneShots(fired) => {
+                for rule in &mut config.alert_rules {
+                    if fired.contains(rule) {
+                        rule.enabled = false;
+                    }
+                }
+            }
             ConfigIntent::Geometry { window, rect } => match window {
                 WindowKind::Floating => config.appearance.window_rect = *rect,
                 WindowKind::Market => config.appearance.market_breadth_window_rect = *rect,
@@ -2522,6 +2635,12 @@ impl Runtime {
                 self.quote_pending = false;
                 match result {
                     Ok(batch) => {
+                        let mut fired_one_shots = Vec::new();
+                        let monitored: BTreeSet<_> = self
+                            .merged_items()
+                            .into_iter()
+                            .map(|item| item.security)
+                            .collect();
                         for mut patch in batch.patches {
                             patch.name = patch
                                 .name
@@ -2529,8 +2648,53 @@ impl Runtime {
                                 .and_then(|name| presentation::market_name(&patch.security, name))
                                 .map(str::to_string);
                             if let Some(quote) = self.quotes.get_mut(&patch.security) {
-                                quote.apply_patch(&patch);
+                                // Costs belong to committed watch items, never provider metadata.
+                                patch.cost = None;
+                                let outcome = quote.apply_patch(&patch);
+                                if !outcome.ignored
+                                    && outcome.changed
+                                    && patch.updated_at_ms.is_some()
+                                    && monitored.contains(&quote.security)
+                                    && (patch.price.is_some()
+                                        || patch.pct.is_some()
+                                        || quote.reset_data)
+                                {
+                                    let mut reading = quote.clone();
+                                    if patch.partial {
+                                        // A partial price frame must not reuse an older daily percentage.
+                                        reading.pct = mystocks_domain::price_change(
+                                            reading.price,
+                                            reading.pre_close,
+                                        )
+                                        .map(|(_, pct)| pct);
+                                    }
+                                    for event in self
+                                        .alerts
+                                        .evaluate(&reading, Utc::now().timestamp_millis())
+                                    {
+                                        if let Some(rule) = self
+                                            .config
+                                            .alert_rules
+                                            .iter()
+                                            .find(|r| r.id == event.rule_id && r.one_shot)
+                                        {
+                                            fired_one_shots.push(rule.clone());
+                                        }
+                                    }
+                                }
                             }
+                        }
+                        if !fired_one_shots.is_empty() {
+                            // Keep the disabled draft available for a manual retry if disk saving fails.
+                            for rule in &mut self.draft.alert_rules {
+                                if fired_one_shots.contains(rule) {
+                                    rule.enabled = false;
+                                }
+                            }
+                            self.draft_revision = self.draft_revision.wrapping_add(1);
+                            self.enqueue_config(ConfigIntent::DisableAlertOneShots(
+                                fired_one_shots,
+                            ));
                         }
                         if let Some(counts) = batch.breadth {
                             self.state.market.summary.up = counts.up_count;
@@ -2709,7 +2873,9 @@ impl Runtime {
                         if self.closing_settings
                             || matches!(
                                 pending.intent,
-                                ConfigIntent::Settings { .. } | ConfigIntent::Groups { .. }
+                                ConfigIntent::Settings { .. }
+                                    | ConfigIntent::Groups { .. }
+                                    | ConfigIntent::DisableAlertOneShots(_)
                             )
                         {
                             self.settings_failure(error.message);
@@ -3025,6 +3191,34 @@ fn merge_config_edits(base: &Config, edited: &Config, current: &Config) -> Confi
             *current = edited.clone();
         }
     }
+    // Rule arrays need an ID/field merge: disabling a fired one-shot must survive
+    // concurrent edits to a different rule or to an unrelated field of this rule.
+    let mut rules = current.alert_rules.clone();
+    rules.retain(|rule| {
+        !base.alert_rules.iter().any(|old| old.id == rule.id)
+            || edited.alert_rules.iter().any(|edit| edit.id == rule.id)
+    });
+    for edit in &edited.alert_rules {
+        let previous = base.alert_rules.iter().find(|old| old.id == edit.id);
+        if previous == Some(edit) {
+            continue;
+        }
+        if let Some(target) = rules.iter_mut().find(|rule| rule.id == edit.id) {
+            if let Some(previous) = previous {
+                let mut value = serde_json::to_value(&*target).unwrap_or_default();
+                overlay(
+                    &serde_json::to_value(previous).unwrap_or_default(),
+                    &serde_json::to_value(edit).unwrap_or_default(),
+                    &mut value,
+                );
+                *target = serde_json::from_value(value).unwrap_or_else(|_| edit.clone());
+            } else {
+                *target = edit.clone();
+            }
+        } else {
+            rules.push(edit.clone());
+        }
+    }
     let fallback = edited.clone();
     let (Ok(base), Ok(edited), Ok(mut current)) = (
         serde_json::to_value(base),
@@ -3034,7 +3228,35 @@ fn merge_config_edits(base: &Config, edited: &Config, current: &Config) -> Confi
         return fallback;
     };
     overlay(&base, &edited, &mut current);
-    serde_json::from_value(current).unwrap_or(fallback)
+    let mut merged: Config = serde_json::from_value(current).unwrap_or(fallback);
+    merged.alert_rules = rules;
+    merged
+}
+
+#[cfg(test)]
+#[test]
+fn alert_merge_preserves_fired_disable_during_other_rule_edits() {
+    let mut base = Config::default();
+    for id in [1, 2] {
+        base.alert_rules.push(AlertRule {
+            id,
+            security: SecurityId::parse("600519").unwrap(),
+            condition: mystocks_domain::AlertCondition::PriceAbove,
+            threshold: 10.,
+            enabled: true,
+            one_shot: true,
+            cooldown_secs: 60,
+        });
+    }
+    let mut committed = base.clone();
+    committed.alert_rules[0].enabled = false;
+    let mut draft = base.clone();
+    draft.alert_rules[1].threshold = 20.;
+    draft.alert_rules[0].cooldown_secs = 120;
+    let merged = merge_config_edits(&base, &draft, &committed);
+    assert!(!merged.alert_rules[0].enabled);
+    assert_eq!(merged.alert_rules[0].cooldown_secs, 120);
+    assert_eq!(merged.alert_rules[1].threshold, 20.);
 }
 
 /// 三方合并只传播用户实际修改的证券和分组，市场即时加删不会提交未保存草稿。

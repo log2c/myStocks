@@ -426,6 +426,8 @@ pub struct SettingsNotice {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SettingsView {
     pub sections: Vec<SettingsSection>,
+    #[serde(default)]
+    pub alert_rules: Vec<mystocks_domain::AlertRule>,
     pub watchlist: Vec<WatchEntry>,
     pub indexes: Vec<WatchEntry>,
     pub available_indexes: Vec<WatchEntry>,
@@ -498,6 +500,11 @@ pub struct Visibility {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AppSnapshot {
     pub revision: u64,
+    /// Session-local bounded log; sequence is never reset by clearing the list.
+    #[serde(default)]
+    pub alert_events: Vec<mystocks_domain::AlertEvent>,
+    #[serde(default)]
+    pub alert_sequence: u64,
     pub startup: StartupState,
     pub visibility: Visibility,
     pub language: String,
@@ -577,7 +584,37 @@ pub enum SyncChoice {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AlertMutation {
+    Create {
+        code: String,
+    },
+    Remove(u64),
+    SetEnabled {
+        id: u64,
+        enabled: bool,
+    },
+    SetCondition {
+        id: u64,
+        condition: mystocks_domain::AlertCondition,
+    },
+    SetThreshold {
+        id: u64,
+        threshold: f64,
+    },
+    SetCooldown {
+        id: u64,
+        seconds: u64,
+    },
+    SetOneShot {
+        id: u64,
+        one_shot: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum UiCommand {
+    MutateAlert(AlertMutation),
+    ClearAlertEvents,
     RetryStartup,
     WorkOffline,
     Reload,

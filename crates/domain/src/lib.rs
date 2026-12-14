@@ -3,6 +3,7 @@
 //! 本 crate 只负责可离线验证的值、状态合并和计算，不访问网络、文件、时钟或界面。
 //! 外层传入时间、配置和行情，再把领域结果交给各自的存储、传输及渲染适配器。
 
+pub mod alerts;
 pub mod chart;
 pub mod config;
 pub mod market;
@@ -11,6 +12,7 @@ pub mod quote;
 pub mod security;
 pub mod watchlist;
 
+pub use alerts::*;
 pub use chart::*;
 pub use config::*;
 pub use market::*;

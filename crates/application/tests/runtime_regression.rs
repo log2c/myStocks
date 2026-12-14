@@ -399,6 +399,230 @@ async fn stop(bridge: UiBridge, task: tokio::task::JoinHandle<()>) {
         .unwrap()
         .unwrap();
 }
+async fn alert_quote(mock: &Mock, bridge: &UiBridge, patch: QuotePatch) {
+    let calls = mock.count(|call| matches!(call, Call::Quotes));
+    let reply = mock.hold_quotes();
+    bridge.send_async(UiCommand::Refresh).await.unwrap();
+    wait_for(bridge, |_| {
+        mock.count(|call| matches!(call, Call::Quotes)) > calls
+    })
+    .await;
+    let revision = bridge.snapshot().revision;
+    reply
+        .send(Ok(QuoteBatch {
+            patches: vec![patch],
+            ..Default::default()
+        }))
+        .unwrap();
+    wait_for(bridge, |snapshot| snapshot.revision > revision).await;
+}
+fn alert_patch(time: i64, price: f64) -> QuotePatch {
+    let mut patch = QuotePatch::new(SecurityId::parse("600519").unwrap());
+    patch.price = Some(price);
+    patch.pct = Some((price / 10. - 1.) * 100.);
+    patch.pre_close = Some(10.);
+    patch.updated_at_ms = Some(time);
+    patch
+}
+#[tokio::test]
+async fn condition_alert_cost_full_quote_one_shot_persistence_and_history() {
+    use mystocks_domain::{AlertCondition, AlertRule};
+    let mock = Mock::new();
+    {
+        let mut disk = mock.0.disk.lock().unwrap();
+        disk.watchlist.stocks[0].cost = Some(10.);
+        let security = disk.watchlist.stocks[0].security.clone();
+        disk.config.alert_rules.push(AlertRule {
+            id: 1,
+            security,
+            condition: AlertCondition::CrossCostUp,
+            threshold: 0.,
+            enabled: true,
+            one_shot: true,
+            cooldown_secs: 0,
+        });
+    }
+    let (bridge, task) = ready(&mock, true).await;
+    let mut baseline = alert_patch(1, 9.);
+    baseline.cost = Some(999.); // provider cost must never replace committed cost
+    alert_quote(&mock, &bridge, baseline).await;
+    assert!(bridge.snapshot().alert_events.is_empty());
+    alert_quote(&mock, &bridge, alert_patch(2, 11.)).await;
+    let snapshot = wait_for(&bridge, |s| {
+        s.alert_sequence == 1
+            && !s.settings.alert_rules[0].enabled
+            && !mock.config().alert_rules[0].enabled
+    })
+    .await;
+    assert_eq!(snapshot.alert_events[0].threshold, 10.);
+    assert_eq!(snapshot.rows[0].cells[6].value, Some(10.));
+    assert!(!mock.config().alert_rules[0].enabled);
+    bridge
+        .send_async(UiCommand::ClearAlertEvents)
+        .await
+        .unwrap();
+    wait_for(&bridge, |s| s.alert_events.is_empty()).await;
+    assert_eq!(bridge.snapshot().alert_sequence, 1);
+    stop(bridge, task).await;
+    let (bridge, task) = ready(&mock, true).await;
+    alert_quote(&mock, &bridge, alert_patch(3, 9.)).await;
+    alert_quote(&mock, &bridge, alert_patch(4, 11.)).await;
+    assert!(bridge.snapshot().alert_events.is_empty());
+    stop(bridge, task).await;
+}
+#[tokio::test]
+async fn condition_alert_rule_commands_save_and_edits_rebaseline() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    bridge
+        .send_async(UiCommand::MutateAlert(AlertMutation::Create {
+            code: "600519".into(),
+        }))
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |s| s.settings.alert_rules.len() == 1).await;
+    let id = snapshot.settings.alert_rules[0].id;
+    for mutation in [
+        AlertMutation::SetThreshold { id, threshold: 10. },
+        AlertMutation::SetCooldown { id, seconds: 0 },
+    ] {
+        bridge
+            .send_async(UiCommand::MutateAlert(mutation))
+            .await
+            .unwrap();
+    }
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.config()
+            .alert_rules
+            .first()
+            .is_some_and(|r| r.cooldown_secs == 0)
+    })
+    .await;
+    alert_quote(&mock, &bridge, alert_patch(1, 9.)).await;
+    alert_quote(&mock, &bridge, alert_patch(2, 11.)).await;
+    wait_for(&bridge, |s| s.alert_sequence == 1).await;
+    bridge
+        .send_async(UiCommand::MutateAlert(AlertMutation::SetThreshold {
+            id,
+            threshold: 12.,
+        }))
+        .await
+        .unwrap();
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    wait_for(&bridge, |_| mock.config().alert_rules[0].threshold == 12.).await;
+    alert_quote(&mock, &bridge, alert_patch(3, 13.)).await;
+    assert_eq!(
+        bridge.snapshot().alert_sequence,
+        1,
+        "edit must establish a new baseline"
+    );
+    alert_quote(&mock, &bridge, alert_patch(4, 11.)).await;
+    alert_quote(&mock, &bridge, alert_patch(5, 13.)).await;
+    wait_for(&bridge, |s| s.alert_sequence == 2).await;
+    bridge
+        .send_async(UiCommand::MutateAlert(AlertMutation::Remove(id)))
+        .await
+        .unwrap();
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    wait_for(&bridge, |_| mock.config().alert_rules.is_empty()).await;
+    stop(bridge, task).await;
+}
+#[tokio::test]
+async fn condition_alert_one_shot_save_failure_can_retry_without_resurrection() {
+    use mystocks_domain::{AlertCondition, AlertRule};
+    let mock = Mock::new();
+    for id in [1, 2] {
+        mock.0
+            .disk
+            .lock()
+            .unwrap()
+            .config
+            .alert_rules
+            .push(AlertRule {
+                id,
+                security: SecurityId::parse("600519").unwrap(),
+                condition: AlertCondition::PriceAbove,
+                threshold: if id == 1 { 10. } else { 100. },
+                enabled: true,
+                one_shot: true,
+                cooldown_secs: 0,
+            });
+    }
+    let (bridge, task) = ready(&mock, true).await;
+    alert_quote(&mock, &bridge, alert_patch(1, 9.)).await;
+    let failed = mock.hold_save();
+    alert_quote(&mock, &bridge, alert_patch(2, 11.)).await;
+    wait_for(&bridge, |s| {
+        s.alert_sequence == 1 && !s.settings.alert_rules[0].enabled
+    })
+    .await;
+    failed.send(Err(ServiceError::new("disk full"))).unwrap();
+    wait_for(&bridge, |s| {
+        s.settings.notice.as_ref().is_some_and(|n| n.is_error)
+    })
+    .await;
+    assert!(mock.config().alert_rules[0].enabled);
+    assert!(!bridge.snapshot().settings.alert_rules[0].enabled);
+    bridge
+        .send_async(UiCommand::MutateAlert(AlertMutation::SetThreshold {
+            id: 2,
+            threshold: 120.,
+        }))
+        .await
+        .unwrap();
+    bridge.send_async(UiCommand::SaveSettings).await.unwrap();
+    wait_for(&bridge, |_| {
+        !mock.config().alert_rules[0].enabled && mock.config().alert_rules[1].threshold == 120.
+    })
+    .await;
+    assert!(!bridge.snapshot().settings.alert_rules[0].enabled);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn condition_alert_partial_pct_reset_duplicate_and_stale_quotes() {
+    use mystocks_domain::{AlertCondition, AlertRule};
+    let mock = Mock::new();
+    for (id, condition, threshold) in [
+        (1, AlertCondition::PriceAbove, 10.),
+        (2, AlertCondition::DayPctAbove, 1.),
+    ] {
+        mock.0
+            .disk
+            .lock()
+            .unwrap()
+            .config
+            .alert_rules
+            .push(AlertRule {
+                id,
+                security: SecurityId::parse("600519").unwrap(),
+                condition,
+                threshold,
+                enabled: true,
+                one_shot: false,
+                cooldown_secs: 0,
+            });
+    }
+    let (bridge, task) = ready(&mock, true).await;
+    alert_quote(&mock, &bridge, alert_patch(1, 9.)).await;
+    let mut partial = QuotePatch::price_only(SecurityId::parse("600519").unwrap(), Some(11.));
+    partial.updated_at_ms = Some(2);
+    alert_quote(&mock, &bridge, partial).await;
+    wait_for(&bridge, |s| s.alert_sequence == 2).await;
+    let mut reset = alert_patch(3, 15.);
+    reset.reset_data = Some(true);
+    alert_quote(&mock, &bridge, reset).await;
+    alert_quote(&mock, &bridge, alert_patch(4, 15.)).await;
+    alert_quote(&mock, &bridge, alert_patch(4, 9.)).await;
+    alert_quote(&mock, &bridge, alert_patch(2, 11.)).await;
+    assert_eq!(bridge.snapshot().alert_sequence, 2);
+    alert_quote(&mock, &bridge, alert_patch(5, 9.)).await;
+    alert_quote(&mock, &bridge, alert_patch(6, 11.)).await;
+    wait_for(&bridge, |s| s.alert_sequence == 4).await;
+    stop(bridge, task).await;
+}
+
 fn setting(snapshot: &AppSnapshot, key: &str) -> serde_json::Value {
     snapshot
         .settings

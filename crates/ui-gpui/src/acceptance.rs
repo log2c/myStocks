@@ -348,6 +348,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Market, "market-heat.png", 860., 715.),
         (WindowKind::Market, "market-empty.png", 860., 715.),
         (WindowKind::Settings, "settings.png", 840., 595.),
+        (WindowKind::Settings, "settings-alerts.png", 840., 595.),
         (WindowKind::Settings, "settings-minimum.png", 816., 578.),
         (WindowKind::Settings, "settings-enlarged.png", 1080., 765.),
         (WindowKind::Settings, "settings-scrollbars.png", 960., 680.),
@@ -389,6 +390,35 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         });
         let mut scenario = snapshot.clone();
         match filename {
+            "settings-alerts.png" => {
+                let security = mystocks_domain::SecurityId::parse("tdx:main:1:600519")?;
+                scenario.settings.watchlist = vec![WatchEntry {
+                    code: security.to_string(),
+                    name: "贵州茅台".into(),
+                    cost: Some(1500.),
+                }];
+                scenario.settings.alert_rules = vec![mystocks_domain::AlertRule {
+                    id: 1,
+                    security: security.clone(),
+                    condition: mystocks_domain::AlertCondition::PriceAbove,
+                    threshold: 1510.,
+                    enabled: true,
+                    one_shot: false,
+                    cooldown_secs: 60,
+                }];
+                scenario.alert_events = vec![mystocks_domain::AlertEvent {
+                    sequence: 1,
+                    rule_id: 1,
+                    security,
+                    name: "贵州茅台".into(),
+                    condition: mystocks_domain::AlertCondition::PriceAbove,
+                    value: 1511.,
+                    threshold: 1510.,
+                    triggered_at_ms: 1797298200000,
+                    quote_updated_at_ms: 1797298200000,
+                }];
+                scenario.alert_sequence = 1;
+            }
             "market-empty.png" => scenario.market = MarketView::default(),
             "settings-scrollbars.png" => {
                 // 独立长列表，不改变 settings.png 的三股票事件夹具。
@@ -541,6 +571,9 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 cx,
                 move |window, cx| {
                     let view = cx.new(|cx| AppView::new(kind, bridge, state, window, cx));
+                    if filename == "settings-alerts.png" {
+                        view.update(cx, |view, _| view.selected_section = "alerts".into());
+                    }
                     if kind == WindowKind::Market {
                         view.update(cx, |view, _| match filename {
                             "market-distribution.png" => view.market_tab = 1,
@@ -588,6 +621,26 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     );
                 }
             })?;
+        }
+        if filename == "settings-alerts.png" {
+            cx.update_window(handle, |_, window, cx| {
+                assert!(window.find("nav-alerts").visible());
+                assert!(window.find("alert-toggle-1").visible());
+                assert!(window.find("alert-once-1").visible());
+                window.click("alert-toggle-1", cx);
+                window.click("alert-once-1", cx);
+            })?;
+            cx.run_until_parked();
+            let mut toggled = false;
+            let mut one_shot = false;
+            while let Ok(command) = commands.try_recv() {
+                match command {
+                    UiCommand::MutateAlert(AlertMutation::SetEnabled { id: 1, enabled: false }) => toggled = true,
+                    UiCommand::MutateAlert(AlertMutation::SetOneShot { id: 1, one_shot: true }) => one_shot = true,
+                    _ => {}
+                }
+            }
+            assert!(toggled && one_shot, "alert controls must send typed mutations");
         }
         if kind == WindowKind::Market {
             cx.update_window(handle, |_, window, _| {
