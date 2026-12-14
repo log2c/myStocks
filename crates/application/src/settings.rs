@@ -259,6 +259,9 @@ fn help(field: &str) -> &'static str {
         "privacy_hotkey" => {
             "全局隐藏或恢复所有窗口；留空可禁用。Windows/macOS 默认为 Ctrl+Shift+H。"
         }
+        "peek_hotkey" => {
+            "全局隐藏时按住查看，松开后立即重新隐藏。Windows/macOS 默认为 Ctrl+Shift+Space。留空可禁用。"
+        }
         "global_right_click_close" => "同一窗口按下与松开才关闭，拖动不关闭；穿透时主窗不响应。",
         "debug_ignore_trading_time" => "调试时允许在非交易时间持续请求行情。",
         _ => "",
@@ -334,6 +337,7 @@ fn label(field: &str) -> &str {
         "floating_window_double_click_stock_detail" => "双击打开股票详情",
         "group_switch_hotkey_prefix" => "分组快捷键前缀",
         "privacy_hotkey" => "一键隐藏/恢复快捷键",
+        "peek_hotkey" => "按住临时查看快捷键",
         "timeline_chart_enabled" => "启用图表",
         "timeline_chart_hover_delay_ms" => "悬停图表等待（毫秒）",
         "daily_kline_days" => "默认 K 线显示根数",

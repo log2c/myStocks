@@ -3,7 +3,9 @@ use std::{cell::Cell, rc::Rc};
 
 pub(super) struct PrivacyState {
     pub(super) masked: Rc<Cell<bool>>,
+    pub(super) effectively_masked: Rc<Cell<bool>>,
     pub(super) generation: u64,
+    peek_held: bool,
     restore: [bool; 7],
 }
 
@@ -11,7 +13,9 @@ impl Default for PrivacyState {
     fn default() -> Self {
         Self {
             masked: Rc::new(Cell::new(false)),
+            effectively_masked: Rc::new(Cell::new(false)),
             generation: 0,
+            peek_held: false,
             restore: [false; 7],
         }
     }
@@ -19,8 +23,14 @@ impl Default for PrivacyState {
 
 impl PrivacyState {
     pub(super) fn set_masked(&mut self, masked: bool, eligible: [bool; 7]) -> bool {
-        if self.masked.replace(masked) == masked {
-            return false;
+        let was_peeking = self.peek_held;
+        self.peek_held = false;
+        self.effectively_masked.set(masked);
+        let changed = self.masked.replace(masked) != masked;
+        if !changed {
+            // An explicit mask request while peeking must hide the revealed
+            // windows even though the persistent privacy state was already set.
+            return was_peeking;
         }
         self.generation = self.generation.wrapping_add(1);
         if masked {
@@ -29,21 +39,49 @@ impl PrivacyState {
         true
     }
 
-    pub(super) fn forget(&mut self, index: usize) {
-        self.restore[index] = false;
+    pub(super) fn set_peek(&mut self, held: bool) -> bool {
+        if !self.masked.get() || self.peek_held == held {
+            return false;
+        }
+        self.peek_held = held;
+        self.effectively_masked.set(!held);
+        true
+    }
+
+    pub(super) fn peek_held(&self) -> bool {
+        self.peek_held
     }
 
     pub(super) fn restores(&self, index: usize, wanted: bool, exists: bool) -> bool {
         !self.masked.get() && self.restore[index] && wanted && exists
     }
 
+    pub(super) fn peek_reveals(&self, index: usize, wanted: bool, exists: bool) -> bool {
+        self.masked.get() && self.peek_held && self.restore[index] && wanted && exists
+    }
+
+    pub(super) fn restores_masked(&self, index: usize, wanted: bool, exists: bool) -> bool {
+        self.masked.get() && self.restore[index] && wanted && exists
+    }
+
+    pub(super) fn forget(&mut self, index: usize) {
+        self.restore[index] = false;
+    }
+
     pub(super) fn can_activate_opening(&self, generation: u64, activate: bool) -> bool {
-        !self.masked.get() && self.generation == generation && activate
+        !self.effectively_masked.get()
+            && !self.peek_held
+            && self.generation == generation
+            && activate
     }
 }
 
 pub(super) fn shortcut(value: Option<&str>) -> &str {
     value.unwrap_or("Ctrl+Shift+H").trim()
+}
+
+pub(super) fn peek_shortcut(value: Option<&str>) -> &str {
+    value.unwrap_or("Ctrl+Shift+Space").trim()
 }
 
 #[cfg(test)]
@@ -95,9 +133,72 @@ mod tests {
     }
 
     #[test]
+    fn peek_reveals_only_saved_windows_and_release_hides_again() {
+        let mut privacy = PrivacyState::default();
+        assert!(privacy.set_masked(true, [true, false, true, false, false, false, false]));
+        assert!(privacy.effectively_masked.get());
+        assert!(privacy.set_peek(true));
+        assert!(privacy.masked.get());
+        assert!(!privacy.effectively_masked.get());
+        assert!(privacy.peek_reveals(0, true, true));
+        assert!(!privacy.peek_reveals(1, true, true));
+        assert!(!privacy.restores(0, true, true));
+        assert!(!privacy.set_peek(true));
+
+        assert!(privacy.set_peek(false));
+        assert!(privacy.effectively_masked.get());
+        assert!(!privacy.peek_reveals(0, true, true));
+        assert!(!privacy.set_peek(false));
+        assert!(privacy.masked.get());
+    }
+
+    #[test]
+    fn explicit_unmask_while_peeking_cannot_be_rehidden_by_release() {
+        let mut privacy = PrivacyState::default();
+        privacy.set_masked(true, [true, false, false, false, false, false, false]);
+        privacy.set_peek(true);
+        let generation = privacy.generation;
+        assert!(privacy.set_masked(false, [false; 7]));
+        assert_eq!(privacy.generation, generation + 1);
+        assert!(!privacy.masked.get());
+        assert!(!privacy.peek_held());
+        assert!(!privacy.effectively_masked.get());
+        assert!(!privacy.set_peek(false));
+        assert!(!privacy.effectively_masked.get());
+        assert!(privacy.restores(0, true, true));
+    }
+
+    #[test]
+    fn explicit_mask_while_peeking_rehides_without_changing_restore_set() {
+        let mut privacy = PrivacyState::default();
+        privacy.set_masked(true, [true, false, false, false, false, false, false]);
+        privacy.set_peek(true);
+        let generation = privacy.generation;
+        assert!(privacy.set_masked(true, [false; 7]));
+        assert_eq!(privacy.generation, generation);
+        assert!(privacy.masked.get());
+        assert!(!privacy.peek_held());
+        assert!(privacy.effectively_masked.get());
+        assert!(privacy.restores_masked(0, true, true));
+        assert!(!privacy.restores_masked(1, true, true));
+    }
+
+    #[test]
+    fn pending_open_never_activates_during_peek_or_after_mask_cycle() {
+        let mut privacy = PrivacyState::default();
+        privacy.set_masked(true, [true, false, false, false, false, false, false]);
+        let opening_generation = privacy.generation.wrapping_sub(1);
+        privacy.set_peek(true);
+        assert!(!privacy.can_activate_opening(opening_generation, true));
+        assert!(!privacy.can_activate_opening(privacy.generation, true));
+    }
+
+    #[test]
     fn absent_shortcut_falls_back_but_explicit_empty_disables() {
         assert_eq!(shortcut(None), "Ctrl+Shift+H");
+        assert_eq!(peek_shortcut(None), "Ctrl+Shift+Space");
         assert_eq!(shortcut(Some("")), "");
+        assert_eq!(peek_shortcut(Some("")), "");
         assert_eq!(shortcut(Some("   ")), "");
         assert_eq!(shortcut(Some(" Alt+P ")), "Alt+P");
     }

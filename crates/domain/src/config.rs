@@ -473,6 +473,7 @@ pub struct InteractionConfig {
     pub floating_window_double_click_stock_detail: bool,
     pub group_switch_hotkey_prefix: String,
     pub privacy_hotkey: String,
+    pub peek_hotkey: String,
 }
 impl Default for InteractionConfig {
     fn default() -> Self {
@@ -489,6 +490,7 @@ impl Default for InteractionConfig {
             floating_window_double_click_stock_detail: true,
             group_switch_hotkey_prefix: String::new(),
             privacy_hotkey: "Ctrl+Shift+H".into(),
+            peek_hotkey: "Ctrl+Shift+Space".into(),
         }
     }
 }

@@ -477,6 +477,7 @@ const FIELDS: &[Field] = &[
         String
     ),
     f!("interaction", privacy_hotkey, "ui/privacyHotkey", String),
+    f!("interaction", peek_hotkey, "ui/peekHotkey", String),
     f!("watch", group_all_position, "ui/groupAllPosition", Int),
     f!(
         "watch",
@@ -842,20 +843,22 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let mut config = Config::default();
-        config.alert_rules = AlertCondition::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(i, condition)| AlertRule {
-                id: i as u64 + 1,
-                security: SecurityId::parse("600519").unwrap(),
-                condition,
-                threshold: 12.5,
-                enabled: i % 2 == 0,
-                one_shot: i % 2 == 1,
-                cooldown_secs: 60,
-            })
-            .collect();
+        let config = Config {
+            alert_rules: AlertCondition::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(i, condition)| AlertRule {
+                    id: i as u64 + 1,
+                    security: SecurityId::parse("600519").unwrap(),
+                    condition,
+                    threshold: 12.5,
+                    enabled: i % 2 == 0,
+                    one_shot: i % 2 == 1,
+                    cooldown_secs: 60,
+                })
+                .collect(),
+            ..Config::default()
+        };
         store.save(&config).unwrap();
         assert_eq!(store.load_config().unwrap(), config);
         let doc = store.load_document().unwrap();

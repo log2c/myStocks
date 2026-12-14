@@ -84,7 +84,7 @@ pub(crate) struct UiRuntime {
 pub(crate) fn launch(bridge: UiBridge, cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     let runtime = cx.new(|cx| UiRuntime::new(bridge, cx));
-    let privacy_masked = runtime.read(cx).privacy.masked.clone();
+    let privacy_masked = runtime.read(cx).privacy.effectively_masked.clone();
     cx.set_global(RuntimeGlobal {
         _runtime: runtime,
         privacy_masked,
@@ -205,6 +205,7 @@ impl UiRuntime {
     }
 
     fn set_privacy_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        let was_masked = self.privacy.masked.get();
         let eligible = std::array::from_fn(|index| {
             let slot = &self.slots[index];
             visible(&self.snapshot, slot.kind) && (slot.handle.is_some() || slot.opening)
@@ -212,8 +213,16 @@ impl UiRuntime {
         if !self.privacy.set_masked(masked, eligible) {
             return;
         }
-        // Set the shared mask before native hide callbacks run. View timers,
-        // hover callbacks and asynchronous openings then observe it immediately.
+        if was_masked != masked {
+            send(
+                &self.bridge,
+                if masked {
+                    UiCommand::AwayStarted
+                } else {
+                    UiCommand::AwayFinished
+                },
+            );
+        }
         self.update_tray();
         for (index, slot) in self.slots.iter().enumerate() {
             let Some(handle) = slot.handle else {
@@ -227,9 +236,29 @@ impl UiRuntime {
                 });
             }
         }
-        // Defer new slots throughout masking. Open deferred slots without
-        // stealing focus when restoring, and never recreate removed instances.
         self.reconcile_with_activation(cx, false);
+    }
+
+    fn set_peek_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        if !self.privacy.set_peek(held) {
+            return;
+        }
+        for (index, slot) in self.slots.iter().enumerate() {
+            if !self.privacy.restores_masked(
+                index,
+                visible(&self.snapshot, slot.kind),
+                slot.handle.is_some(),
+            ) {
+                continue;
+            }
+            if let Some(handle) = slot.handle {
+                let thread = self.thread.as_ref();
+                let show = held && self.privacy.peek_reveals(index, true, true);
+                let _ = handle.update(cx, |_, window, _| {
+                    set_native_visibility(window, slot.kind, show, false, thread);
+                });
+            }
+        }
     }
 
     fn toggle_privacy(&mut self, cx: &mut Context<Self>) {
@@ -241,6 +270,14 @@ impl UiRuntime {
             return false;
         }
         self.poll_native(cx);
+        if self.privacy.peek_held()
+            && matches!(
+                modifiers::shortcut_modifiers_pressed(peek_shortcut(&self.snapshot)),
+                Ok(false)
+            )
+        {
+            self.set_peek_held(false, cx);
+        }
         self.apply_passthrough(cx);
         self.close_market_preview_outside(cx);
         // Retrying only failed openings avoids a single transient native error losing a window.
@@ -303,29 +340,41 @@ impl UiRuntime {
             .map(HotkeyManager::drain)
             .unwrap_or_default()
         {
-            if event.state != HotkeyState::Pressed {
-                continue;
-            }
             match event.action {
-                HotkeyAction::TogglePrivacy => self.toggle_privacy(cx),
-                HotkeyAction::ToggleWindow => {
-                    self.send_explicit_command(UiCommand::ToggleWindow(WindowKind::Floating), cx)
-                }
-                HotkeyAction::ToggleMarketBreadth => {
-                    self.send_explicit_command(UiCommand::ToggleWindow(WindowKind::Market), cx)
-                }
-                HotkeyAction::SwitchGroup(index) => {
-                    let group = if index == 0 {
-                        self.snapshot.groups.iter().find(|g| g.is_all)
-                    } else {
-                        self.snapshot
-                            .groups
-                            .iter()
-                            .filter(|g| !g.is_all)
-                            .nth(index - 1)
-                    };
-                    if let Some(group) = group {
-                        send(&self.bridge, UiCommand::SelectGroup(group.name.clone()));
+                HotkeyAction::PeekPrivacy => match event.state {
+                    HotkeyState::Pressed if self.privacy.masked.get() => {
+                        self.set_peek_held(true, cx)
+                    }
+                    HotkeyState::Released => self.set_peek_held(false, cx),
+                    _ => {}
+                },
+                action => {
+                    if event.state != HotkeyState::Pressed {
+                        continue;
+                    }
+                    match action {
+                        HotkeyAction::TogglePrivacy => self.toggle_privacy(cx),
+                        HotkeyAction::ToggleWindow => self.send_explicit_command(
+                            UiCommand::ToggleWindow(WindowKind::Floating),
+                            cx,
+                        ),
+                        HotkeyAction::ToggleMarketBreadth => self
+                            .send_explicit_command(UiCommand::ToggleWindow(WindowKind::Market), cx),
+                        HotkeyAction::SwitchGroup(index) => {
+                            let group = if index == 0 {
+                                self.snapshot.groups.iter().find(|g| g.is_all)
+                            } else {
+                                self.snapshot
+                                    .groups
+                                    .iter()
+                                    .filter(|g| !g.is_all)
+                                    .nth(index - 1)
+                            };
+                            if let Some(group) = group {
+                                send(&self.bridge, UiCommand::SelectGroup(group.name.clone()));
+                            }
+                        }
+                        HotkeyAction::PeekPrivacy => unreachable!(),
                     }
                 }
             }
@@ -425,7 +474,7 @@ impl UiRuntime {
                     view.set_snapshot(snapshot, cx);
                     view.reading
                 });
-                if !self.privacy.masked.get()
+                if !self.privacy.effectively_masked.get()
                     && let Some(handle) = self.slots[index].handle
                 {
                     let thread = self.thread.clone();
@@ -507,7 +556,8 @@ impl UiRuntime {
                             });
                             this.slots[index].handle = Some(handle);
                             this.slots[index].view = Some(view.downgrade());
-                            if !this.privacy.masked.get() {
+                            let allowed_during_peek = this.privacy.peek_reveals(index, true, true);
+                            if !this.privacy.masked.get() || allowed_during_peek {
                                 let activate = this.privacy.can_activate_opening(
                                     opening_privacy_generation,
                                     activate_new && !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
@@ -555,6 +605,7 @@ impl UiRuntime {
         let market = value("interaction.market_breadth_hotkey");
         let prefix = value("interaction.group_switch_hotkey_prefix");
         let privacy = privacy_shortcut(&self.snapshot).to_owned();
+        let peek = peek_shortcut(&self.snapshot).to_owned();
         let all_position = self
             .snapshot
             .groups
@@ -562,7 +613,7 @@ impl UiRuntime {
             .position(|g| g.is_all)
             .unwrap_or(0);
         let signature = format!(
-            "{toggle:?}|{market:?}|{prefix:?}|{privacy:?}|{}|{all_position}",
+            "{toggle:?}|{market:?}|{prefix:?}|{privacy:?}|{peek:?}|{}|{all_position}",
             self.snapshot.groups.len()
         );
         if signature == self.bindings_signature {
@@ -581,6 +632,10 @@ impl UiRuntime {
                     hotkeys.register(HotkeyBinding::new(&privacy, HotkeyAction::TogglePrivacy)),
                 );
             }
+            if !peek.is_empty() {
+                statuses
+                    .push(hotkeys.register(HotkeyBinding::new(&peek, HotkeyAction::PeekPrivacy)));
+            }
             statuses.extend(hotkeys.register_application(&toggle, &market));
             statuses.extend(hotkeys.register_groups(
                 &prefix,
@@ -596,7 +651,7 @@ impl UiRuntime {
     }
 
     fn close_market_preview_outside(&self, cx: &mut Context<Self>) {
-        if self.privacy.masked.get() {
+        if self.privacy.effectively_masked.get() {
             return;
         }
         let Some(thread) = &self.thread else {
@@ -637,7 +692,7 @@ impl UiRuntime {
     }
 
     fn apply_passthrough(&self, cx: &mut Context<Self>) {
-        if self.privacy.masked.get() {
+        if self.privacy.effectively_masked.get() {
             return;
         }
         let Some(thread) = &self.thread else {
@@ -770,6 +825,17 @@ fn privacy_shortcut(snapshot: &AppSnapshot) -> &str {
             .iter()
             .flat_map(|section| &section.fields)
             .find(|field| field.key == "interaction.privacy_hotkey")
+            .and_then(|field| field.value.as_str()),
+    )
+}
+
+fn peek_shortcut(snapshot: &AppSnapshot) -> &str {
+    privacy::peek_shortcut(
+        snapshot
+            .committed_settings
+            .iter()
+            .flat_map(|section| &section.fields)
+            .find(|field| field.key == "interaction.peek_hotkey")
             .and_then(|field| field.value.as_str()),
     )
 }

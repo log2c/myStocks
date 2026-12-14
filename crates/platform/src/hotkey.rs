@@ -11,6 +11,7 @@ use std::{
 pub enum HotkeyAction {
     ToggleWindow,
     TogglePrivacy,
+    PeekPrivacy,
     ToggleMarketBreadth,
     SwitchGroup(usize),
 }
@@ -633,6 +634,35 @@ mod tests {
             HotkeyAction::ToggleWindow
         );
     }
+    #[test]
+    fn peek_binding_collision_never_dispatches_a_second_meaning() {
+        let mut registry = Registry::new(Mock::default());
+        assert!(
+            registry
+                .register(HotkeyBinding::new(
+                    "Ctrl+Shift+Space",
+                    HotkeyAction::TogglePrivacy
+                ))
+                .registered
+        );
+        let peek = registry.register(HotkeyBinding::new(
+            "Control+Shift+Space",
+            HotkeyAction::PeekPrivacy,
+        ));
+        assert!(!peek.registered);
+        assert!(
+            peek.error
+                .as_deref()
+                .unwrap()
+                .contains("already registered")
+        );
+        assert_eq!(registry.bindings.len(), 1);
+        registry.backend.events.push_back((1, HotkeyState::Pressed));
+        let event = registry.try_recv().unwrap();
+        assert_eq!(event.action, HotkeyAction::TogglePrivacy);
+        assert!(registry.try_recv().is_none());
+    }
+
     #[test]
     fn privacy_press_autorepeat_waits_for_release_and_unregister_clears_latch() {
         let mut registry = Registry::new(Mock::default());

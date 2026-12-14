@@ -76,6 +76,36 @@ pub fn is_pressed(modifier: Modifier) -> Result<bool> {
     Ok(physical_state()?.is_pressed(modifier))
 }
 
+/// Hold shortcuts end as soon as any required modifier is released, even when
+/// the native hotkey backend has not yet emitted its primary-key release.
+pub fn shortcut_modifiers_pressed(shortcut: &str) -> Result<bool> {
+    let shortcut = shortcut.parse::<crate::hotkey::Shortcut>()?;
+    Ok(shortcut_modifiers_match(
+        shortcut.as_str(),
+        physical_state()?,
+    ))
+}
+
+fn shortcut_modifiers_match(shortcut: &str, state: ModifierState) -> bool {
+    let mut tokens = shortcut.split('+').peekable();
+    while let Some(token) = tokens.next() {
+        if tokens.peek().is_none() {
+            break;
+        }
+        let modifier = match token {
+            "control" => Modifier::Control,
+            "alt" => Modifier::Alt,
+            "shift" => Modifier::Shift,
+            "meta" => Modifier::Command,
+            _ => return false,
+        };
+        if !state.is_pressed(modifier) {
+            return false;
+        }
+    }
+    true
+}
+
 /// 鼠标拖拽期间应持续捕获，其他时间只在启用且 modifier 未按下时穿透。
 pub fn should_passthrough(
     enabled: bool,
@@ -111,6 +141,32 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn held_shortcut_ends_when_any_required_modifier_is_released() {
+        let held = ModifierState {
+            left_control: true,
+            right_shift: true,
+            ..Default::default()
+        };
+        assert!(shortcut_modifiers_match("control+shift+Space", held));
+        assert!(!shortcut_modifiers_match(
+            "control+shift+Space",
+            ModifierState {
+                left_control: false,
+                ..held
+            }
+        ));
+        assert!(!shortcut_modifiers_match(
+            "control+shift+Space",
+            ModifierState {
+                right_shift: false,
+                ..held
+            }
+        ));
+        assert!(!shortcut_modifiers_match("meta+shift+Space", held));
+        assert!(shortcut_modifiers_match("F8", ModifierState::default()));
+    }
+
     #[test]
     fn command_does_not_activate_control_passthrough() {
         let state = ModifierState {
