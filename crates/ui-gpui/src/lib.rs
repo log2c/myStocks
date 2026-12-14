@@ -156,6 +156,11 @@ impl AppView {
             .as_ref()
             .map(|notice| notice.sequence);
         let floating_passthrough = snapshot.floating_style.mouse_passthrough;
+        let selected_section = if kind == WindowKind::Settings && snapshot.away_summary.is_some() {
+            "away"
+        } else {
+            "refresh"
+        };
         let view = Self {
             kind,
             bridge,
@@ -173,7 +178,7 @@ impl AppView {
             floating_widths: BTreeMap::new(),
             floating_size: size(px(1.), px(1.)),
             flashes: BTreeMap::new(),
-            selected_section: "refresh".into(),
+            selected_section: selected_section.into(),
             settings_nav_scroll: ScrollHandle::new(),
             settings_body_scroll: ScrollHandle::new(),
             settings_group_list_scroll: ScrollHandle::new(),
@@ -286,6 +291,9 @@ impl AppView {
     }
 
     fn set_snapshot(&mut self, snapshot: Arc<AppSnapshot>, cx: &mut Context<Self>) {
+        let new_away_summary = self.kind == WindowKind::Settings
+            && self.snapshot.away_summary.is_none()
+            && snapshot.away_summary.is_some();
         if !windows::privacy_masked(cx)
             && self.kind == WindowKind::Market
             && let Some(code) = self.hover_code.as_deref()
@@ -370,6 +378,10 @@ impl AppView {
         self.settings_input_baselines
             .retain(|key, _| self.inputs.contains_key(key));
         self.snapshot = snapshot;
+        if new_away_summary {
+            self.selected_section = "away".into();
+            self.settings_body_scroll.set_offset(Point::default());
+        }
         if !windows::privacy_masked(cx) {
             self.reading_tick();
         }

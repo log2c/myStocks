@@ -500,6 +500,23 @@ impl AppView {
                 .items_center()
                 .gap_2()
                 .overflow_hidden()
+                .when(snapshot.away_summary.is_some(), |bar| {
+                    bar.child(
+                        div()
+                            .id("floating-away-summary")
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(rgba(0x8fb6e8ff))
+                            .child("离开摘要")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.command(UiCommand::SetWindowVisible {
+                                    window: WindowKind::Settings,
+                                    visible: true,
+                                });
+                            })),
+                    )
+                })
                 .when(!snapshot.alert_events.is_empty(), |bar| {
                     bar.child(
                         div()

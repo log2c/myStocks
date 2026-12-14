@@ -417,6 +417,7 @@ impl AppView {
             ("indexes", "常用指数"),
             ("groups", "自选分组"),
             ("alerts", "条件提醒"),
+            ("away", "离开摘要"),
         ];
         for (id, label) in pages
             .into_iter()
@@ -447,6 +448,7 @@ impl AppView {
             "indexes" => self.settings_indexes(cx),
             "groups" => self.settings_groups(window, cx),
             "alerts" => self.settings_alerts(window, cx),
+            "away" => self.settings_away_summary(cx),
             "about" => {
                 section("myStocks", cx)
                     .gap_4()
@@ -1364,6 +1366,67 @@ impl AppView {
             );
         }
         body
+    }
+
+    fn settings_away_summary(&self, cx: &mut Context<Self>) -> Div {
+        let Some(summary) = self.snapshot.away_summary.as_ref() else {
+            return section("离开期间摘要", cx)
+                .child(div().text_sm().text_color(rgb(MUTED)).child("暂无离开记录"));
+        };
+        let elapsed = summary.elapsed.as_secs();
+        let mut body = section("离开期间摘要", cx).gap_3().child(format!(
+            "离开 {} 分 {} 秒 · 自选/指数 {} 只 · 上涨 {} / 下跌 {} / 持平 {} · 期间提醒 {} 条",
+            elapsed / 60,
+            elapsed % 60,
+            summary.total_stocks,
+            summary.up_count,
+            summary.down_count,
+            summary.unchanged_count,
+            summary.alerts_during_away,
+        ));
+        if summary.has_gaps {
+            body = body.child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                "行情存在缺口：{} 只数据过期或不完整。涨跌为离开前后观察值，不代表期间成交路径。",
+                summary.stale_count
+            )));
+        }
+        for row in &summary.rows {
+            let movement = row
+                .baseline_move_pct
+                .map(|value| format!("{value:+.2}%"))
+                .unwrap_or_else(|| "变化未知".into());
+            let prices = match (row.baseline_price, row.current_price) {
+                (Some(start), Some(end)) => format!("{start:.3} → {end:.3}"),
+                (Some(start), None) => format!("{start:.3} → 无最新报价"),
+                _ => "缺少有效基准或最新报价".into(),
+            };
+            let extrema = match (row.observed_high, row.observed_low) {
+                (Some(high), Some(low)) => format!("观察高低 {high:.3} / {low:.3}"),
+                _ => "观察高低不可用".into(),
+            };
+            body = body.child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(format!("{} {}", row.name, row.security.canonical()))
+                    .child(prices)
+                    .child(movement)
+                    .child(extrema)
+                    .when(row.flags.has_gaps, |line| {
+                        line.child(div().text_color(rgb(MUTED)).child("数据有缺口"))
+                    }),
+            );
+        }
+        if summary.omitted_rows > 0 {
+            body = body.child(format!("另有 {} 只未展开显示", summary.omitted_rows));
+        }
+        body.child(action_button(
+            "away-dismiss",
+            "关闭摘要",
+            &self.bridge,
+            UiCommand::DismissAwaySummary,
+        ))
     }
 
     fn settings_alerts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
