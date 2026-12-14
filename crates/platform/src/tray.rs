@@ -7,6 +7,7 @@ mod native;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrayAction {
     ToggleWindow,
+    TogglePrivacy,
     ToggleMarketBreadth,
     Settings,
     Reload,
@@ -56,6 +57,7 @@ pub enum TrayIconSource {
 pub struct TrayLabels {
     pub show_window: String,
     pub hide_window: String,
+    pub toggle_privacy: String,
     pub market_breadth: String,
     pub settings_group: String,
     pub settings: String,
@@ -72,6 +74,7 @@ impl Default for TrayLabels {
         Self {
             show_window: "显示悬浮窗".into(),
             hide_window: "隐藏悬浮窗".into(),
+            toggle_privacy: "隐藏/恢复全部窗口".into(),
             market_breadth: "大盘详情".into(),
             settings_group: "设置".into(),
             settings: "打开设置…".into(),
@@ -248,6 +251,13 @@ pub fn default_icon_rgba() -> (Vec<u8>, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn privacy_menu_label_is_generic_and_action_is_distinct() {
+        assert_eq!(TrayLabels::default().toggle_privacy, "隐藏/恢复全部窗口");
+        assert_ne!(TrayAction::TogglePrivacy, TrayAction::ToggleWindow);
+        assert_ne!(TrayAction::TogglePrivacy, TrayAction::ToggleMarketBreadth);
+    }
+
     #[test]
     fn embedded_icon_has_valid_pixels_and_transparent_background() {
         let (pixels, width, height) = default_icon_rgba();

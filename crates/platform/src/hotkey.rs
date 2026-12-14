@@ -3,13 +3,14 @@
 //! 旧 Qt PortableText 可显式通过 normalize_legacy_qt_shortcut 迁移。
 use crate::{Error, Result, threading::MainThread};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     str::FromStr,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HotkeyAction {
     ToggleWindow,
+    TogglePrivacy,
     ToggleMarketBreadth,
     SwitchGroup(usize),
 }
@@ -236,6 +237,8 @@ struct Registry<B> {
     bindings: HashMap<u32, (Shortcut, HotkeyBinding)>,
     statuses: Vec<RegistrationStatus>,
     pending: VecDeque<HotkeyEvent>,
+    /// A held shortcut dispatches one Pressed edge; Released rearms it.
+    pressed: HashSet<u32>,
 }
 impl<B: Backend> Registry<B> {
     fn new(backend: B) -> Self {
@@ -244,6 +247,7 @@ impl<B: Backend> Registry<B> {
             bindings: HashMap::new(),
             statuses: Vec::new(),
             pending: VecDeque::new(),
+            pressed: HashSet::new(),
         }
     }
     fn register(&mut self, binding: HotkeyBinding) -> RegistrationStatus {
@@ -293,6 +297,7 @@ impl<B: Backend> Registry<B> {
             match self.backend.unregister(id) {
                 Ok(()) => {
                     self.bindings.remove(&id);
+                    self.pressed.remove(&id);
                 }
                 Err(error) => {
                     let binding = self.bindings[&id].1.clone();
@@ -316,6 +321,13 @@ impl<B: Backend> Registry<B> {
         }
         while let Some((id, state)) = self.backend.try_recv() {
             if let Some((_, binding)) = self.bindings.get(&id) {
+                match state {
+                    HotkeyState::Pressed if !self.pressed.insert(id) => continue,
+                    HotkeyState::Released => {
+                        self.pressed.remove(&id);
+                    }
+                    HotkeyState::Pressed => {}
+                }
                 for action in &binding.actions {
                     self.pending.push_back(HotkeyEvent {
                         action: action.clone(),
@@ -621,6 +633,80 @@ mod tests {
             HotkeyAction::ToggleWindow
         );
     }
+    #[test]
+    fn privacy_press_autorepeat_waits_for_release_and_unregister_clears_latch() {
+        let mut registry = Registry::new(Mock::default());
+        registry.register(HotkeyBinding::new(
+            "Ctrl+Shift+H",
+            HotkeyAction::TogglePrivacy,
+        ));
+        registry.backend.events.extend([
+            (1, HotkeyState::Pressed),
+            (1, HotkeyState::Pressed),
+            (1, HotkeyState::Pressed),
+            (1, HotkeyState::Released),
+            (1, HotkeyState::Pressed),
+        ]);
+        let events: Vec<_> = std::iter::from_fn(|| registry.try_recv()).collect();
+        assert_eq!(
+            events.iter().map(|event| event.state).collect::<Vec<_>>(),
+            [
+                HotkeyState::Pressed,
+                HotkeyState::Released,
+                HotkeyState::Pressed,
+            ]
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| event.action == HotkeyAction::TogglePrivacy)
+        );
+        assert_eq!(registry.pressed.len(), 1);
+        assert!(registry.unregister_all().is_empty());
+        assert!(registry.pressed.is_empty());
+        // A late native event from an unregistered binding must be ignored.
+        registry.backend.events.push_back((1, HotkeyState::Pressed));
+        assert!(registry.try_recv().is_none());
+    }
+
+    #[test]
+    fn repeat_latches_are_per_binding_and_shared_actions_dispatch_once_per_edge() {
+        let mut registry = Registry::new(Mock::default());
+        registry.register(HotkeyBinding {
+            shortcut: "Ctrl+A".into(),
+            actions: vec![
+                HotkeyAction::ToggleWindow,
+                HotkeyAction::ToggleMarketBreadth,
+            ],
+        });
+        registry.register(HotkeyBinding::new(
+            "Ctrl+Shift+H",
+            HotkeyAction::TogglePrivacy,
+        ));
+        registry.backend.events.extend([
+            (1, HotkeyState::Pressed),
+            (1, HotkeyState::Pressed),
+            (2, HotkeyState::Pressed),
+            (2, HotkeyState::Pressed),
+            (2, HotkeyState::Released),
+            (1, HotkeyState::Pressed),
+            (2, HotkeyState::Pressed),
+        ]);
+        let actions: Vec<_> = std::iter::from_fn(|| registry.try_recv())
+            .filter(|event| event.state == HotkeyState::Pressed)
+            .map(|event| event.action)
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                HotkeyAction::ToggleWindow,
+                HotkeyAction::ToggleMarketBreadth,
+                HotkeyAction::TogglePrivacy,
+                HotkeyAction::TogglePrivacy
+            ]
+        );
+    }
+
     #[test]
     fn shared_shortcut_dispatches_all_actions_and_unregister_failures_remain_visible() {
         let mut registry = Registry::new(Mock::default());

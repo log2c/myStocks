@@ -476,6 +476,7 @@ const FIELDS: &[Field] = &[
         "ui/groupSwitchHotkeyPrefix",
         String
     ),
+    f!("interaction", privacy_hotkey, "ui/privacyHotkey", String),
     f!("watch", group_all_position, "ui/groupAllPosition", Int),
     f!(
         "watch",

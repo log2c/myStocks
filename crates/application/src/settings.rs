@@ -256,6 +256,9 @@ fn help(field: &str) -> &'static str {
         }
         "gist_token" => "仅用于访问指定 Gist；同步内容仅为 data.yaml。",
         "group_switch_hotkey_prefix" => "例如 Ctrl+Shift；加 F1–F10 按视觉顺序切换分组。",
+        "privacy_hotkey" => {
+            "全局隐藏或恢复所有窗口；留空可禁用。Windows/macOS 默认为 Ctrl+Shift+H。"
+        }
         "global_right_click_close" => "同一窗口按下与松开才关闭，拖动不关闭；穿透时主窗不响应。",
         "debug_ignore_trading_time" => "调试时允许在非交易时间持续请求行情。",
         _ => "",
@@ -330,6 +333,7 @@ fn label(field: &str) -> &str {
         "global_right_click_close" => "右键关闭窗口",
         "floating_window_double_click_stock_detail" => "双击打开股票详情",
         "group_switch_hotkey_prefix" => "分组快捷键前缀",
+        "privacy_hotkey" => "一键隐藏/恢复快捷键",
         "timeline_chart_enabled" => "启用图表",
         "timeline_chart_hover_delay_ms" => "悬停图表等待（毫秒）",
         "daily_kline_days" => "默认 K 线显示根数",

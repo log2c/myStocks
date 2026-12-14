@@ -11,7 +11,7 @@ use mystocks_domain::{
     normalize_chart_window_size,
 };
 use mystocks_platform::{
-    hotkey::{HotkeyAction, HotkeyManager, HotkeyState},
+    hotkey::{HotkeyAction, HotkeyBinding, HotkeyManager, HotkeyState},
     modifiers::{self, Modifier},
     raw_window_handle::HasWindowHandle,
     threading::MainThread,
@@ -19,9 +19,14 @@ use mystocks_platform::{
     window::{self as native, NativeWindow},
 };
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
+
+mod privacy;
+use privacy::PrivacyState;
 
 const SETTINGS_DEFAULT_SIZE: (f32, f32) = (840., 595.);
 const SETTINGS_MIN_SIZE: (f32, f32) = (816., 578.);
@@ -43,14 +48,23 @@ const KINDS: [WindowKind; 7] = [
 
 struct RuntimeGlobal {
     _runtime: Entity<UiRuntime>,
+    privacy_masked: Rc<Cell<bool>>,
 }
 impl Global for RuntimeGlobal {}
+
+/// Shared directly rather than borrowing UiRuntime, which may be updating a view.
+/// View timers and geometry/input callbacks must pause while natively hidden.
+pub(crate) fn privacy_masked(cx: &App) -> bool {
+    cx.try_global::<RuntimeGlobal>()
+        .is_some_and(|runtime| runtime.privacy_masked.get())
+}
 
 struct Slot {
     kind: WindowKind,
     handle: Option<AnyWindowHandle>,
     view: Option<WeakEntity<AppView>>,
     opening: bool,
+    opening_cancelled: bool,
     retry_after: Instant,
 }
 
@@ -64,12 +78,17 @@ pub(crate) struct UiRuntime {
     bindings_signature: String,
     tray_icon_signature: String,
     regular: bool,
+    privacy: PrivacyState,
 }
 
 pub(crate) fn launch(bridge: UiBridge, cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     let runtime = cx.new(|cx| UiRuntime::new(bridge, cx));
-    cx.set_global(RuntimeGlobal { _runtime: runtime });
+    let privacy_masked = runtime.read(cx).privacy.masked.clone();
+    cx.set_global(RuntimeGlobal {
+        _runtime: runtime,
+        privacy_masked,
+    });
 }
 
 impl UiRuntime {
@@ -104,6 +123,7 @@ impl UiRuntime {
             bindings_signature: String::new(),
             tray_icon_signature: String::new(),
             regular: false,
+            privacy: PrivacyState::default(),
             slots: KINDS
                 .into_iter()
                 .map(|kind| Slot {
@@ -111,6 +131,7 @@ impl UiRuntime {
                     handle: None,
                     view: None,
                     opening: false,
+                    opening_cancelled: false,
                     retry_after: Instant::now(),
                 })
                 .collect(),
@@ -163,55 +184,56 @@ impl UiRuntime {
                 cx.quit();
                 return false;
             }
-            if let Some(tray) = self.tray.as_mut() {
-                if let Err(error) = tray.set_window_visible(self.snapshot.visibility.floating) {
-                    tracing::warn!(%error, "tray label update failed");
-                }
-                let tooltip = self
-                    .snapshot
-                    .rows
-                    .iter()
-                    .take(16)
-                    .map(|row| {
-                        let cells = row
-                            .cells
-                            .iter()
-                            .skip(2)
-                            .take(2)
-                            .map(|cell| cell.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join("  ");
-                        format!("{} {}  {}", row.code, row.name, cells)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let settings_key = |key: &str| {
-                    self.snapshot
-                        .committed_settings
-                        .iter()
-                        .flat_map(|section| &section.fields)
-                        .find(|field| field.key == key)
-                        .map(|field| field.value.clone())
-                };
-                let tooltip_enabled = settings_key("appearance.tray_tooltip_enabled")
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-                let tooltip = if tooltip_enabled {
-                    tooltip.as_str()
-                } else {
-                    "myStocks"
-                };
-                if let Err(error) = tray.set_tooltip(if tooltip.is_empty() {
-                    "myStocks · 等待行情"
-                } else {
-                    tooltip
-                }) {
-                    tracing::warn!(%error, "tray tooltip update failed");
-                }
-            }
+            self.update_tray();
             self.reconcile(cx);
         }
         true
+    }
+
+    fn update_tray(&mut self) {
+        if let Some(tray) = self.tray.as_mut() {
+            if let Err(error) = tray
+                .set_window_visible(!self.privacy.masked.get() && self.snapshot.visibility.floating)
+            {
+                tracing::warn!(%error, "tray label update failed");
+            }
+            let tooltip = tray_tooltip(&self.snapshot, self.privacy.masked.get());
+            if let Err(error) = tray.set_tooltip(&tooltip) {
+                tracing::warn!(%error, "tray tooltip update failed");
+            }
+        }
+    }
+
+    fn set_privacy_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        let eligible = std::array::from_fn(|index| {
+            let slot = &self.slots[index];
+            visible(&self.snapshot, slot.kind) && (slot.handle.is_some() || slot.opening)
+        });
+        if !self.privacy.set_masked(masked, eligible) {
+            return;
+        }
+        // Set the shared mask before native hide callbacks run. View timers,
+        // hover callbacks and asynchronous openings then observe it immediately.
+        self.update_tray();
+        for (index, slot) in self.slots.iter().enumerate() {
+            let Some(handle) = slot.handle else {
+                continue;
+            };
+            let wanted = visible(&self.snapshot, slot.kind);
+            if masked || self.privacy.restores(index, wanted, true) {
+                let thread = self.thread.as_ref();
+                let _ = handle.update(cx, |_, window, _| {
+                    set_native_visibility(window, slot.kind, !masked, false, thread);
+                });
+            }
+        }
+        // Defer new slots throughout masking. Open deferred slots without
+        // stealing focus when restoring, and never recreate removed instances.
+        self.reconcile_with_activation(cx, false);
+    }
+
+    fn toggle_privacy(&mut self, cx: &mut Context<Self>) {
+        self.set_privacy_masked(!self.privacy.masked.get(), cx);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) -> bool {
@@ -222,12 +244,14 @@ impl UiRuntime {
         self.apply_passthrough(cx);
         self.close_market_preview_outside(cx);
         // Retrying only failed openings avoids a single transient native error losing a window.
-        if self.slots.iter().any(|slot| {
-            slot.handle.is_none()
-                && !slot.opening
-                && visible(&self.snapshot, slot.kind)
-                && Instant::now() >= slot.retry_after
-        }) {
+        if !self.privacy.masked.get()
+            && self.slots.iter().any(|slot| {
+                slot.handle.is_none()
+                    && !slot.opening
+                    && visible(&self.snapshot, slot.kind)
+                    && Instant::now() >= slot.retry_after
+            })
+        {
             self.reconcile(cx);
         }
         true
@@ -238,6 +262,10 @@ impl UiRuntime {
         for event in events {
             let command = match event {
                 TrayEvent::Action(action) => Some(match action {
+                    TrayAction::TogglePrivacy => {
+                        self.toggle_privacy(cx);
+                        continue;
+                    }
                     TrayAction::ToggleWindow => UiCommand::ToggleWindow(WindowKind::Floating),
                     TrayAction::ToggleMarketBreadth => UiCommand::ToggleWindow(WindowKind::Market),
                     TrayAction::Settings => UiCommand::SetWindowVisible {
@@ -262,7 +290,7 @@ impl UiRuntime {
             };
             if let Some(command) = command {
                 let quit = matches!(command, UiCommand::Quit);
-                send(&self.bridge, command);
+                self.send_explicit_command(command, cx);
                 if quit {
                     cx.quit();
                     return;
@@ -279,11 +307,12 @@ impl UiRuntime {
                 continue;
             }
             match event.action {
+                HotkeyAction::TogglePrivacy => self.toggle_privacy(cx),
                 HotkeyAction::ToggleWindow => {
-                    send(&self.bridge, UiCommand::ToggleWindow(WindowKind::Floating))
+                    self.send_explicit_command(UiCommand::ToggleWindow(WindowKind::Floating), cx)
                 }
                 HotkeyAction::ToggleMarketBreadth => {
-                    send(&self.bridge, UiCommand::ToggleWindow(WindowKind::Market))
+                    self.send_explicit_command(UiCommand::ToggleWindow(WindowKind::Market), cx)
                 }
                 HotkeyAction::SwitchGroup(index) => {
                     let group = if index == 0 {
@@ -303,7 +332,33 @@ impl UiRuntime {
         }
     }
 
+    fn send_explicit_command(&mut self, command: UiCommand, cx: &mut Context<Self>) {
+        let command = if self.privacy.masked.get() {
+            match command {
+                UiCommand::ToggleWindow(window) => {
+                    self.set_privacy_masked(false, cx);
+                    UiCommand::SetWindowVisible {
+                        window,
+                        visible: true,
+                    }
+                }
+                UiCommand::SetWindowVisible { visible: true, .. } => {
+                    self.set_privacy_masked(false, cx);
+                    command
+                }
+                _ => command,
+            }
+        } else {
+            command
+        };
+        send(&self.bridge, command);
+    }
+
     fn reconcile(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_with_activation(cx, true);
+    }
+
+    fn reconcile_with_activation(&mut self, cx: &mut Context<Self>, activate_new: bool) {
         self.register_hotkeys();
         let icon = self
             .snapshot
@@ -350,10 +405,14 @@ impl UiRuntime {
             let kind = self.slots[index].kind;
             let wanted = visible(&self.snapshot, kind);
             if !wanted {
+                if self.slots[index].opening {
+                    self.slots[index].opening_cancelled = true;
+                }
                 if let Some(handle) = self.slots[index].handle.take() {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
                 self.slots[index].view = None;
+                self.privacy.forget(index);
                 continue;
             }
             if let Some(view) = self.slots[index]
@@ -366,28 +425,33 @@ impl UiRuntime {
                     view.set_snapshot(snapshot, cx);
                     view.reading
                 });
-                if let Some(handle) = self.slots[index].handle {
+                if !self.privacy.masked.get()
+                    && let Some(handle) = self.slots[index].handle
+                {
                     let thread = self.thread.clone();
                     let snapshot = self.snapshot.clone();
                     let _ = handle.update(cx, |_, window, _| {
                         apply_native(window, kind, &snapshot, reading, thread.as_ref())
                     });
                 }
-            } else if !self.slots[index].opening && Instant::now() >= self.slots[index].retry_after
+            } else if !self.privacy.masked.get()
+                && !self.slots[index].opening
+                && Instant::now() >= self.slots[index].retry_after
             {
-                self.open(index, cx);
+                self.open(index, activate_new, cx);
             }
         }
     }
 
-    fn open(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn open(&mut self, index: usize, activate_new: bool, cx: &mut Context<Self>) {
         let kind = self.slots[index].kind;
         self.slots[index].opening = true;
+        self.slots[index].opening_cancelled = false;
+        let opening_privacy_generation = self.privacy.generation;
         let snapshot = self.snapshot.clone();
         let opening_revision = snapshot.position_reset_revision;
         let opening_hover_source = snapshot.hover_chart_source;
         let bridge = self.bridge.clone();
-        let thread = self.thread.clone();
         let hover_anchor = if kind == WindowKind::HoverChart {
             self.slots
                 .iter()
@@ -410,8 +474,9 @@ impl UiRuntime {
         };
         let options = options(kind, &snapshot, hover_anchor, cx);
         let pending = gpui_kit::open_window(options, cx, move |window, cx| {
-            apply_native(window, kind, &snapshot, false, thread.as_ref());
-            show_native(window, kind, thread.as_ref());
+            // Never show/apply here: GPUI construction can complete after a
+            // privacy toggle. AppKit's bottom-level apply can order a window in.
+            // The runtime accepts the result and reads the current mask first.
             let view = cx.new(|cx| AppView::new(kind, bridge, snapshot, window, cx));
             bind_window_close(&view, window, cx);
             view
@@ -429,7 +494,9 @@ impl UiRuntime {
                             && opening_revision != this.snapshot.position_reset_revision)
                             || (kind == WindowKind::HoverChart
                                 && opening_hover_source != this.snapshot.hover_chart_source);
-                        if running && visible(&this.snapshot, kind) && !stale_geometry {
+                        if running && visible(&this.snapshot, kind) && !stale_geometry
+                            && !this.slots[index].opening_cancelled
+                        {
                             if let Err(error) = handle.update(cx, |_, window, cx| {
                                 configure_root_background(kind, window, cx);
                             }) {
@@ -440,6 +507,18 @@ impl UiRuntime {
                             });
                             this.slots[index].handle = Some(handle);
                             this.slots[index].view = Some(view.downgrade());
+                            if !this.privacy.masked.get() {
+                                let activate = this.privacy.can_activate_opening(
+                                    opening_privacy_generation,
+                                    activate_new && !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
+                                );
+                                let thread = this.thread.as_ref();
+                                let reading = view.read(cx).reading;
+                                let _ = handle.update(cx, |_, window, _| {
+                                    apply_native(window, kind, &this.snapshot, reading, thread);
+                                    set_native_visibility(window, kind, true, activate, thread);
+                                });
+                            }
                         } else {
                             let _ = handle.update(cx, |_, window, _| window.remove_window());
                             if running && stale_geometry {
@@ -475,6 +554,7 @@ impl UiRuntime {
         let toggle = value("interaction.hotkey");
         let market = value("interaction.market_breadth_hotkey");
         let prefix = value("interaction.group_switch_hotkey_prefix");
+        let privacy = privacy_shortcut(&self.snapshot).to_owned();
         let all_position = self
             .snapshot
             .groups
@@ -482,7 +562,7 @@ impl UiRuntime {
             .position(|g| g.is_all)
             .unwrap_or(0);
         let signature = format!(
-            "{toggle}|{market}|{prefix}|{}|{all_position}",
+            "{toggle:?}|{market:?}|{prefix:?}|{privacy:?}|{}|{all_position}",
             self.snapshot.groups.len()
         );
         if signature == self.bindings_signature {
@@ -493,7 +573,15 @@ impl UiRuntime {
             for failure in hotkeys.unregister_all() {
                 tracing::warn!(?failure, "hotkey removal failed");
             }
-            let mut statuses = hotkeys.register_application(&toggle, &market);
+            // Privacy wins a conflicting user binding: another toggle must not
+            // reveal a surface on the same key press that masks all windows.
+            let mut statuses = Vec::new();
+            if !privacy.is_empty() {
+                statuses.push(
+                    hotkeys.register(HotkeyBinding::new(&privacy, HotkeyAction::TogglePrivacy)),
+                );
+            }
+            statuses.extend(hotkeys.register_application(&toggle, &market));
             statuses.extend(hotkeys.register_groups(
                 &prefix,
                 self.snapshot.groups.iter().filter(|g| !g.is_all).count(),
@@ -508,6 +596,9 @@ impl UiRuntime {
     }
 
     fn close_market_preview_outside(&self, cx: &mut Context<Self>) {
+        if self.privacy.masked.get() {
+            return;
+        }
         let Some(thread) = &self.thread else {
             return;
         };
@@ -546,6 +637,9 @@ impl UiRuntime {
     }
 
     fn apply_passthrough(&self, cx: &mut Context<Self>) {
+        if self.privacy.masked.get() {
+            return;
+        }
         let Some(thread) = &self.thread else {
             return;
         };
@@ -667,6 +761,52 @@ pub(crate) fn bind_window_close(view: &Entity<AppView>, window: &mut Window, cx:
         // Application visibility owns removal after the ordered input/close commands.
         false
     });
+}
+
+fn privacy_shortcut(snapshot: &AppSnapshot) -> &str {
+    privacy::shortcut(
+        snapshot
+            .committed_settings
+            .iter()
+            .flat_map(|section| &section.fields)
+            .find(|field| field.key == "interaction.privacy_hotkey")
+            .and_then(|field| field.value.as_str()),
+    )
+}
+
+fn tray_tooltip(snapshot: &AppSnapshot, masked: bool) -> String {
+    let enabled = snapshot
+        .committed_settings
+        .iter()
+        .flat_map(|section| &section.fields)
+        .find(|field| field.key == "appearance.tray_tooltip_enabled")
+        .and_then(|field| field.value.as_bool())
+        .unwrap_or(false);
+    if masked || !enabled {
+        return "myStocks".into();
+    }
+    let tooltip = snapshot
+        .rows
+        .iter()
+        .take(16)
+        .map(|row| {
+            let cells = row
+                .cells
+                .iter()
+                .skip(2)
+                .take(2)
+                .map(|cell| cell.text.as_str())
+                .collect::<Vec<_>>()
+                .join("  ");
+            format!("{} {}  {}", row.code, row.name, cells)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if tooltip.is_empty() {
+        "myStocks · 等待行情".into()
+    } else {
+        tooltip
+    }
 }
 
 fn tray_source(value: &str) -> mystocks_platform::tray::TrayIconSource {
@@ -868,13 +1008,15 @@ fn options(
         } else {
             WindowBackgroundAppearance::Opaque
         },
-        focus: !floating,
+        focus: false,
         kind: if kind == WindowKind::HoverChart {
             gpui_kit::WindowKind::PopUp
         } else {
             gpui_kit::WindowKind::Normal
         },
-        show: true,
+        // An opening may finish after masking. Show only from its accepted
+        // completion, using the current shared mask and activation generation.
+        show: false,
         app_owns_titlebar_drag: true,
         is_resizable: !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
         ..Default::default()
@@ -1202,7 +1344,13 @@ pub(crate) fn start_window_drag(window: &mut Window) {
     window.start_window_move();
 }
 
-fn show_native(window: &mut Window, kind: WindowKind, thread: Option<&MainThread>) {
+fn set_native_visibility(
+    window: &mut Window,
+    kind: WindowKind,
+    visible: bool,
+    activate: bool,
+    thread: Option<&MainThread>,
+) {
     let Some(thread) = thread else {
         return;
     };
@@ -1212,9 +1360,76 @@ fn show_native(window: &mut Window, kind: WindowKind, thread: Option<&MainThread
     let Ok(native_window) = NativeWindow::from_handle(raw, thread) else {
         return;
     };
-    let activate = !matches!(kind, WindowKind::Floating | WindowKind::HoverChart);
-    if let Err(error) = native_window.show(activate) {
-        tracing::warn!(%error, ?kind, "native window show failed");
+    let result = if visible {
+        native_window.show(activate)
+    } else {
+        native_window.hide()
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, ?kind, visible, "native window visibility failed");
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::{privacy_shortcut, tray_tooltip};
+    use mystocks_application::ui::{
+        AppSnapshot, FieldKind, QuoteRow, SettingField, SettingsSection,
+    };
+
+    fn section(key: &str, value: serde_json::Value) -> SettingsSection {
+        SettingsSection {
+            fields: vec![SettingField {
+                key: key.into(),
+                label: String::new(),
+                help: String::new(),
+                value,
+                kind: FieldKind::Text,
+                enabled: true,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn privacy_binding_uses_only_committed_settings_including_explicit_disable() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.settings.sections = vec![section("interaction.privacy_hotkey", "Alt+P".into())];
+        assert_eq!(privacy_shortcut(&snapshot), "Ctrl+Shift+H");
+        snapshot.committed_settings =
+            vec![section("interaction.privacy_hotkey", "Ctrl+Alt+H".into())];
+        assert_eq!(privacy_shortcut(&snapshot), "Ctrl+Alt+H");
+        snapshot.committed_settings[0].fields[0].value = "".into();
+        assert!(privacy_shortcut(&snapshot).is_empty());
+    }
+
+    #[test]
+    fn masking_scrubs_enabled_quote_tooltips_and_restore_uses_latest_rows() {
+        let mut snapshot = AppSnapshot {
+            committed_settings: vec![section("appearance.tray_tooltip_enabled", true.into())],
+            rows: vec![QuoteRow {
+                code: "600000".into(),
+                name: "private holding".into(),
+                cells: ["600000", "private holding", "12.34", "+5.00%"]
+                    .into_iter()
+                    .map(|text| mystocks_application::ui::Cell {
+                        text: text.into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(tray_tooltip(&snapshot, false).contains("12.34"));
+        assert_eq!(tray_tooltip(&snapshot, true), "myStocks");
+        snapshot.rows[0].cells[2].text = "15.67".into();
+        assert_eq!(tray_tooltip(&snapshot, true), "myStocks");
+        let restored = tray_tooltip(&snapshot, false);
+        assert!(restored.contains("15.67"));
+        assert!(!restored.contains("12.34"));
+        snapshot.committed_settings[0].fields[0].value = false.into();
+        assert_eq!(tray_tooltip(&snapshot, false), "myStocks");
     }
 }
 

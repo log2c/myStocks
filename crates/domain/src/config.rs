@@ -472,6 +472,7 @@ pub struct InteractionConfig {
     pub global_right_click_close: bool,
     pub floating_window_double_click_stock_detail: bool,
     pub group_switch_hotkey_prefix: String,
+    pub privacy_hotkey: String,
 }
 impl Default for InteractionConfig {
     fn default() -> Self {
@@ -487,6 +488,7 @@ impl Default for InteractionConfig {
             global_right_click_close: true,
             floating_window_double_click_stock_detail: true,
             group_switch_hotkey_prefix: String::new(),
+            privacy_hotkey: "Ctrl+Shift+H".into(),
         }
     }
 }

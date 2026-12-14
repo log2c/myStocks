@@ -635,12 +635,21 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             let mut one_shot = false;
             while let Ok(command) = commands.try_recv() {
                 match command {
-                    UiCommand::MutateAlert(AlertMutation::SetEnabled { id: 1, enabled: false }) => toggled = true,
-                    UiCommand::MutateAlert(AlertMutation::SetOneShot { id: 1, one_shot: true }) => one_shot = true,
+                    UiCommand::MutateAlert(AlertMutation::SetEnabled {
+                        id: 1,
+                        enabled: false,
+                    }) => toggled = true,
+                    UiCommand::MutateAlert(AlertMutation::SetOneShot {
+                        id: 1,
+                        one_shot: true,
+                    }) => one_shot = true,
                     _ => {}
                 }
             }
-            assert!(toggled && one_shot, "alert controls must send typed mutations");
+            assert!(
+                toggled && one_shot,
+                "alert controls must send typed mutations"
+            );
         }
         if kind == WindowKind::Market {
             cx.update_window(handle, |_, window, _| {

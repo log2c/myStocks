@@ -1,6 +1,7 @@
 //! GPUI 界面适配器：只处理窗口、布局、绘制及用户输入。
 //!
 //! 后台工作通过 UiBridge 交给应用层，换用其他 UI 时无需修改领域或行情 crate。
+#![recursion_limit = "256"]
 extern crate gpui_kit as gpui;
 
 #[cfg(feature = "visual-tests")]
@@ -209,6 +210,9 @@ impl AppView {
                     .timer(std::time::Duration::from_millis(50))
                     .await;
                 this.update(cx, |this, cx| {
+                    if windows::privacy_masked(cx) {
+                        return;
+                    }
                     let previous_reading = this.reading;
                     if matches!(this.kind, WindowKind::Floating | WindowKind::Market) {
                         this.hover_tick();
@@ -282,7 +286,8 @@ impl AppView {
     }
 
     fn set_snapshot(&mut self, snapshot: Arc<AppSnapshot>, cx: &mut Context<Self>) {
-        if self.kind == WindowKind::Market
+        if !windows::privacy_masked(cx)
+            && self.kind == WindowKind::Market
             && let Some(code) = self.hover_code.as_deref()
         {
             let rows = match self.rank_tab {
@@ -365,7 +370,9 @@ impl AppView {
         self.settings_input_baselines
             .retain(|key, _| self.inputs.contains_key(key));
         self.snapshot = snapshot;
-        self.reading_tick();
+        if !windows::privacy_masked(cx) {
+            self.reading_tick();
+        }
         let chart = if self.kind == WindowKind::HoverChart {
             &self.snapshot.hover_chart
         } else {
@@ -670,10 +677,12 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = window.bounds();
-        if matches!(
-            self.kind,
-            WindowKind::Floating | WindowKind::Market | WindowKind::Chart
-        ) {
+        if !windows::privacy_masked(cx)
+            && matches!(
+                self.kind,
+                WindowKind::Floating | WindowKind::Market | WindowKind::Chart
+            )
+        {
             let mut rect = WindowRect {
                 x: bounds.origin.x.into(),
                 y: bounds.origin.y.into(),

@@ -64,6 +64,7 @@ impl Tray {
             },
             TrayAction::ToggleWindow,
         );
+        let privacy = item(&options.labels.toggle_privacy, TrayAction::TogglePrivacy);
         let breadth = item(
             &options.labels.market_breadth,
             TrayAction::ToggleMarketBreadth,
@@ -112,6 +113,7 @@ impl Tray {
             .map_err(|e| Error::native("build tray directories menu", e))?;
         menu.append_items(&[
             &toggle,
+            &privacy,
             &breadth,
             &PredefinedMenuItem::separator(),
             &settings_menu,
