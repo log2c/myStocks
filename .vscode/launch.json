@@ -2,30 +2,69 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "MyStocks: Debug (dev-debug)",
-      "type": "cppdbg",
+      "name": "MyStocks: Debug (Rust)",
+      "type": "lldb",
       "request": "launch",
-      "program": "${workspaceFolder}/build/dev-debug/MyStocks.app/Contents/MacOS/MyStocks",
-      "args": [],
-      "stopAtEntry": false,
+      "program": "${workspaceFolder}/target/debug/mystocks",
+      "windows": {
+        "program": "${workspaceFolder}/target/debug/mystocks.exe"
+      },
+      "args": [
+        "--data-dir",
+        "${workspaceFolder}/target/vscode/data"
+      ],
       "cwd": "${workspaceFolder}",
-      "environment": [],
-      "externalConsole": false,
-      "MIMode": "lldb",
-      "preLaunchTask": "CMake: Prepare (dev-debug)"
+      "env": {
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": ["rust"],
+      "terminal": "integrated",
+      "stopOnEntry": false,
+      "preLaunchTask": "Rust: Build (debug)"
     },
     {
-      "name": "MyStocks: Debug (dev-release)",
-      "type": "cppdbg",
+      "name": "MyStocks: Debug (Rust, offline settings)",
+      "type": "lldb",
       "request": "launch",
-      "program": "${workspaceFolder}/build/dev-release/MyStocks.app/Contents/MacOS/MyStocks",
-      "args": [],
-      "stopAtEntry": false,
+      "program": "${workspaceFolder}/target/debug/mystocks",
+      "windows": {
+        "program": "${workspaceFolder}/target/debug/mystocks.exe"
+      },
+      "args": [
+        "--data-dir",
+        "${workspaceFolder}/target/vscode/data",
+        "--offline",
+        "--settings"
+      ],
       "cwd": "${workspaceFolder}",
-      "environment": [],
-      "externalConsole": false,
-      "MIMode": "lldb",
-      "preLaunchTask": "CMake: Prepare (dev-release)"
+      "env": {
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": ["rust"],
+      "terminal": "integrated",
+      "stopOnEntry": false,
+      "preLaunchTask": "Rust: Build (debug)"
+    },
+    {
+      "name": "MyStocks: Debug (Rust, release with symbols)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/vscode-release/release/mystocks",
+      "windows": {
+        "program": "${workspaceFolder}/target/vscode-release/release/mystocks.exe"
+      },
+      "args": [
+        "--data-dir",
+        "${workspaceFolder}/target/vscode/data"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": ["rust"],
+      "terminal": "integrated",
+      "stopOnEntry": false,
+      "preLaunchTask": "Rust: Build (release with symbols)"
     }
   ]
 }

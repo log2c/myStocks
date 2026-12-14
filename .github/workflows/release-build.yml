@@ -1,161 +1,108 @@
-name: Build Release (macOS + Windows)
+name: Build Release (Rust macOS + Windows)
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag; must equal v + Cargo workspace version'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  resolve-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Resolve and validate release
+        id: release
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        run: bash scripts/release.sh resolve
+
   build-release:
-    runs-on: ${{ matrix.os }}
+    needs: resolve-release
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            artifact_name: MyStocks-macos-release
-            artifact_platform: macos
+          # 与回归任务使用同一 ARM64 镜像，不跟随 latest 自动迁移。
+          - os: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+            package_platform: macos
           - os: windows-latest
-            artifact_name: MyStocks-windows-release
-            artifact_platform: windows
-            qt_arch: win64_msvc2019_64
-
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+            package_platform: windows
+    runs-on: ${{ matrix.os }}
+    env:
+      MYSTOCKS_TAG: ${{ needs.resolve-release.outputs.tag }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set artifact filename
-        shell: bash
-        run: |
-          SAFE_REF="${{ github.ref_name }}"
-          SAFE_REF="${SAFE_REF//\//-}"
-          echo "ARTIFACT_FILE=MyStocks-${{ matrix.artifact_platform }}-release-${SAFE_REF}.zip" >> "$GITHUB_ENV"
-
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
+      - uses: actions/checkout@v4
         with:
-          version: '6.7.2'
-          arch: ${{ matrix.qt_arch }}
-          cache: true
-
-      - name: Setup MSVC
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Configure (Release)
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cmake -S . -B build -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DQt6_DIR="${Qt6_DIR}" \
-              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-          else
-            cmake -S . -B build -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DQt6_DIR="${Qt6_DIR}"
-          fi
-
-      - name: Build (Release)
-        shell: bash
-        run: |
-          cmake --build build --config Release --parallel
-
-      - name: Package macOS bundle
+          ref: ${{ needs.resolve-release.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+          targets: ${{ matrix.target }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      # 回归测试由 rust-ci.yml 在同一提交上执行；这里只做格式与构建，
+      # 避免 debug 依赖把 release 缓存撑大、拖慢发布。
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Build release
+        run: cargo build -p mystocks --release --locked --target ${{ matrix.target }}
+      - name: Package macOS
         if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          APP_PATH="build/MyStocks.app"
-          if [[ ! -d "$APP_PATH" && -d "build/Release/MyStocks.app" ]]; then
-            APP_PATH="build/Release/MyStocks.app"
-          fi
-
-          if [[ ! -d "$APP_PATH" ]]; then
-            echo "MyStocks.app not found"
-            exit 1
-          fi
-
-          macdeployqt "$APP_PATH"
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "${{ env.ARTIFACT_FILE }}"
-
-      - name: Package Windows bundle
+        run: bash scripts/package-macos.sh '${{ matrix.arch }}' --no-build
+      - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $exePath = "build/MyStocks.exe"
-          if (!(Test-Path $exePath) -and (Test-Path "build/Release/MyStocks.exe")) {
-            $exePath = "build/Release/MyStocks.exe"
-          }
-
-          if (!(Test-Path $exePath)) {
-            throw "MyStocks.exe not found"
-          }
-
-          $bundleDir = "build/windows-bundle"
-          if (Test-Path $bundleDir) {
-            Remove-Item -Recurse -Force $bundleDir
-          }
-
-          New-Item -ItemType Directory -Path $bundleDir | Out-Null
-
-          $bundleExe = Join-Path $bundleDir "MyStocks.exe"
-          Copy-Item -Path $exePath -Destination $bundleExe -Force
-
-          if (Test-Path "data.yaml") {
-            Copy-Item -Path "data.yaml" -Destination (Join-Path $bundleDir "data.yaml") -Force
-          }
-
-          windeployqt --release --no-translations --no-compiler-runtime --dir $bundleDir $bundleExe
-          Compress-Archive -Path "$bundleDir/*" -DestinationPath "${{ env.ARTIFACT_FILE }}" -Force
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        run: ./scripts/package-windows.ps1 -NoBuild
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ env.ARTIFACT_FILE }}
-          compression-level: 9
+          name: MyStocks-${{ matrix.package_platform }}-release-${{ needs.resolve-release.outputs.tag }}-${{ matrix.arch }}
+          path: target/package/MyStocks-${{ matrix.package_platform }}-release-${{ needs.resolve-release.outputs.tag }}-${{ matrix.arch }}.zip
           if-no-files-found: error
+          compression-level: 9
 
   create-release:
-    needs: build-release
+    needs: [resolve-release, build-release]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
-      - name: Download macOS artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: MyStocks-macos-release
-
-      - name: Download Windows artifact
-        uses: actions/download-artifact@v4
+          ref: ${{ needs.resolve-release.outputs.sha }}
+      - uses: actions/download-artifact@v4
         with:
-          name: MyStocks-windows-release
-
-      - name: Set safe ref name
-        run: |
-          SAFE_REF="${{ github.ref_name }}"
-          SAFE_REF="${SAFE_REF//\//-}"
-          echo "SAFE_REF=${SAFE_REF}" >> "$GITHUB_ENV"
-
-      - name: Detect prerelease
-        run: |
-          TAG="${{ github.ref_name }}"
-          if [[ "$TAG" == *beta* || "$TAG" == *alpha* || "$TAG" == *rc* ]]; then
-            echo "IS_PRERELEASE=true" >> "$GITHUB_ENV"
-          else
-            echo "IS_PRERELEASE=false" >> "$GITHUB_ENV"
-          fi
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: myStocks ${{ github.ref_name }}
-          draft: false
-          prerelease: ${{ env.IS_PRERELEASE }}
-          files: |
-            MyStocks-macos-release-${{ env.SAFE_REF }}.zip
-            MyStocks-windows-release-${{ env.SAFE_REF }}.zip
+          pattern: MyStocks-*-release-${{ needs.resolve-release.outputs.tag }}-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          BUILD_SHA: ${{ needs.resolve-release.outputs.sha }}
+          ASSET_DIR: release-assets
+        run: bash scripts/release.sh publish

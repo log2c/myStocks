@@ -1,100 +1,133 @@
 {
   "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}"
+  },
+  "osx": {
+    "options": {
+      "env": {
+        "PATH": "${env:HOME}/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin:${env:PATH}"
+      }
+    }
+  },
   "tasks": [
     {
-      "label": "CMake: Configure (dev-debug)",
-      "type": "shell",
-      "command": "cmake",
+      "label": "Rust: Build (debug)",
+      "type": "process",
+      "command": "rustup",
       "args": [
-        "--preset",
-        "dev-debug"
-      ],
-      "problemMatcher": []
-    },
-    {
-      "label": "CMake: Build (dev-debug)",
-      "type": "shell",
-      "command": "cmake",
-      "args": [
-        "--build",
-        "--preset",
-        "dev-debug",
-        "-j"
+        "run", "1.100.0", "cargo", "build",
+        "--package", "mystocks",
+        "--bin", "mystocks",
+        "--target-dir", "${workspaceFolder}/target",
+        "--locked"
       ],
       "group": {
         "kind": "build",
         "isDefault": true
       },
-      "problemMatcher": [
-        "$gcc"
-      ]
+      "problemMatcher": ["$rustc"]
     },
     {
-      "label": "CMake: Configure (dev-release)",
-      "type": "shell",
-      "command": "cmake",
+      "label": "Rust: Build (release)",
+      "type": "process",
+      "command": "rustup",
       "args": [
-        "--preset",
-        "dev-release"
+        "run", "1.100.0", "cargo", "build",
+        "--package", "mystocks",
+        "--bin", "mystocks",
+        "--release",
+        "--target-dir", "${workspaceFolder}/target",
+        "--locked"
       ],
-      "problemMatcher": []
+      "group": "build",
+      "problemMatcher": ["$rustc"]
     },
     {
-      "label": "CMake: Build (dev-release)",
-      "type": "shell",
-      "command": "cmake",
+      "label": "Rust: Build (release with symbols)",
+      "detail": "在独立目录保留 release 调试符号，不影响正常发布产物。",
+      "type": "process",
+      "command": "rustup",
       "args": [
-        "--build",
-        "--preset",
-        "dev-release",
-        "-j"
+        "run", "1.100.0", "cargo", "build",
+        "--package", "mystocks",
+        "--bin", "mystocks",
+        "--release",
+        "--target-dir", "${workspaceFolder}/target/vscode-release",
+        "--locked"
       ],
-      "problemMatcher": [
-        "$gcc"
-      ]
+      "options": {
+        "env": {
+          "CARGO_PROFILE_RELEASE_DEBUG": "2",
+          "CARGO_PROFILE_RELEASE_STRIP": "none"
+        }
+      },
+      "group": "build",
+      "problemMatcher": ["$rustc"]
     },
     {
-      "label": "CMake: Prepare (dev-debug)",
-      "type": "shell",
-      "command": "true",
-      "dependsOrder": "sequence",
-      "dependsOn": [
-        "CMake: Configure (dev-debug)",
-        "CMake: Build (dev-debug)"
+      "label": "Rust: Check",
+      "type": "process",
+      "command": "rustup",
+      "args": [
+        "run", "1.100.0", "cargo", "check",
+        "--workspace", "--all-targets", "--locked"
+      ],
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "Rust: Test",
+      "type": "process",
+      "command": "rustup",
+      "args": [
+        "run", "1.100.0", "cargo", "test",
+        "--workspace", "--locked"
+      ],
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "Rust: Clippy",
+      "type": "process",
+      "command": "rustup",
+      "args": [
+        "run", "1.100.0", "cargo", "clippy",
+        "--workspace", "--all-targets", "--locked",
+        "--", "-D", "warnings"
+      ],
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "Rust: Format check",
+      "type": "process",
+      "command": "rustup",
+      "args": [
+        "run", "1.100.0", "cargo", "fmt",
+        "--all", "--", "--check"
       ],
       "problemMatcher": []
     },
     {
-      "label": "CMake: Prepare (dev-release)",
-      "type": "shell",
-      "command": "true",
-      "dependsOrder": "sequence",
-      "dependsOn": [
-        "CMake: Configure (dev-release)",
-        "CMake: Build (dev-release)"
+      "label": "Run: MyStocks (Rust, isolated)",
+      "type": "process",
+      "command": "rustup",
+      "args": [
+        "run", "1.100.0", "cargo", "run",
+        "--package", "mystocks",
+        "--bin", "mystocks",
+        "--target-dir", "${workspaceFolder}/target",
+        "--locked",
+        "--", "--data-dir", "${workspaceFolder}/target/vscode/data"
       ],
-      "problemMatcher": []
-    },
-    {
-      "label": "Run: MyStocks (dev-debug)",
-      "type": "shell",
-      "command": "${workspaceFolder}/build/dev-debug/MyStocks.app/Contents/MacOS/MyStocks",
-      "dependsOrder": "sequence",
-      "dependsOn": [
-        "CMake: Configure (dev-debug)",
-        "CMake: Build (dev-debug)"
-      ],
-      "problemMatcher": []
-    },
-    {
-      "label": "One Click: Configure + Build + Run",
-      "type": "shell",
-      "command": "true",
-      "dependsOrder": "sequence",
-      "dependsOn": [
-        "Run: MyStocks (dev-debug)"
-      ],
-      "problemMatcher": []
+      "options": {
+        "env": {
+          "RUST_BACKTRACE": "1"
+        }
+      },
+      "problemMatcher": ["$rustc"]
     }
   ]
 }
