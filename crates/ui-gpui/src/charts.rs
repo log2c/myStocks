@@ -471,7 +471,6 @@ impl AppView {
                 )
                 .child(chart_footer(
                     &chart,
-                    &self.chart_state,
                     compact,
                     self.chart_adjustment_picker(&chart),
                     self.chart_share_button(cx),
@@ -623,7 +622,6 @@ impl AppView {
         );
         shell(root.child(chart_footer(
             &chart,
-            &self.chart_state,
             compact,
             self.chart_adjustment_picker(&chart),
             self.chart_share_button(cx),
@@ -1061,7 +1059,6 @@ fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) ->
 
 fn chart_footer(
     chart: &ChartView,
-    state: &ChartState,
     compact: bool,
     adjustment: impl IntoElement,
     share: Button,
@@ -1070,23 +1067,6 @@ fn chart_footer(
         now_ms().and_then(|now| quote_age_text(now, chart.quote_updated_at_ms))
     } else {
         None
-    };
-    let hint = if chart.period == ChartPeriod::FiveDay {
-        format!("实际 {} 个交易日", chart.timeline_sessions.len())
-    } else if chart.period.is_timeline() {
-        String::new()
-    } else if compact {
-        format!(
-            "{} / {} 根 · 拖动/滚轮",
-            state.view.count,
-            chart.candles.len()
-        )
-    } else {
-        format!(
-            "显示 {} 根 / {} 根历史 · 拖动平移，滚轮缩放",
-            state.view.count,
-            chart.candles.len()
-        )
     };
     let status = match (chart.loading, chart.error.as_deref()) {
         (true, Some(error)) => format!("正在刷新 · 上次错误：{error}"),
@@ -1107,14 +1087,6 @@ fn chart_footer(
         .border_color(rgb(BORDER))
         .text_xs()
         .text_color(rgb(MUTED))
-        .child(
-            div()
-                .id("chart-view-hint")
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(hint),
-        )
         .child(
             div()
                 .id("chart-status")
