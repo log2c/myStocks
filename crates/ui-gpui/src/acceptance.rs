@@ -573,6 +573,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             } else {
                 scenario.chart.period.is_timeline()
             };
+        let chart_has_cost = scenario.chart.cost.is_some();
         let state = Arc::new(scenario.clone());
         let (bridge, mut commands, _publisher) = UiBridge::channel(scenario, 64);
         let pending = cx.update(|cx| {
@@ -634,11 +635,19 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         window.find("chart-quote-age").visible(),
                         "{filename}: timeline with API timestamp must show quote age"
                     );
+                    assert!(window.find("chart-latest-price").visible());
+                    assert!(window.find("chart-timeline-change-stack").visible());
+                    assert!(window.find("chart-period-change").visible());
+                    assert!(window.find("chart-period-amount").visible());
                 } else {
                     assert!(
                         window.try_find("chart-quote-age").is_none(),
                         "{filename}: K line must omit quote age even with API timestamp"
                     );
+                    if chart_has_cost {
+                        assert!(window.find("chart-cost-summary").visible());
+                        assert!(window.find("chart-cost-tone").visible());
+                    }
                 }
             })?;
         }

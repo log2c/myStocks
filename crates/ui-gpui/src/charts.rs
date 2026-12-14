@@ -316,35 +316,41 @@ impl AppView {
                                     ),
                             )
                             .when(chart.period.is_timeline(), |this| {
-                                // 分时：价格、涨跌幅、涨跌额紧跟在名称之后，三种颜色同源。
+                                // 分时：价格单独突出显示，涨跌幅与涨跌额在右侧上下排列。
                                 this.child(
                                     div()
                                         .id("chart-timeline-quote")
                                         .test_support()
                                         .h_flex()
-                                        .flex_shrink_0()
-                                        .items_baseline()
+                                        .items_center()
                                         .gap_2()
                                         .text_color(chart_change_color(&chart, change))
                                         .child(
                                             div()
                                                 .id("chart-latest-price")
-                                                .text_2xl()
-                                                .when(compact, |this| this.text_lg())
+                                                .text_3xl()
+                                                .when(compact, |this| this.text_2xl())
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(number(latest_price, 3)),
                                         )
                                         .child(
                                             div()
-                                                .id("chart-period-change")
-                                                .text_xs()
-                                                .child(percent(change)),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("chart-period-amount")
-                                                .text_xs()
-                                                .child(change_amount(amount)),
+                                                .id("chart-timeline-change-stack")
+                                                .v_flex()
+                                                .items_start()
+                                                .gap_0()
+                                                .child(
+                                                    div()
+                                                        .id("chart-period-change")
+                                                        .text_xs()
+                                                        .child(percent(change)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("chart-period-amount")
+                                                        .text_xs()
+                                                        .child(change_amount(amount)),
+                                                ),
                                         ),
                                 )
                             }),
@@ -900,10 +906,10 @@ fn chart_cost_summary(chart: &ChartView, price: Option<f64>) -> Stateful<Div> {
     };
     div()
         .id("chart-cost-summary")
-        .h_flex()
+        .v_flex()
         .flex_shrink_0()
-        .items_center()
-        .gap_2()
+        .items_start()
+        .gap_0()
         .text_xs()
         .text_color(rgb(MUTED))
         .child(format!("持仓成本 {}", number(cost, 3)))
@@ -1912,7 +1918,7 @@ fn paint_chart(
             rgba(chart.style.cost).into(),
         );
     }
-    // K 线当前价参考线使用更细的白色实线，避免与成本线竞争视觉权重。
+    // K 线当前价参考线使用更细、更透明的白色实线，避免与成本线竞争视觉权重。
     if !chart.period.is_timeline()
         && let Some(current) = chart
             .candles
@@ -1925,8 +1931,8 @@ fn paint_chart(
             window,
             point(x0, current_y),
             point(x1, current_y),
-            rgba(0xffffffff).into(),
-            0.5,
+            rgba(0xffffff66).into(),
+            0.35,
         );
         // 当前价标签与成本标签一样放在左侧，避免右端被坐标轴裁切。
         // 两条线接近时把当前价放到线下方，避免文字重叠。
