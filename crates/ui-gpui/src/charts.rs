@@ -281,6 +281,9 @@ impl AppView {
                     .px_4()
                     .py_3()
                     .when(compact, |this| this.px_3().py_1())
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        crate::windows::start_window_drag(window)
+                    })
                     .child(
                         div()
                             .id("chart-drag-region")
@@ -288,9 +291,6 @@ impl AppView {
                             .h_flex()
                             .items_center()
                             .gap_2()
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                crate::windows::start_window_drag(window)
-                            })
                             .child(
                                 div()
                                     .v_flex()
@@ -366,11 +366,16 @@ impl AppView {
                             }),
                     )
                     .when(!hover, |this| {
-                        this.child(crate::components::close_button(
-                            "chart-close",
-                            &self.bridge,
-                            WindowKind::Chart,
-                        ))
+                        this.child(
+                            div()
+                                .flex_shrink_0()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(crate::components::close_button(
+                                    "chart-close",
+                                    &self.bridge,
+                                    WindowKind::Chart,
+                                )),
+                        )
                     }),
             )
             .child(
