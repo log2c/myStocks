@@ -254,9 +254,8 @@ impl AppView {
             latest_index.and_then(|index| candle_reference(&chart, index))
         };
         let change = chart_change(latest_price, reference);
-        // 分时涨跌额与涨跌幅同基准（昨收），缺失时保持未知而不是伪造成 0。
+        // 涨跌额与涨跌幅同基准，缺失时保持未知而不是伪造成 0。
         let amount = chart_change_amount(latest_price, reference);
-        let (_, change_label) = chart_period_labels(chart.period);
         let selected = (!chart.period.is_timeline())
             .then(|| {
                 self.chart_state
@@ -315,45 +314,46 @@ impl AppView {
                                             .child(display_code),
                                     ),
                             )
-                            .when(chart.period.is_timeline(), |this| {
-                                // 分时：价格单独突出显示，涨跌幅与涨跌额在右侧上下排列。
-                                this.child(
-                                    div()
-                                        .id("chart-timeline-quote")
-                                        .test_support()
-                                        .h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .text_color(chart_change_color(&chart, change))
-                                        .child(
-                                            div()
-                                                .id("chart-latest-price")
-                                                .text_3xl()
-                                                .when(compact, |this| this.text_2xl())
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(number(latest_price, 3)),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("chart-timeline-change-stack")
-                                                .v_flex()
-                                                .items_start()
-                                                .gap_0()
-                                                .child(
-                                                    div()
-                                                        .id("chart-period-change")
-                                                        .text_xs()
-                                                        .child(percent(change)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("chart-period-amount")
-                                                        .text_xs()
-                                                        .child(change_amount(amount)),
-                                                ),
-                                        ),
-                                )
-                            }),
+                            .child(
+                                div()
+                                    .id("chart-timeline-quote")
+                                    .test_support()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_color(chart_change_color(&chart, change))
+                                    .child(
+                                        div()
+                                            .id("chart-latest-price")
+                                            .test_support()
+                                            .text_3xl()
+                                            .when(compact, |this| this.text_2xl())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(number(latest_price, 3)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("chart-timeline-change-stack")
+                                            .test_support()
+                                            .v_flex()
+                                            .items_start()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .id("chart-period-change")
+                                                    .test_support()
+                                                    .text_xs()
+                                                    .child(percent(change)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("chart-period-amount")
+                                                    .test_support()
+                                                    .text_xs()
+                                                    .child(change_amount(amount)),
+                                            ),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -361,30 +361,6 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .items_end()
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .text_color(chart_change_color(&chart, change))
-                                    .when(!chart.period.is_timeline(), |this| {
-                                        this.child(
-                                            div()
-                                                .id("chart-latest-price")
-                                                .text_2xl()
-                                                .when(compact, |this| this.text_lg())
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(number(latest_price, 3)),
-                                        )
-                                    })
-                                    .when(!chart.period.is_timeline(), |this| {
-                                        this.child(
-                                            div().id("chart-period-change").text_xs().child(
-                                                format!("{change_label} {}", percent(change)),
-                                            ),
-                                        )
-                                    }),
-                            )
                             .when(chart.cost.is_some(), |this| {
                                 this.child(chart_cost_summary(&chart, latest_price))
                             }),
@@ -889,7 +865,7 @@ fn chart_ma_legend(chart: &ChartView, selected: Option<usize>, compact: bool) ->
 /// Timeline header cost block: cost, then either the profit rate (rising color)
 /// or the gain still needed to break even. Never both, and never the removed
 /// "持仓成本 / 按最新价收益" summary row.
-fn chart_cost_summary(chart: &ChartView, price: Option<f64>) -> Stateful<Div> {
+fn chart_cost_summary(chart: &ChartView, price: Option<f64>) -> impl IntoElement {
     let cost = chart.cost.filter(|cost| cost.is_finite() && *cost > 0.);
     let profit = mystocks_domain::cost_return_pct(price, cost);
     let breakeven = mystocks_domain::breakeven_gain_pct(price, cost);
@@ -906,6 +882,7 @@ fn chart_cost_summary(chart: &ChartView, price: Option<f64>) -> Stateful<Div> {
     };
     div()
         .id("chart-cost-summary")
+        .test_support()
         .v_flex()
         .flex_shrink_0()
         .items_start()
@@ -916,6 +893,7 @@ fn chart_cost_summary(chart: &ChartView, price: Option<f64>) -> Stateful<Div> {
         .child(
             div()
                 .id("chart-cost-tone")
+                .test_support()
                 .text_color(tone)
                 .child(format!("{label} {value}")),
         )
@@ -1001,9 +979,8 @@ fn candle_change_to_latest(chart: &ChartView, index: usize) -> Option<f64> {
 fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) -> Stateful<Div> {
     let bar = selected.and_then(|index| chart.candles.get(index));
     let reference = selected.and_then(|index| candle_reference(chart, index));
-    let change = chart_change(bar.map(|bar| bar.close), reference);
     let to_latest = selected.and_then(|index| candle_change_to_latest(chart, index));
-    let (period_label, change_label) = chart_period_labels(chart.period);
+    let (period_label, _) = chart_period_labels(chart.period);
     let mut metrics = vec![
         ("开", number(bar.map(|bar| bar.open), 3)),
         ("高", number(bar.map(|bar| bar.high), 3)),
@@ -1051,13 +1028,6 @@ fn chart_selection(chart: &ChartView, selected: Option<usize>, compact: bool) ->
                             bar.map(|bar| chart_text(&bar.label))
                                 .unwrap_or_else(|| "— · 移入图表查看".into())
                         )),
-                )
-                .child(
-                    div()
-                        .id("chart-selected-change")
-                        .flex_shrink_0()
-                        .text_color(chart_change_color(chart, change))
-                        .child(format!("{change_label} {}", percent(change))),
                 )
                 .child(
                     div()
