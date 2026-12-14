@@ -623,6 +623,66 @@ async fn condition_alert_partial_pct_reset_duplicate_and_stale_quotes() {
     stop(bridge, task).await;
 }
 
+#[tokio::test]
+async fn explicit_away_interval_tracks_quotes_is_idempotent_and_summary_is_dismissible() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, false).await;
+    alert_quote(&mock, &bridge, alert_patch(1, 10.)).await;
+
+    bridge.send_async(UiCommand::AwayStarted).await.unwrap();
+    bridge.send_async(UiCommand::AwayStarted).await.unwrap();
+    alert_quote(&mock, &bridge, alert_patch(2, 12.)).await;
+    // Re-entering hidden state must not replace the original price baseline.
+    bridge.send_async(UiCommand::AwayStarted).await.unwrap();
+    alert_quote(&mock, &bridge, alert_patch(3, 9.)).await;
+    bridge.send_async(UiCommand::AwayFinished).await.unwrap();
+    let finished = wait_for(&bridge, |snapshot| snapshot.away_summary.is_some()).await;
+    let summary = finished.away_summary.as_ref().unwrap();
+    assert_eq!(summary.total_stocks, 1);
+    assert_eq!(summary.alerts_during_away, 0);
+    assert_eq!(summary.rows[0].baseline_price, Some(10.));
+    assert_eq!(summary.rows[0].current_price, Some(9.));
+    assert_eq!(summary.rows[0].observed_high, Some(12.));
+    assert_eq!(summary.rows[0].observed_low, Some(9.));
+    assert!(summary.rows[0].baseline_move_pct.unwrap() < 0.);
+    serde_json::to_value(summary).expect("away summary should serialize");
+
+    // A second finish consumes no interval and cannot replace the published summary.
+    bridge.send_async(UiCommand::AwayFinished).await.unwrap();
+    let still_finished = wait_for(&bridge, |snapshot| {
+        snapshot.away_summary.as_ref().is_some_and(|current| {
+            current.rows[0].baseline_price == Some(10.) && current.rows[0].current_price == Some(9.)
+        })
+    })
+    .await;
+    assert_eq!(still_finished.away_summary, finished.away_summary);
+
+    // A new explicit hide replaces the previous result and starts from its current price.
+    bridge.send_async(UiCommand::AwayStarted).await.unwrap();
+    wait_for(&bridge, |snapshot| snapshot.away_summary.is_none()).await;
+    alert_quote(&mock, &bridge, alert_patch(4, 11.)).await;
+    bridge.send_async(UiCommand::AwayFinished).await.unwrap();
+    let replacement = wait_for(&bridge, |snapshot| snapshot.away_summary.is_some()).await;
+    assert_eq!(
+        replacement.away_summary.as_ref().unwrap().rows[0].baseline_price,
+        Some(9.)
+    );
+    bridge
+        .send_async(UiCommand::DismissAwaySummary)
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| snapshot.away_summary.is_none()).await;
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn away_summary_snapshot_defaults_when_reading_older_payloads() {
+    let mut value = serde_json::to_value(AppSnapshot::default()).unwrap();
+    value.as_object_mut().unwrap().remove("away_summary");
+    let snapshot: AppSnapshot = serde_json::from_value(value).unwrap();
+    assert!(snapshot.away_summary.is_none());
+}
+
 fn setting(snapshot: &AppSnapshot, key: &str) -> serde_json::Value {
     snapshot
         .settings

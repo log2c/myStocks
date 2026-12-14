@@ -505,6 +505,9 @@ pub struct AppSnapshot {
     pub alert_events: Vec<mystocks_domain::AlertEvent>,
     #[serde(default)]
     pub alert_sequence: u64,
+    /// Most recently completed explicit privacy-away interval, retained until dismissed.
+    #[serde(default)]
+    pub away_summary: Option<crate::away::AwaySummary>,
     pub startup: StartupState,
     pub visibility: Visibility,
     pub language: String,
@@ -615,6 +618,11 @@ pub enum AlertMutation {
 pub enum UiCommand {
     MutateAlert(AlertMutation),
     ClearAlertEvents,
+    /// Explicit global privacy transitions only. A temporary peek must not finish away.
+    AwayStarted,
+    AwayFinished,
+    /// Keep the completed summary visible until explicitly dismissed.
+    DismissAwaySummary,
     RetryStartup,
     WorkOffline,
     Reload,
