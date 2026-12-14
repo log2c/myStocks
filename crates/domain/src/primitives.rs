@@ -122,6 +122,9 @@ impl Rect {
 pub const CHART_WINDOW_RATIO: (f32, f32) = (27., 17.);
 pub const CHART_WINDOW_MIN_SIZE: (f32, f32) = (540., 340.);
 pub const CHART_WINDOW_DEFAULT_SIZE: (f32, f32) = (810., 510.);
+/// 悬浮预览的分时窗口尺寸。它不与主图表共用 27:17 比例（那会把窗口加得过高），
+/// 固定为略高于最小尺寸，多出的高度留给分时图。
+pub const HOVER_CHART_SIZE: (f32, f32) = (540., 400.);
 
 /// Content size in logical pixels. Preserve a valid width, derive height from
 /// 27:17, then enforce the minimum. Invalid sizes use the default. Use the same

@@ -7,7 +7,7 @@ use gpui_kit::{
 use mystocks_application::ui::WindowKind;
 use mystocks_application::ui::*;
 use mystocks_domain::{
-    CHART_WINDOW_DEFAULT_SIZE, CHART_WINDOW_MIN_SIZE, CHART_WINDOW_RATIO,
+    CHART_WINDOW_DEFAULT_SIZE, CHART_WINDOW_MIN_SIZE, CHART_WINDOW_RATIO, HOVER_CHART_SIZE,
     normalize_chart_window_size,
 };
 use mystocks_platform::{
@@ -748,7 +748,7 @@ fn options(
         WindowKind::Market => MARKET_DEFAULT_SIZE,
         WindowKind::Settings => SETTINGS_DEFAULT_SIZE,
         WindowKind::Chart => CHART_WINDOW_DEFAULT_SIZE,
-        WindowKind::HoverChart => CHART_WINDOW_MIN_SIZE,
+        WindowKind::HoverChart => HOVER_CHART_SIZE,
         WindowKind::Constituents => (920., 680.),
         WindowKind::Update => (620., 520.),
     };
@@ -852,8 +852,10 @@ fn options(
             Some(size(px(MARKET_MIN_SIZE.0), px(MARKET_MIN_SIZE.1)))
         } else if kind == WindowKind::Settings {
             Some(size(px(SETTINGS_MIN_SIZE.0), px(SETTINGS_MIN_SIZE.1)))
+        } else if kind == WindowKind::HoverChart {
+            Some(size(px(HOVER_CHART_SIZE.0), px(HOVER_CHART_SIZE.1)))
         } else {
-            matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
+            (kind == WindowKind::Chart)
                 .then(|| size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1)))
         },
         // Every myStocks window draws its own header. Hide native controls on
@@ -941,7 +943,7 @@ fn chart_size_for_display(
     available: Size<Pixels>,
 ) -> Size<Pixels> {
     if kind == WindowKind::HoverChart {
-        return size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1));
+        return size(px(HOVER_CHART_SIZE.0), px(HOVER_CHART_SIZE.1));
     }
     let available_width: f32 = available.width.into();
     let available_height: f32 = available.height.into();
@@ -1159,7 +1161,7 @@ fn apply_native_settings(
     {
         tracing::warn!(%error, ?kind, "native settings size constraints failed");
     }
-    if matches!(kind, WindowKind::Chart | WindowKind::HoverChart)
+    if kind == WindowKind::Chart
         && let Err(error) = native_window.set_size_constraints(
             CHART_WINDOW_MIN_SIZE.0,
             CHART_WINDOW_MIN_SIZE.1,
@@ -1168,6 +1170,17 @@ fn apply_native_settings(
         )
     {
         tracing::warn!(%error, ?kind, "native chart size constraints failed");
+    }
+    // 悬浮预览固定为 HOVER_CHART_SIZE；27:17 约束会把它钉在最小高度上。
+    if kind == WindowKind::HoverChart
+        && let Err(error) = native_window.set_size_constraints(
+            HOVER_CHART_SIZE.0,
+            HOVER_CHART_SIZE.1,
+            HOVER_CHART_SIZE.0,
+            HOVER_CHART_SIZE.1,
+        )
+    {
+        tracing::warn!(%error, ?kind, "native hover chart size constraints failed");
     }
 }
 
@@ -1417,7 +1430,7 @@ mod display_geometry_tests {
 mod reset_geometry_tests {
     use super::{
         WindowKind, WindowRect, chart_size_for_display, clamp_bounds, clamp_origin,
-        normalize_chart_rect, settings_size_for_display, valid_rect,
+        normalize_chart_rect, settings_size_for_display, valid_rect, HOVER_CHART_SIZE,
     };
     use gpui_kit::{Bounds, point, px, size};
 
@@ -1470,9 +1483,13 @@ mod reset_geometry_tests {
         let height: f32 = fitted.height.into();
         assert!((height - 640. * 17. / 27.).abs() < 0.001);
         let tiny = Bounds::new(point(px(-300.), px(40.)), size(px(320.), px(200.)));
-        for kind in [WindowKind::Chart, WindowKind::HoverChart] {
+        // 主图保持 27:17 的最小尺寸；悬浮预览用更高的固定尺寸，多出的高度留给分时图。
+        for (kind, expected) in [
+            (WindowKind::Chart, gpui_kit::size(px(540.), px(340.))),
+            (WindowKind::HoverChart, gpui_kit::size(px(HOVER_CHART_SIZE.0), px(HOVER_CHART_SIZE.1))),
+        ] {
             let size = chart_size_for_display(kind, requested, tiny.size);
-            assert_eq!(size, gpui_kit::size(px(540.), px(340.)));
+            assert_eq!(size, expected);
             let placed = clamp_origin(Bounds::new(point(px(100.), px(100.)), size), tiny);
             assert_eq!(placed.origin, tiny.origin);
             assert_eq!(placed.size, size);

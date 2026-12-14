@@ -354,7 +354,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Chart, "chart.png", 810., 510.),
         (WindowKind::Chart, "chart-minimum.png", 540., 340.),
         (WindowKind::Chart, "chart-code-only.png", 860., 580.),
-        (WindowKind::HoverChart, "hover-code-only.png", 540., 340.),
+        (WindowKind::HoverChart, "hover-code-only.png", 540., 400.),
         (WindowKind::Chart, "chart-five-day.png", 860., 580.),
         (WindowKind::Chart, "chart-narrow.png", 800., 620.),
         (WindowKind::Chart, "chart-day-cost-above.png", 1060., 720.),
@@ -366,12 +366,12 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             1060.,
             720.,
         ),
-        (WindowKind::HoverChart, "hover-chart.png", 540., 340.),
+        (WindowKind::HoverChart, "hover-chart.png", 540., 400.),
         (
             WindowKind::HoverChart,
             "hover-ashare-hourly.png",
             540.,
-            340.,
+            400.,
         ),
         (WindowKind::Constituents, "constituents.png", 920., 680.),
     ] {
