@@ -1429,8 +1429,8 @@ mod display_geometry_tests {
 #[cfg(test)]
 mod reset_geometry_tests {
     use super::{
-        WindowKind, WindowRect, chart_size_for_display, clamp_bounds, clamp_origin,
-        normalize_chart_rect, settings_size_for_display, valid_rect, HOVER_CHART_SIZE,
+        HOVER_CHART_SIZE, WindowKind, WindowRect, chart_size_for_display, clamp_bounds,
+        clamp_origin, normalize_chart_rect, settings_size_for_display, valid_rect,
     };
     use gpui_kit::{Bounds, point, px, size};
 
@@ -1486,7 +1486,10 @@ mod reset_geometry_tests {
         // 主图保持 27:17 的最小尺寸；悬浮预览用更高的固定尺寸，多出的高度留给分时图。
         for (kind, expected) in [
             (WindowKind::Chart, gpui_kit::size(px(540.), px(340.))),
-            (WindowKind::HoverChart, gpui_kit::size(px(HOVER_CHART_SIZE.0), px(HOVER_CHART_SIZE.1))),
+            (
+                WindowKind::HoverChart,
+                gpui_kit::size(px(HOVER_CHART_SIZE.0), px(HOVER_CHART_SIZE.1)),
+            ),
         ] {
             let size = chart_size_for_display(kind, requested, tiny.size);
             assert_eq!(size, expected);
