@@ -355,6 +355,18 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Market, "market-empty.png", 860., 715.),
         (WindowKind::Settings, "settings.png", 840., 595.),
         (WindowKind::Settings, "settings-alerts.png", 840., 595.),
+        (
+            WindowKind::Settings,
+            "settings-alerts-expanded.png",
+            816.,
+            578.,
+        ),
+        (
+            WindowKind::Settings,
+            "settings-alerts-empty.png",
+            840.,
+            595.,
+        ),
         (WindowKind::Settings, "settings-away.png", 840., 595.),
         (WindowKind::Settings, "settings-minimum.png", 816., 578.),
         (WindowKind::Settings, "settings-enlarged.png", 1080., 765.),
@@ -408,7 +420,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     ..mystocks_application::away::AwaySummary::default()
                 });
             }
-            "settings-alerts.png" => {
+            name if name.starts_with("settings-alerts") => {
                 let security = mystocks_domain::SecurityId::parse("tdx:main:1:600519")?;
                 scenario.settings.watchlist = vec![WatchEntry {
                     code: security.to_string(),
@@ -436,6 +448,10 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     quote_updated_at_ms: 1797298200000,
                 }];
                 scenario.alert_sequence = 1;
+                if filename == "settings-alerts-empty.png" {
+                    scenario.settings.alert_rules.clear();
+                    scenario.alert_events.clear();
+                }
             }
             "market-empty.png" => scenario.market = MarketView::default(),
             "settings-scrollbars.png" => {
@@ -590,8 +606,14 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 cx,
                 move |window, cx| {
                     let view = cx.new(|cx| AppView::new(kind, bridge, state, window, cx));
-                    if filename == "settings-alerts.png" {
-                        view.update(cx, |view, _| view.selected_section = "alerts".into());
+                    if filename.starts_with("settings-alerts") {
+                        view.update(cx, |view, _| {
+                            view.selected_section = "alerts".into();
+                            if filename == "settings-alerts-expanded.png" {
+                                view.alert_settings.expanded.insert(1);
+                                view.alert_settings.history_open = true;
+                            }
+                        });
                     } else if filename == "settings-away.png" {
                         view.update(cx, |view, _| view.selected_section = "away".into());
                     }
@@ -711,8 +733,13 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             cx.update_window(handle, |_, window, cx| {
                 assert!(window.find("nav-alerts").visible());
                 assert!(window.find("alert-toggle-1").visible());
-                assert!(window.find("alert-once-1").visible());
+                assert!(window.try_find("alert-once-1").is_none());
                 window.click("alert-toggle-1", cx);
+                window.click("alert-more-1", cx);
+            })?;
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                assert!(window.find("alert-once-1").visible());
                 window.click("alert-once-1", cx);
             })?;
             cx.run_until_parked();
@@ -735,6 +762,23 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 toggled && one_shot,
                 "alert controls must send typed mutations"
             );
+        }
+        if filename == "settings-alerts-empty.png" {
+            cx.update_window(handle, |_, window, cx| {
+                window.click("alert-security-picker", cx);
+            })?;
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.input("600519", cx))?;
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.press("enter", cx))?;
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.click("alert-add", cx))?;
+            cx.run_until_parked();
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(UiCommand::MutateAlert(AlertMutation::Create { code }))
+                    if code == "tdx:main:1:600519"
+            ));
         }
         if kind == WindowKind::Market {
             cx.update_window(handle, |_, window, _| {

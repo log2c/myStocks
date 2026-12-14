@@ -6,7 +6,9 @@ use gpui_kit::{
         button::*,
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu as _, PopupMenuItem},
         notification::Notification,
+        select::{SearchableVec, Select, SelectItem, SelectState},
         slider::{Slider, SliderEvent, SliderState, SliderValue},
         *,
     },
@@ -29,6 +31,51 @@ const COLUMN_TITLES: [&str; 10] = [
     "涨速",
 ];
 const COST_SORT_COLUMN: usize = 6;
+
+#[derive(Clone, PartialEq)]
+struct AlertSecurityOption {
+    code: String,
+    label: SharedString,
+}
+impl SelectItem for AlertSecurityOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+    fn value(&self) -> &String {
+        &self.code
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AlertSettingsState {
+    securities: Vec<AlertSecurityOption>,
+    picker: Option<Entity<SelectState<SearchableVec<AlertSecurityOption>>>>,
+    pub(super) expanded: std::collections::BTreeSet<u64>,
+    pub(super) history_open: bool,
+    help_open: bool,
+}
+
+fn alert_condition_label(condition: mystocks_domain::AlertCondition) -> &'static str {
+    use mystocks_domain::AlertCondition::*;
+    match condition {
+        PriceAbove => "价格高于",
+        PriceBelow => "价格低于",
+        DayPctAbove => "日涨跌幅高于",
+        DayPctBelow => "日涨跌幅低于",
+        CrossCostUp => "向上穿越成本",
+        CrossCostDown => "向下穿越成本",
+    }
+}
+
+fn alert_value(condition: mystocks_domain::AlertCondition, value: f64) -> String {
+    use mystocks_domain::AlertCondition::*;
+    match condition {
+        DayPctAbove | DayPctBelow => format!("{value:+.2}%"),
+        _ => format!("{value:.3}"),
+    }
+}
 
 #[derive(Clone, Copy)]
 struct SettingsSliderSpec {
@@ -1431,106 +1478,203 @@ impl AppView {
 
     fn settings_alerts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         use mystocks_domain::AlertCondition;
-        let mut body = section("条件提醒", cx).gap_3()
-            .child(div().text_sm().text_color(rgb(MUTED)).child(
-                "默认静默，仅在条件由不满足变为满足时记录。首条报价建立基线；冷却期内的穿越不补发。修改规则、成本或重新连接后重新建立基线。一次性规则触发后自动禁用。"));
-        let mut securities = self.snapshot.settings.watchlist.clone();
-        securities.extend(self.snapshot.settings.indexes.clone());
         let mut seen = std::collections::BTreeSet::new();
-        let mut add = div().h_flex().flex_wrap().gap_2();
-        for entry in securities
-            .into_iter()
-            .filter(|entry| seen.insert(entry.code.clone()))
-        {
-            let code = entry.code.clone();
-            add = add.child(action_button(
-                SharedString::from(format!("alert-add-{code}")),
-                format!("+ {} {}", entry.name, code),
-                &self.bridge,
-                UiCommand::MutateAlert(AlertMutation::Create { code }),
-            ));
-        }
-        body = body
-            .child(div().text_sm().child("为已有自选或指数创建规则"))
-            .child(add);
-        for rule in self.snapshot.settings.alert_rules.clone() {
-            let id = rule.id;
-            let name = self
-                .snapshot
-                .settings
-                .watchlist
-                .iter()
-                .chain(&self.snapshot.settings.indexes)
-                .find(|entry| {
-                    mystocks_domain::SecurityId::parse(&entry.code)
-                        .is_ok_and(|s| s == rule.security)
+        let securities: Vec<_> = self
+            .snapshot
+            .settings
+            .watchlist
+            .iter()
+            .chain(&self.snapshot.settings.indexes)
+            .filter_map(|entry| {
+                let security = mystocks_domain::SecurityId::parse(&entry.code).ok()?;
+                if !security.is_supported() || !seen.insert(security.clone()) {
+                    return None;
+                }
+                Some(AlertSecurityOption {
+                    code: entry.code.clone(),
+                    label: format!("{}  {}", entry.name, security.symbol()).into(),
                 })
-                .map(|entry| entry.name.clone())
-                .unwrap_or_default();
-            let mut card = div()
-                .v_flex()
-                .gap_2()
-                .p_3()
-                .border_1()
-                .border_color(rgb(BORDER))
-                .rounded_md()
+            })
+            .collect();
+        if let Some(picker) = self.alert_settings.picker.clone() {
+            if self.alert_settings.securities != securities {
+                picker.update(cx, |picker, cx| {
+                    picker.set_items(SearchableVec::new(securities.clone()), window, cx);
+                });
+            }
+        } else {
+            let picker = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(securities.clone()), None, window, cx)
+                    .searchable(true)
+            });
+            self._subscriptions
+                .push(cx.observe(&picker, |_, _, cx| cx.notify()));
+            self.alert_settings.picker = Some(picker);
+        }
+        self.alert_settings.securities = securities;
+        let picker = self.alert_settings.picker.clone().unwrap();
+        let selected = picker.read(cx).selected_value().cloned();
+        let rules = self.snapshot.settings.alert_rules.clone();
+        let enabled = rules.iter().filter(|rule| rule.enabled).count();
+        self.alert_settings
+            .expanded
+            .retain(|id| rules.iter().any(|rule| rule.id == *id));
+        let mut body = div().v_flex().gap_3().child(
+            section("条件提醒", cx)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child("选择自选或指数，设置触发条件。修改后自动保存。"),
+                )
                 .child(
                     div()
                         .h_flex()
-                        .gap_2()
                         .items_center()
-                        .child(format!("{} {} · #{}", name, rule.security.canonical(), id))
-                        .child(action_button(
-                            SharedString::from(format!("alert-toggle-{id}")),
-                            if rule.enabled { "禁用" } else { "启用" },
-                            &self.bridge,
-                            UiCommand::MutateAlert(AlertMutation::SetEnabled {
-                                id,
-                                enabled: !rule.enabled,
-                            }),
-                        ))
-                        .child(action_button(
-                            SharedString::from(format!("alert-once-{id}")),
-                            if rule.one_shot {
-                                "一次性：开"
-                            } else {
-                                "一次性：关"
-                            },
-                            &self.bridge,
-                            UiCommand::MutateAlert(AlertMutation::SetOneShot {
-                                id,
-                                one_shot: !rule.one_shot,
-                            }),
-                        ))
-                        .child(action_button(
-                            SharedString::from(format!("alert-delete-{id}")),
-                            "删除",
-                            &self.bridge,
-                            UiCommand::MutateAlert(AlertMutation::Remove(id)),
-                        )),
-                );
-            let mut conditions = div().h_flex().flex_wrap().gap_2();
-            for (index, condition) in AlertCondition::ALL.into_iter().enumerate() {
-                let bridge = self.bridge.clone();
-                conditions = conditions.child(
-                    Button::new((SharedString::from(format!("alert-kind-{id}")), index))
-                        .label(condition.label())
-                        .small()
-                        .when(rule.condition == condition, |b| b.primary())
-                        .on_click(move |_, _, _| {
-                            send(
-                                &bridge,
-                                UiCommand::MutateAlert(AlertMutation::SetCondition {
-                                    id,
-                                    condition,
+                        .gap_2()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Select::new(&picker)
+                                    .id("alert-security-picker")
+                                    .accessibility_label("选择提醒股票或指数")
+                                    .placeholder("选择股票或指数")
+                                    .search_placeholder("搜索名称或代码")
+                                    .w_full(),
+                            ),
+                        )
+                        .child(
+                            Button::new("alert-add")
+                                .label("添加提醒")
+                                .primary()
+                                .disabled(selected.is_none())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(code) = selected.clone() {
+                                        this.command(UiCommand::MutateAlert(
+                                            AlertMutation::Create { code },
+                                        ));
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                ),
+        );
+        if rules.is_empty() {
+            body = body.child(section("我的提醒", cx).child(empty_state(
+                "还没有设置提醒",
+                if self.alert_settings.securities.is_empty() {
+                    "先在自选或指数中添加证券，再回来设置提醒。"
+                } else {
+                    "从上方选择一只股票或指数，添加第一条提醒。"
+                },
+                cx,
+            )));
+        } else {
+            body = body.child(
+                div()
+                    .h_flex()
+                    .justify_between()
+                    .text_sm()
+                    .child(format!("我的提醒 · {} 条", rules.len()))
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(format!("{enabled} 条已启用")),
+                    ),
+            );
+        }
+        for rule in rules {
+            let id = rule.id;
+            let entry = self
+                .snapshot
+                .settings
+                .indexes
+                .iter()
+                .chain(&self.snapshot.settings.watchlist)
+                .find(|entry| {
+                    mystocks_domain::SecurityId::parse(&entry.code)
+                        .is_ok_and(|security| security == rule.security)
+                });
+            let name = entry
+                .map(|entry| entry.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| rule.security.symbol().to_owned());
+            let cost = entry
+                .and_then(|entry| entry.cost)
+                .filter(|cost| cost.is_finite() && *cost > 0.);
+            let bridge = self.bridge.clone();
+            let mut card = div()
+                .v_flex()
+                .gap_3()
+                .p_4()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(PANEL))
+                .rounded_lg()
+                .child(
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(rule.security.symbol().to_owned()),
+                                ),
+                        )
+                        .child(
+                            Checkbox::new(SharedString::from(format!("alert-toggle-{id}")))
+                                .label(if rule.enabled {
+                                    "已启用"
+                                } else {
+                                    "已暂停"
+                                })
+                                .checked(rule.enabled)
+                                .on_click(move |checked, _, _| {
+                                    send(
+                                        &bridge,
+                                        UiCommand::MutateAlert(AlertMutation::SetEnabled {
+                                            id,
+                                            enabled: *checked,
+                                        }),
+                                    );
                                 }),
-                            )
-                        }),
+                        ),
                 );
-            }
-            card = card.child(conditions);
-            let mut values = div().h_flex().gap_3().items_center();
-            if !rule.condition.uses_cost() {
+            let condition = rule.condition;
+            let bridge = self.bridge.clone();
+            let mut trigger = div().h_flex().flex_wrap().items_center().gap_2().child(
+                Button::new(SharedString::from(format!("alert-kind-{id}")))
+                    .label(alert_condition_label(condition))
+                    .small()
+                    .icon(gpui_kit::assets::IconName::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        AlertCondition::ALL.into_iter().fold(menu, |menu, option| {
+                            let bridge = bridge.clone();
+                            menu.item(
+                                PopupMenuItem::new(alert_condition_label(option))
+                                    .checked(option == condition)
+                                    .on_click(move |_, _, _| {
+                                        send(
+                                            &bridge,
+                                            UiCommand::MutateAlert(AlertMutation::SetCondition {
+                                                id,
+                                                condition: option,
+                                            }),
+                                        );
+                                    }),
+                            )
+                        })
+                    }),
+            );
+            if !condition.uses_cost() {
                 let input = self.settings_bound_input(
                     &format!("alert-threshold:{id}"),
                     &rule.threshold.to_string(),
@@ -1538,66 +1682,242 @@ impl AppView {
                     window,
                     cx,
                 );
-                values = values.child("阈值").child(Input::new(&input).w(px(120.)));
+                trigger = trigger.child(Input::new(&input).small().w(px(112.))).child(
+                    div().text_sm().text_color(rgb(MUTED)).child(
+                        if matches!(
+                            condition,
+                            AlertCondition::DayPctAbove | AlertCondition::DayPctBelow
+                        ) {
+                            "% 时提醒"
+                        } else {
+                            "时提醒"
+                        },
+                    ),
+                );
             } else {
+                trigger = trigger.child(
+                    div().text_sm().text_color(rgb(MUTED)).child(
+                        cost.map(|cost| format!("成本 {cost:.3}"))
+                            .unwrap_or_else(|| "未设置成本，暂不触发".into()),
+                    ),
+                );
+            }
+            card = card.child(trigger);
+            if matches!(
+                condition,
+                AlertCondition::DayPctAbove | AlertCondition::DayPctBelow
+            ) {
                 card = card.child(
                     div()
                         .text_xs()
                         .text_color(rgb(MUTED))
-                        .child("使用已保存的自选成本；没有有效成本时暂停该规则。"),
+                        .child("下跌用负数，例如低于 -5%"),
                 );
             }
-            let input = self.settings_bound_input(
-                &format!("alert-cooldown:{id}"),
-                &rule.cooldown_secs.to_string(),
-                false,
-                window,
-                cx,
+            let expanded = self.alert_settings.expanded.contains(&id);
+            card = card.child(
+                div()
+                    .h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(if rule.one_shot {
+                                "仅提醒一次 · 触发后自动暂停".into()
+                            } else {
+                                format!("重复提醒 · 间隔 {} 秒", rule.cooldown_secs)
+                            }),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("alert-more-{id}")))
+                            .label(if expanded {
+                                "收起设置"
+                            } else {
+                                "更多设置"
+                            })
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.alert_settings.expanded.remove(&id) {
+                                    this.alert_settings.expanded.insert(id);
+                                }
+                                cx.notify();
+                            })),
+                    ),
             );
-            body = body.child(
-                card.child(
-                    values
-                        .child("冷却（秒）")
-                        .child(Input::new(&input).w(px(100.))),
-                ),
+            if expanded {
+                let bridge = self.bridge.clone();
+                let input = self.settings_bound_input(
+                    &format!("alert-cooldown:{id}"),
+                    &rule.cooldown_secs.to_string(),
+                    false,
+                    window,
+                    cx,
+                );
+                card = card.child(
+                    div()
+                        .v_flex()
+                        .gap_3()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            Checkbox::new(SharedString::from(format!("alert-once-{id}")))
+                                .label("仅提醒一次，触发后自动暂停")
+                                .checked(rule.one_shot)
+                                .on_click(move |checked, _, _| {
+                                    send(
+                                        &bridge,
+                                        UiCommand::MutateAlert(AlertMutation::SetOneShot {
+                                            id,
+                                            one_shot: *checked,
+                                        }),
+                                    );
+                                }),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .child("重复提醒间隔")
+                                .child(
+                                    Input::new(&input)
+                                        .small()
+                                        .w(px(88.))
+                                        .disabled(rule.one_shot),
+                                )
+                                .child("秒")
+                                .child(div().flex_1())
+                                .child(
+                                    action_button(
+                                        SharedString::from(format!("alert-delete-{id}")),
+                                        "删除提醒",
+                                        &self.bridge,
+                                        UiCommand::MutateAlert(AlertMutation::Remove(id)),
+                                    )
+                                    .ghost(),
+                                ),
+                        ),
+                );
+            }
+            body = body.child(card);
+        }
+        let history_open = self.alert_settings.history_open;
+        let mut history = div()
+            .v_flex()
+            .gap_3()
+            .p_4()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded_lg()
+            .bg(rgb(PANEL))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Button::new("alert-history")
+                            .label(format!(
+                                "最近触发 · {} 条",
+                                self.snapshot.alert_events.len()
+                            ))
+                            .icon(if history_open {
+                                gpui_kit::assets::IconName::ChevronUp
+                            } else {
+                                gpui_kit::assets::IconName::ChevronDown
+                            })
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.alert_settings.history_open =
+                                    !this.alert_settings.history_open;
+                                cx.notify();
+                            })),
+                    )
+                    .when(
+                        history_open && !self.snapshot.alert_events.is_empty(),
+                        |row| {
+                            row.child(
+                                action_button(
+                                    "alert-clear",
+                                    "清空记录",
+                                    &self.bridge,
+                                    UiCommand::ClearAlertEvents,
+                                )
+                                .ghost(),
+                            )
+                        },
+                    ),
             );
-        }
-        body = body.child(
-            div()
-                .h_flex()
-                .gap_3()
-                .items_center()
-                .child(format!(
-                    "最近提醒（最多 {} 条，本次会话）",
-                    mystocks_domain::ALERT_EVENT_LIMIT
-                ))
-                .child(action_button(
-                    "alert-clear",
-                    "清空记录",
-                    &self.bridge,
-                    UiCommand::ClearAlertEvents,
-                )),
-        );
-        if self.snapshot.alert_events.is_empty() {
-            body = body.child(div().text_sm().text_color(rgb(MUTED)).child("暂无触发记录"));
-        }
-        for event in self.snapshot.alert_events.iter().rev() {
-            let time = chrono::DateTime::from_timestamp_millis(event.triggered_at_ms)
-                .map(|time| {
-                    time.with_timezone(&chrono::Local)
-                        .format("%m-%d %H:%M:%S")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            body = body.child(div().text_sm().child(format!(
-                "#{seq} {time}  {name} {code} · {kind} {threshold:.3} · 当前 {value:.3}",
-                seq = event.sequence,
-                name = event.name,
-                code = event.security.canonical(),
-                kind = event.condition.label(),
-                threshold = event.threshold,
-                value = event.value
+        if history_open {
+            history = history.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                "仅保留本次运行的最近 {} 条记录",
+                mystocks_domain::ALERT_EVENT_LIMIT,
             )));
+            if self.snapshot.alert_events.is_empty() {
+                history =
+                    history.child(div().text_sm().text_color(rgb(MUTED)).child("暂无触发记录"));
+            }
+            for event in self.snapshot.alert_events.iter().rev() {
+                let time = chrono::DateTime::from_timestamp_millis(event.triggered_at_ms)
+                    .map(|time| {
+                        time.with_timezone(&chrono::Local)
+                            .format("%m-%d %H:%M:%S")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                history = history.child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            div()
+                                .h_flex()
+                                .justify_between()
+                                .gap_2()
+                                .text_sm()
+                                .child(format!("{} {}", event.name, event.security.symbol()))
+                                .child(div().text_xs().text_color(rgb(MUTED)).child(time)),
+                        )
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                            "{} {} · 触发时 {}",
+                            alert_condition_label(event.condition),
+                            alert_value(event.condition, event.threshold),
+                            alert_value(event.condition, event.value),
+                        ))),
+                );
+            }
+        }
+        body = body.child(history).child(
+            Button::new("alert-help")
+                .label(if self.alert_settings.help_open {
+                    "收起使用说明"
+                } else {
+                    "提醒如何触发？"
+                })
+                .small()
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.alert_settings.help_open = !this.alert_settings.help_open;
+                    cx.notify();
+                })),
+        );
+        if self.alert_settings.help_open {
+            body = body.child(
+                div().v_flex().gap_2().text_xs().text_color(rgb(MUTED))
+                    .child("数值输入后按回车或移开焦点保存。日涨跌幅可填写负数；成本条件使用自选中已保存的成本。")
+                    .child("提醒为静默记录，可在本页或浮窗查看。行情从不满足变为满足时才记录一次，持续满足不会重复记录。")
+                    .child("首次报价仅建立基线；修改规则、成本或重新连接后重新建立基线。间隔内触发的提醒不会补发。"),
+            );
         }
         body
     }

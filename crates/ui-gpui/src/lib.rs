@@ -101,6 +101,7 @@ struct AppView {
     /// 点击测速后、应用快照更新前的本地回显，避免按钮看上去了无反应。
     probe_notice: Option<String>,
     confirm_watch_delete: Option<String>,
+    alert_settings: settings::AlertSettingsState,
     inputs: BTreeMap<String, Entity<InputState>>,
     settings_input_baselines: BTreeMap<String, String>,
     settings_sliders: BTreeMap<String, Entity<SliderState>>,
@@ -201,6 +202,7 @@ impl AppView {
             last_settings_notice,
             probe_notice: None,
             confirm_watch_delete: None,
+            alert_settings: settings::AlertSettingsState::default(),
             inputs: BTreeMap::new(),
             settings_input_baselines: BTreeMap::new(),
             settings_sliders: BTreeMap::new(),
