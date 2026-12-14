@@ -155,6 +155,16 @@ impl AppView {
             .notice
             .as_ref()
             .map(|notice| notice.sequence);
+        let last_rect = persistent_window_rect(kind, window.bounds());
+        let bounds_subscription = matches!(
+            kind,
+            WindowKind::Floating | WindowKind::Market | WindowKind::Chart
+        )
+        .then(|| {
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.observe_window_bounds(window.bounds(), cx);
+            })
+        });
         let floating_passthrough = snapshot.floating_style.mouse_passthrough;
         let selected_section = if kind == WindowKind::Settings && snapshot.away_summary.is_some() {
             "away"
@@ -195,7 +205,10 @@ impl AppView {
             settings_input_baselines: BTreeMap::new(),
             settings_sliders: BTreeMap::new(),
             settings_slider_baselines: BTreeMap::new(),
-            _subscriptions: vec![subscription, group_search_subscription],
+            _subscriptions: std::iter::once(subscription)
+                .chain(std::iter::once(group_search_subscription))
+                .chain(bounds_subscription)
+                .collect(),
             search,
             new_group,
             market_tab: 0,
@@ -207,7 +220,7 @@ impl AppView {
             sort_desc: true,
             chart_state: charts::ChartState::default(),
             last_quote_age_second: None,
-            last_rect: None,
+            last_rect,
         };
         cx.spawn(async move |this, cx| {
             loop {
@@ -404,6 +417,23 @@ impl AppView {
 
     fn command(&self, command: UiCommand) {
         components::send(&self.bridge, command);
+    }
+
+    fn observe_window_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if windows::privacy_masked(cx) {
+            return;
+        }
+        let Some(rect) = persistent_window_rect(self.kind, bounds) else {
+            return;
+        };
+        if self.last_rect == Some(rect) {
+            return;
+        }
+        self.last_rect = Some(rect);
+        self.command(UiCommand::SaveWindowRect {
+            window: self.kind,
+            rect,
+        });
     }
 
     fn hover_tick(&mut self) {
@@ -686,32 +716,29 @@ impl AppView {
     }
 }
 
+fn persistent_window_rect(kind: WindowKind, bounds: Bounds<Pixels>) -> Option<WindowRect> {
+    if !matches!(
+        kind,
+        WindowKind::Floating | WindowKind::Market | WindowKind::Chart
+    ) {
+        return None;
+    }
+    let mut rect = WindowRect {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+    };
+    if kind == WindowKind::Chart {
+        rect = windows::normalize_chart_rect(rect);
+    }
+    Some(rect)
+}
+
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = window.bounds();
-        if !windows::privacy_masked(cx)
-            && matches!(
-                self.kind,
-                WindowKind::Floating | WindowKind::Market | WindowKind::Chart
-            )
-        {
-            let mut rect = WindowRect {
-                x: bounds.origin.x.into(),
-                y: bounds.origin.y.into(),
-                width: bounds.size.width.into(),
-                height: bounds.size.height.into(),
-            };
-            if self.kind == WindowKind::Chart {
-                rect = windows::normalize_chart_rect(rect);
-            }
-            if self.last_rect.is_some_and(|previous| previous != rect) && !self.dragging {
-                self.command(UiCommand::SaveWindowRect {
-                    window: self.kind,
-                    rect,
-                });
-            }
-            self.last_rect = Some(rect);
-        }
+        self.observe_window_bounds(bounds, cx);
         if self.kind == WindowKind::Floating
             && matches!(
                 self.snapshot.startup,
@@ -741,5 +768,36 @@ impl Render for AppView {
             }
             WindowKind::Update => self.render_update(window, cx).into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::{WindowKind, persistent_window_rect};
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn persistent_window_geometry_tracks_supported_windows_only() {
+        let bounds = Bounds::new(point(px(-120.), px(75.)), size(px(945.), px(595.)));
+        assert_eq!(
+            persistent_window_rect(WindowKind::Floating, bounds),
+            Some(super::WindowRect {
+                x: -120.,
+                y: 75.,
+                width: 945.,
+                height: 595.,
+            })
+        );
+        assert_eq!(
+            persistent_window_rect(WindowKind::Chart, bounds),
+            Some(super::WindowRect {
+                x: -120.,
+                y: 75.,
+                width: 945.,
+                height: 595.,
+            })
+        );
+        assert_eq!(persistent_window_rect(WindowKind::HoverChart, bounds), None);
+        assert_eq!(persistent_window_rect(WindowKind::Settings, bounds), None);
     }
 }

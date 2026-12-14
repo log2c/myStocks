@@ -340,6 +340,12 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
     let filter = std::env::var("MYSTOCKS_RENDER_FILTER").unwrap_or_default();
     for (kind, filename, width, height) in [
         (WindowKind::Floating, "floating.png", 480., 220.),
+        (
+            WindowKind::Floating,
+            "floating-geometry-save.png",
+            480.,
+            220.,
+        ),
         (WindowKind::Market, "market.png", 860., 715.),
         (WindowKind::Market, "market-narrow.png", 860., 715.),
         (WindowKind::Market, "market-enlarged.png", 1032., 858.),
@@ -355,8 +361,9 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         (WindowKind::Settings, "settings-scrollbars.png", 960., 680.),
         (WindowKind::Chart, "chart.png", 810., 510.),
         (WindowKind::Chart, "chart-minimum.png", 540., 340.),
+        (WindowKind::Chart, "chart-geometry-save.png", 810., 510.),
         (WindowKind::Chart, "chart-code-only.png", 860., 580.),
-        (WindowKind::HoverChart, "hover-code-only.png", 540., 400.),
+        (WindowKind::HoverChart, "hover-code-only.png", 540., 340.),
         (WindowKind::Chart, "chart-five-day.png", 860., 580.),
         (WindowKind::Chart, "chart-narrow.png", 800., 620.),
         (WindowKind::Chart, "chart-day-cost-above.png", 1060., 720.),
@@ -368,12 +375,12 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             1060.,
             720.,
         ),
-        (WindowKind::HoverChart, "hover-chart.png", 540., 400.),
+        (WindowKind::HoverChart, "hover-chart.png", 540., 340.),
         (
             WindowKind::HoverChart,
             "hover-ashare-hourly.png",
             540.,
-            400.,
+            340.,
         ),
         (WindowKind::Constituents, "constituents.png", 920., 680.),
     ] {
@@ -634,6 +641,50 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     );
                 }
             })?;
+        }
+        if filename == "floating-geometry-save.png" {
+            cx.update_window(handle, |_, window, cx| {
+                window.resize(size(px(640.), px(280.)));
+                window.bounds_changed(cx);
+            })?;
+            cx.run_until_parked();
+            let mut saved = None;
+            while let Ok(command) = commands.try_recv() {
+                if let UiCommand::SaveWindowRect {
+                    window: WindowKind::Floating,
+                    rect,
+                } = command
+                {
+                    saved = Some(rect);
+                }
+            }
+            assert_eq!(
+                saved.map(|rect| (rect.width, rect.height)),
+                Some((640., 280.)),
+                "a floating window bounds change must emit its final persisted geometry"
+            );
+        }
+        if filename == "chart-geometry-save.png" {
+            cx.update_window(handle, |_, window, cx| {
+                window.resize(size(px(945.), px(595.)));
+                window.bounds_changed(cx);
+            })?;
+            cx.run_until_parked();
+            let mut saved = None;
+            while let Ok(command) = commands.try_recv() {
+                if let UiCommand::SaveWindowRect {
+                    window: WindowKind::Chart,
+                    rect,
+                } = command
+                {
+                    saved = Some(rect);
+                }
+            }
+            assert_eq!(
+                saved.map(|rect| (rect.width, rect.height)),
+                Some((945., 595.)),
+                "a native chart resize must emit its final persisted geometry"
+            );
         }
         if filename == "settings-away.png" {
             cx.update_window(handle, |_, window, cx| {
