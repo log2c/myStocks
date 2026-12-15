@@ -1532,7 +1532,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     commands.try_recv().is_err(),
                     "invalid ordinary input blocks close without partial commands"
                 );
-                for entry in 0..3 {
+                for entry in [0, 2] {
                     cx.update_window(handle, |_, window, cx| {
                         view.update(cx, |view, cx| {
                             view.inputs["network.proxy_port"]
@@ -1546,7 +1546,6 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         });
                         match entry {
                             0 => window.click("window-close", cx),
-                            1 => window.right_click("nav-watchlist", cx),
                             // The system callback uses this method without a Window context.
                             _ => view.update(cx, |view, cx| view.request_close(cx)),
                         }
@@ -1561,6 +1560,13 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     assert!(emitted.iter().any(|command| matches!(command, UiCommand::SetSetting { key, value }
                         if key == "network.proxy_host" && value == &serde_json::json!("close.example"))));
                 }
+                cx.update_window(handle, |_, window, cx| {
+                    window.right_click("nav-watchlist", cx);
+                })?;
+                assert!(
+                    commands.try_recv().is_err(),
+                    "right-click must not close settings"
+                );
                 cx.update_window(handle, |_, window, cx| {
                     view.update(cx, |view, cx| {
                         let mut next = (*view.snapshot).clone();

@@ -626,7 +626,8 @@ impl AppView {
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                    if this.snapshot.floating_style.right_click_close
+                    if this.kind != WindowKind::Settings
+                        && this.snapshot.floating_style.right_click_close
                         && this.press.is_some_and(|press| {
                             (event.position.x - press.x).abs() + (event.position.y - press.y).abs()
                                 < px(5.)
