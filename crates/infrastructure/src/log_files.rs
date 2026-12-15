@@ -18,7 +18,7 @@ impl Default for LogPolicy {
         Self {
             max_file_bytes: 10 * 1024 * 1024,
             max_total_bytes: 100 * 1024 * 1024,
-            retention_days: 14,
+            retention_days: 3,
         }
     }
 }
@@ -218,7 +218,7 @@ mod tests {
         let policy = LogPolicy {
             max_file_bytes: 5,
             max_total_bytes: 10,
-            retention_days: 14,
+            retention_days: 3,
         };
         let mut output = RollingLog::new(directory.path(), policy).unwrap();
         assert!(!old.exists());
