@@ -905,9 +905,7 @@ fn sort_market_rows(
     }
 }
 
-/// 涨跌停池单列：名称后可跟封板形态与成交额，右侧固定现价与涨跌幅两列。
-/// 卡片在双栏布局里只有约 250px，五列表格会把名称挤没，因此成交额折到
-/// 名称下方的小字里，只有现价、涨跌幅保持对齐的定宽列。
+/// 涨跌停池单列：每只股票以卡片展示名称、代码、涨跌幅、现价、成交额和封板形态。
 fn limit_pool_column(
     id: &'static str,
     title: &'static str,
@@ -926,40 +924,13 @@ fn limit_pool_column(
         .gap_1()
         .child(
             div()
-                .h_flex()
                 .flex_shrink_0()
-                .items_center()
-                .gap_2()
                 .pb_1()
                 .border_b_1()
                 .border_color(rgb(BORDER))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(56.))
-                        .truncate()
-                        .text_xs()
-                        .text_color(rgb(color))
-                        .child(format!("{title}·{total}")),
-                )
-                .child(
-                    div()
-                        .w(px(50.))
-                        .flex_shrink_0()
-                        .text_right()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("现价"),
-                )
-                .child(
-                    div()
-                        .w(px(52.))
-                        .flex_shrink_0()
-                        .text_right()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("涨跌幅"),
-                ),
+                .text_xs()
+                .text_color(rgb(color))
+                .child(format!("{title}·{total}")),
         )
         .child(
             div()
@@ -976,64 +947,72 @@ fn limit_pool_column(
                     let bridge = bridge.clone();
                     let code = row.code.clone();
                     let name = row.name.clone();
-                    // 第二行：形态（首板/回封/跌停）+ 成交额，二者都缺时不占行高。
-                    // 第二行：形态与成交额；两者都缺时不额外占行高。
-                    let mut detail = row.streak.clone();
-                    if let Some(turnover) = row.turnover {
-                        if !detail.is_empty() {
-                            detail.push_str(" · ");
-                        }
-                        detail.push_str(&compact_amount(turnover));
-                    }
                     div()
                         .id((id, index))
                         .test_support()
-                        .h_flex()
-                        .items_center()
-                        .min_h(px(26.))
-                        .py(px(3.))
-                        .gap_2()
-                        .border_b_1()
+                        .v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
                         .border_color(rgb(BORDER))
                         .cursor_pointer()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .v_flex()
-                                .child(div().min_w_0().truncate().child(market_text(&row.name)))
-                                .when(!detail.is_empty(), |this| {
-                                    this.child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(10.))
-                                            .text_color(rgb(if row.reopened {
-                                                color
-                                            } else {
-                                                MUTED
-                                            }))
-                                            .child(detail),
-                                    )
-                                }),
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .child(market_text(&row.name)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(price_color(row.pct))
+                                        .whitespace_nowrap()
+                                        .child(percent(row.pct)),
+                                ),
                         )
                         .child(
                             div()
-                                .w(px(50.))
-                                .flex_shrink_0()
-                                .text_right()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
                                 .text_xs()
-                                .child(number(row.price, 2)),
+                                .text_color(rgb(MUTED))
+                                .child(row.code.clone())
+                                .child(format!("现价 {}", number(row.price, 2))),
                         )
                         .child(
                             div()
-                                .w(px(52.))
-                                .flex_shrink_0()
-                                .text_right()
-                                .text_xs()
-                                .text_color(price_color(row.pct))
-                                .whitespace_nowrap()
-                                .child(percent(row.pct)),
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_size(px(10.))
+                                .text_color(rgb(MUTED))
+                                .child(format!(
+                                    "成交额 {}",
+                                    row.turnover
+                                        .map(compact_amount)
+                                        .unwrap_or_else(|| "—".into())
+                                ))
+                                .child(
+                                    div()
+                                        .text_color(rgb(if row.reopened { color } else { MUTED }))
+                                        .child(if row.streak.is_empty() {
+                                            "—".into()
+                                        } else {
+                                            row.streak.clone()
+                                        }),
+                                ),
                         )
                         .on_click(move |_, _, _| {
                             send(
@@ -1050,7 +1029,7 @@ fn limit_pool_column(
         )
 }
 
-/// 池行第二行的成交额：只有 ≈90px，亿级只保留一位小数。
+/// 涨跌停池卡片中的成交额：亿级保留一位小数，万级取整。
 fn compact_amount(value: f64) -> String {
     if !value.is_finite() {
         return "—".into();
