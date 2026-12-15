@@ -410,7 +410,20 @@ impl AppView {
                             )
                             .when(chart.period == period, |button| button.primary())
                         }),
-                    ),
+                    )
+                    .when(!chart.period.is_timeline(), |toolbar| {
+                        toolbar.child(
+                            div()
+                                .id("chart-latest-label")
+                                .flex_1()
+                                .min_w_0()
+                                .text_right()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .truncate()
+                                .child(chart_latest_label(&chart)),
+                        )
+                    }),
             )
             .when(chart.period.is_timeline(), |this| {
                 this.child(chart_summary(&chart, compact))
@@ -712,6 +725,18 @@ fn chart_change_color(chart: &ChartView, change: Option<f64>) -> Hsla {
         _ => chart.style.foreground,
     })
     .into()
+}
+
+fn chart_latest_label(chart: &ChartView) -> String {
+    format!(
+        "最新{} · {}",
+        chart_period_labels(chart.period).0,
+        chart
+            .candles
+            .last()
+            .map(|bar| chart_text(&bar.label))
+            .unwrap_or_else(|| "—".into())
+    )
 }
 
 fn chart_metrics(values: Vec<(&'static str, String)>) -> Div {
