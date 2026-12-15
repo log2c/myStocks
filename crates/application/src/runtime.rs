@@ -2153,12 +2153,15 @@ impl Runtime {
                 }
             }
             mutation => {
+                let cost_changed = matches!(mutation, WatchMutation::SetCost { .. });
                 let mut candidate = self.draft_watchlist.clone();
                 apply_watch_mutation(&mut candidate, &mutation)?;
                 self.draft_watchlist = candidate;
                 self.watch_draft_revision = self.watch_draft_revision.wrapping_add(1);
                 if !self.state.visibility.settings {
                     self.save_watchlist();
+                } else if cost_changed {
+                    self.settings_notice("价格修改尚未保存，请点击“保存自选”保存。".into(), false);
                 }
             }
         }

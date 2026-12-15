@@ -1803,6 +1803,33 @@ async fn bulk_group_members_are_atomic_ordered_and_remain_manual() {
 }
 
 #[tokio::test]
+async fn watchlist_cost_edits_notice_that_explicit_save_is_required() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    mutate(
+        &bridge,
+        WatchMutation::SetCost {
+            code: "600519".into(),
+            cost: Some(123.45),
+        },
+    )
+    .await;
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.message.contains("保存自选"))
+    })
+    .await;
+    let notice = snapshot.settings.notice.as_ref().unwrap();
+    assert!(!notice.is_error);
+    assert_eq!(notice.message, "价格修改尚未保存，请点击“保存自选”保存。");
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
 async fn incremental_members_apply_to_latest_draft_keep_candidate_order_and_allow_shared_members() {
     let mock = Mock::new();
     let (bridge, task) = ready(&mock, true).await;
@@ -1857,6 +1884,24 @@ async fn incremental_members_apply_to_latest_draft_keep_candidate_order_and_allo
         },
     )
     .await;
+    mutate(
+        &bridge,
+        WatchMutation::MoveGroupMember {
+            group: "A".into(),
+            code: "600519".into(),
+            delta: i32::MAX,
+        },
+    )
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::MoveGroupMember {
+            group: "A".into(),
+            code: "600519".into(),
+            delta: i32::MIN,
+        },
+    )
+    .await;
     let expected: Vec<_> = ["600519", "300750", "000001"]
         .iter()
         .map(|code| entry(code).code)
@@ -1884,24 +1929,6 @@ async fn incremental_members_apply_to_latest_draft_keep_candidate_order_and_allo
     wait_for(&bridge, |snapshot| !snapshot.settings.dirty).await;
     let held = mock.hold_watch_save();
     mutate(
-    mutate(
-        &bridge,
-        WatchMutation::MoveGroupMember {
-            group: "A".into(),
-            code: "600519".into(),
-            delta: i32::MAX,
-        },
-    )
-    .await;
-    mutate(
-        &bridge,
-        WatchMutation::MoveGroupMember {
-            group: "A".into(),
-            code: "600519".into(),
-            delta: i32::MIN,
-        },
-    )
-    .await;
         &bridge,
         WatchMutation::SetGroupMember {
             group: "A".into(),
