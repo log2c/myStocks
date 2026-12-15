@@ -17,6 +17,7 @@ pub const APPLY_UPDATE_ARGUMENT: &str = "--apply-update";
 pub const UPDATE_STAGING_ARGUMENT: &str = "--update-staging";
 pub const UPDATE_TARGET_ARGUMENT: &str = "--update-target";
 pub const UPDATE_PARENT_PID_ARGUMENT: &str = "--update-parent-pid";
+pub const UPDATE_WORKING_DIR_ARGUMENT: &str = "--update-working-dir";
 pub const UPDATE_LAUNCH_ARGUMENTS_MARKER: &str = "--update-launch-args";
 
 #[derive(Clone, Debug)]
@@ -26,6 +27,9 @@ pub struct UpdateRestart {
     pub target_bundle: PathBuf,
     pub parent_pid: u32,
     pub launch_args: Vec<OsString>,
+    /// Original application working directory. The helper runs from the
+    /// target's parent directory so Windows can rename the target directory.
+    pub working_dir: Option<PathBuf>,
 }
 
 /// Return the installed application bundle containing an executable.
@@ -156,6 +160,7 @@ pub fn prepare_update_restart(
         target_bundle,
         parent_pid: std::process::id(),
         launch_args: launch_args.to_vec(),
+        working_dir: std::env::current_dir().ok(),
     })
 }
 
@@ -163,15 +168,26 @@ pub fn prepare_update_restart(
 /// using the target bundle and exit promptly after this returns successfully.
 pub fn spawn_update_restart(request: &UpdateRestart) -> Result<Child> {
     request.validate()?;
+    let helper_working_dir = request
+        .target_bundle
+        .parent()
+        .filter(|directory| directory.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
     let mut command = Command::new(&request.helper_path);
     command
+        .current_dir(helper_working_dir)
         .arg(APPLY_UPDATE_ARGUMENT)
         .arg(UPDATE_STAGING_ARGUMENT)
         .arg(&request.staged_bundle)
         .arg(UPDATE_TARGET_ARGUMENT)
         .arg(&request.target_bundle)
         .arg(UPDATE_PARENT_PID_ARGUMENT)
-        .arg(request.parent_pid.to_string())
+        .arg(request.parent_pid.to_string());
+    if let Some(working_dir) = &request.working_dir {
+        command.arg(UPDATE_WORKING_DIR_ARGUMENT).arg(working_dir);
+    }
+    command
         .arg(UPDATE_LAUNCH_ARGUMENTS_MARKER)
         .args(&request.launch_args)
         .stdin(Stdio::null())
@@ -272,6 +288,7 @@ pub struct UpdateApplyRequest {
     pub target_bundle: PathBuf,
     pub parent_pid: u32,
     pub launch_args: Vec<OsString>,
+    pub working_dir: Option<PathBuf>,
 }
 
 /// Apply a staged bundle after the old process exits, then launch the new
@@ -310,6 +327,11 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
             "update helper cannot wait for itself",
         ));
     }
+    // A Windows process with its current directory inside the target bundle
+    // prevents that directory from being renamed. Leave the target before
+    // waiting for the old application to exit and replacing it.
+    std::env::set_current_dir(&target_parent)
+        .map_err(|error| Error::io("leave target bundle working directory", error))?;
     wait_for_parent(request.parent_pid)?;
     let backup = unique_sibling(&target, "backup")?;
     let had_target = std::fs::symlink_metadata(&target).is_ok();
@@ -347,12 +369,16 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
             return Err(Error::unsupported("application bundle updates"));
         }
     };
-    let launch = Command::new(&executable)
+    let mut launch_command = Command::new(&executable);
+    launch_command
         .args(&request.launch_args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    if let Some(working_dir) = request.working_dir.as_ref().filter(|path| path.is_dir()) {
+        launch_command.current_dir(working_dir);
+    }
+    let launch = launch_command.spawn();
     let child = match launch {
         Ok(child) => child,
         Err(error) => {
@@ -720,6 +746,7 @@ mod tests {
             target_bundle: target.clone(),
             parent_pid: 0,
             launch_args: vec![],
+            working_dir: None,
         };
         assert!(apply_update_and_restart(&nested_request).is_err());
 
@@ -730,6 +757,7 @@ mod tests {
             target_bundle: target,
             parent_pid: std::process::id(),
             launch_args: vec![],
+            working_dir: None,
         };
         assert!(apply_update_and_restart(&self_parent).is_err());
     }
@@ -782,6 +810,7 @@ mod tests {
             target_bundle: target.clone(),
             parent_pid,
             launch_args: vec![],
+            working_dir: None,
         })
         .unwrap();
         assert!(child.wait().unwrap().success());
@@ -811,5 +840,80 @@ mod tests {
         assert!(ticket.try_recv().unwrap().is_err());
         assert!(ticket.is_finished());
         assert!(ticket.try_recv().is_none());
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn update_apply_child_entry() {
+        let Some(root) = std::env::var_os("MYSTOCKS_UPDATE_APPLY_CHILD_ROOT").map(PathBuf::from)
+        else {
+            return;
+        };
+        let target_name = if cfg!(windows) {
+            "MyStocks"
+        } else {
+            "MyStocks.app"
+        };
+        let target = root.join(target_name);
+        let staged = root.join(".mystocks-update-test").join(target_name);
+        let mut child = apply_update_and_restart(&UpdateApplyRequest {
+            staged_bundle: staged,
+            target_bundle: target,
+            parent_pid: 0,
+            launch_args: vec![],
+            working_dir: Some(root),
+        })
+        .expect("update apply from a target working directory must succeed");
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn update_apply_releases_target_working_directory_before_rename() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (target_name, executable_rel, source_executable) = (
+            "MyStocks",
+            "MyStocks.exe",
+            std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                .join("System32")
+                .join("whoami.exe"),
+        );
+        #[cfg(target_os = "macos")]
+        let (target_name, executable_rel, source_executable) = (
+            "MyStocks.app",
+            "Contents/MacOS/MyStocks",
+            PathBuf::from("/usr/bin/true"),
+        );
+        let target = root.path().join(target_name);
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("old.txt"), b"old").unwrap();
+        let staged_parent = root.path().join(".mystocks-update-test");
+        let staged = staged_parent.join(target_name);
+        let staged_executable = staged.join(executable_rel);
+        std::fs::create_dir_all(staged_executable.parent().unwrap()).unwrap();
+        std::fs::copy(&source_executable, &staged_executable).unwrap();
+        std::fs::write(staged.join("new.txt"), b"new").unwrap();
+
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::update_apply_child_entry"),
+                "--nocapture",
+            ])
+            .current_dir(&target)
+            .env("MYSTOCKS_UPDATE_APPLY_CHILD_ROOT", root.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read(target.join("new.txt")).unwrap(), b"new");
+        assert!(!target.join("old.txt").exists());
+        assert!(target.join(executable_rel).is_file());
+        assert!(!staged_parent.exists());
     }
 }

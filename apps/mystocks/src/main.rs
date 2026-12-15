@@ -87,8 +87,8 @@ fn schedule_update_helper_cleanup() {
 fn apply_update_helper(arguments: &[OsString]) -> Result<()> {
     use mystocks_platform::system::{
         APPLY_UPDATE_ARGUMENT, UPDATE_LAUNCH_ARGUMENTS_MARKER, UPDATE_PARENT_PID_ARGUMENT,
-        UPDATE_STAGING_ARGUMENT, UPDATE_TARGET_ARGUMENT, UpdateApplyRequest,
-        apply_update_and_restart,
+        UPDATE_STAGING_ARGUMENT, UPDATE_TARGET_ARGUMENT, UPDATE_WORKING_DIR_ARGUMENT,
+        UpdateApplyRequest, apply_update_and_restart,
     };
     let value_after = |name: &str| {
         arguments
@@ -108,6 +108,7 @@ fn apply_update_helper(arguments: &[OsString]) -> Result<()> {
         .to_string_lossy()
         .parse::<u32>()
         .context("更新 helper 父进程无效")?;
+    let working_dir = value_after(UPDATE_WORKING_DIR_ARGUMENT).map(PathBuf::from);
     let marker = arguments
         .iter()
         .position(|argument| argument == std::ffi::OsStr::new(UPDATE_LAUNCH_ARGUMENTS_MARKER))
@@ -124,6 +125,7 @@ fn apply_update_helper(arguments: &[OsString]) -> Result<()> {
         target_bundle: target_bundle.clone(),
         parent_pid,
         launch_args: launch_args.clone(),
+        working_dir: working_dir.clone(),
     };
     match apply_update_and_restart(&request) {
         Ok(_) => Ok(()),
@@ -134,12 +136,16 @@ fn apply_update_helper(arguments: &[OsString]) -> Result<()> {
             if let Ok(executable) =
                 mystocks_platform::system::application_bundle_executable(&target_bundle)
             {
-                let _ = std::process::Command::new(executable)
+                let mut command = std::process::Command::new(executable);
+                command
                     .args(&launch_args)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+                    .stderr(std::process::Stdio::null());
+                if let Some(directory) = working_dir.as_ref().filter(|path| path.is_dir()) {
+                    command.current_dir(directory);
+                }
+                let _ = command.spawn();
             }
             Err(anyhow::anyhow!(error.to_string()))
         }
