@@ -119,7 +119,24 @@ struct AppView {
     sort_desc: bool,
     chart_state: charts::ChartState,
     last_quote_age_second: Option<i64>,
+    last_bounds: Bounds<Pixels>,
     last_rect: Option<WindowRect>,
+    last_display: String,
+}
+
+#[derive(Clone, PartialEq)]
+struct GeometryDisplay {
+    uuid: String,
+    visible: Bounds<Pixels>,
+}
+
+fn current_geometry_display(window: &Window, cx: &App) -> Option<GeometryDisplay> {
+    let display = window.display(cx)?;
+    let uuid = display.uuid().ok()?.to_string();
+    Some(GeometryDisplay {
+        uuid,
+        visible: display.visible_bounds(),
+    })
 }
 
 impl AppView {
@@ -156,14 +173,19 @@ impl AppView {
             .notice
             .as_ref()
             .map(|notice| notice.sequence);
-        let last_rect = persistent_window_rect(kind, window.bounds());
+        let initial_bounds = window.bounds();
+        let display = current_geometry_display(window, cx);
+        let geometry = persistent_window_rect(kind, initial_bounds, display.as_ref());
+        let last_rect = geometry.as_ref().map(|(rect, _)| *rect);
+        let last_display = geometry.map(|(_, display)| display).unwrap_or_default();
         let bounds_subscription = matches!(
             kind,
             WindowKind::Floating | WindowKind::Market | WindowKind::Chart
         )
         .then(|| {
             cx.observe_window_bounds(window, |this, window, cx| {
-                this.observe_window_bounds(window.bounds(), cx);
+                let display = current_geometry_display(window, cx);
+                this.observe_window_bounds(window.bounds(), display, cx);
             })
         });
         let floating_passthrough = snapshot.floating_style.mouse_passthrough;
@@ -222,7 +244,9 @@ impl AppView {
             sort_desc: true,
             chart_state: charts::ChartState::default(),
             last_quote_age_second: None,
+            last_bounds: initial_bounds,
             last_rect,
+            last_display,
         };
         cx.spawn(async move |this, cx| {
             loop {
@@ -421,20 +445,29 @@ impl AppView {
         components::send(&self.bridge, command);
     }
 
-    fn observe_window_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn observe_window_bounds(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        display: Option<GeometryDisplay>,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_bounds = bounds;
         if windows::privacy_masked(cx) {
             return;
         }
-        let Some(rect) = persistent_window_rect(self.kind, bounds) else {
+        let Some((rect, display)) = persistent_window_rect(self.kind, bounds, display.as_ref())
+        else {
             return;
         };
-        if self.last_rect == Some(rect) {
+        if self.last_rect == Some(rect) && self.last_display == display {
             return;
         }
         self.last_rect = Some(rect);
+        self.last_display = display.clone();
         self.command(UiCommand::SaveWindowRect {
             window: self.kind,
             rect,
+            display,
         });
     }
 
@@ -739,29 +772,44 @@ fn format_speed(bytes_per_second: u64) -> String {
     format!("{}/s", format_megabytes(bytes_per_second))
 }
 
-fn persistent_window_rect(kind: WindowKind, bounds: Bounds<Pixels>) -> Option<WindowRect> {
+fn persistent_window_rect(
+    kind: WindowKind,
+    bounds: Bounds<Pixels>,
+    display: Option<&GeometryDisplay>,
+) -> Option<(WindowRect, String)> {
     if !matches!(
         kind,
         WindowKind::Floating | WindowKind::Market | WindowKind::Chart
     ) {
         return None;
     }
+    let (x, y, display_uuid) = match display {
+        Some(display) if !display.uuid.is_empty() => (
+            bounds.origin.x - display.visible.origin.x,
+            bounds.origin.y - display.visible.origin.y,
+            display.uuid.clone(),
+        ),
+        _ => (bounds.origin.x, bounds.origin.y, String::new()),
+    };
     let mut rect = WindowRect {
-        x: bounds.origin.x.into(),
-        y: bounds.origin.y.into(),
+        x: x.into(),
+        y: y.into(),
         width: bounds.size.width.into(),
         height: bounds.size.height.into(),
     };
     if kind == WindowKind::Chart {
         rect = windows::normalize_chart_rect(rect);
     }
-    Some(rect)
+    Some((rect, display_uuid))
 }
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = window.bounds();
-        self.observe_window_bounds(bounds, cx);
+        if bounds != self.last_bounds {
+            let display = current_geometry_display(window, cx);
+            self.observe_window_bounds(bounds, display, cx);
+        }
         if self.kind == WindowKind::Floating
             && matches!(
                 self.snapshot.startup,
@@ -817,24 +865,71 @@ mod geometry_tests {
     fn persistent_window_geometry_tracks_supported_windows_only() {
         let bounds = Bounds::new(point(px(-120.), px(75.)), size(px(945.), px(595.)));
         assert_eq!(
-            persistent_window_rect(WindowKind::Floating, bounds),
-            Some(super::WindowRect {
-                x: -120.,
-                y: 75.,
-                width: 945.,
-                height: 595.,
-            })
+            persistent_window_rect(WindowKind::Floating, bounds, None),
+            Some((
+                super::WindowRect {
+                    x: -120.,
+                    y: 75.,
+                    width: 945.,
+                    height: 595.,
+                },
+                String::new(),
+            ))
         );
         assert_eq!(
-            persistent_window_rect(WindowKind::Chart, bounds),
-            Some(super::WindowRect {
-                x: -120.,
-                y: 75.,
-                width: 945.,
-                height: 595.,
-            })
+            persistent_window_rect(WindowKind::Chart, bounds, None),
+            Some((
+                super::WindowRect {
+                    x: -120.,
+                    y: 75.,
+                    width: 945.,
+                    height: 595.,
+                },
+                String::new(),
+            ))
         );
-        assert_eq!(persistent_window_rect(WindowKind::HoverChart, bounds), None);
-        assert_eq!(persistent_window_rect(WindowKind::Settings, bounds), None);
+        assert_eq!(
+            persistent_window_rect(WindowKind::HoverChart, bounds, None),
+            None
+        );
+        assert_eq!(
+            persistent_window_rect(WindowKind::Settings, bounds, None),
+            None
+        );
+    }
+
+    #[test]
+    fn persistent_window_geometry_is_relative_to_display_work_area() {
+        let display = super::GeometryDisplay {
+            uuid: "display-a".into(),
+            visible: Bounds::new(point(px(100.), px(50.)), size(px(1920.), px(1040.))),
+        };
+        let bounds = Bounds::new(point(px(220.), px(125.)), size(px(945.), px(595.)));
+        for kind in [WindowKind::Floating, WindowKind::Chart] {
+            assert_eq!(
+                persistent_window_rect(kind, bounds, Some(&display)),
+                Some((
+                    super::WindowRect {
+                        x: 120.,
+                        y: 75.,
+                        width: 945.,
+                        height: 595.,
+                    },
+                    "display-a".into(),
+                ))
+            );
+        }
+        assert_eq!(
+            persistent_window_rect(WindowKind::Market, bounds, Some(&display)),
+            Some((
+                super::WindowRect {
+                    x: 120.,
+                    y: 75.,
+                    width: 945.,
+                    height: 595.,
+                },
+                "display-a".into(),
+            ))
+        );
     }
 }

@@ -520,9 +520,15 @@ pub struct AppSnapshot {
     pub floating_style: FloatingStyle,
     pub committed_settings: Vec<SettingsSection>,
     pub floating_rect: Option<WindowRect>,
+    #[serde(default)]
+    pub floating_display: String,
     pub position_reset_revision: u64,
     pub market_rect: Option<WindowRect>,
+    #[serde(default)]
+    pub market_display: String,
     pub chart_rect: Option<WindowRect>,
+    #[serde(default)]
+    pub chart_display: String,
     pub market: MarketView,
     pub chart: ChartView,
     pub hover_chart: ChartView,
@@ -637,6 +643,8 @@ pub enum UiCommand {
     SaveWindowRect {
         window: WindowKind,
         rect: WindowRect,
+        #[serde(default)]
+        display: String,
     },
     ResetPosition,
     SelectGroup(String),

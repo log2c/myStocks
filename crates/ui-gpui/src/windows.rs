@@ -522,6 +522,8 @@ impl UiRuntime {
             None
         };
         let options = options(kind, &snapshot, hover_anchor, cx);
+        let initial_bounds = options.window_bounds.map(|bounds| bounds.get_bounds());
+        let initial_display = options.display_id;
         let pending = gpui_kit::open_window(options, cx, move |window, cx| {
             // Never show/apply here: GPUI construction can complete after a
             // privacy toggle. AppKit's bottom-level apply can order a window in.
@@ -564,8 +566,15 @@ impl UiRuntime {
                                 );
                                 let thread = this.thread.as_ref();
                                 let reading = view.read(cx).reading;
-                                let _ = handle.update(cx, |_, window, _| {
+                                let _ = handle.update(cx, |_, window, cx| {
                                     apply_native(window, kind, &this.snapshot, reading, thread);
+                                    apply_initial_placement(
+                                        window,
+                                        initial_display,
+                                        initial_bounds,
+                                        thread,
+                                    );
+                                    window.bounds_changed(cx);
                                     set_native_visibility(window, kind, true, activate, thread);
                                 });
                             }
@@ -958,80 +967,100 @@ fn options(
         WindowKind::Constituents => (920., 680.),
         WindowKind::Update => (620., 520.),
     };
-    let saved = match kind {
+    let (saved_rect, saved_display) = match kind {
         // The startup splash is intentionally compact; the floating window
         // resizes to its saved/content bounds once startup finishes.
-        WindowKind::Floating if starting => None,
-        WindowKind::Floating => snapshot.floating_rect,
-        WindowKind::Market => snapshot.market_rect,
-        WindowKind::Chart => snapshot.chart_rect,
-        _ => None,
+        WindowKind::Floating => (snapshot.floating_rect, snapshot.floating_display.as_str()),
+        WindowKind::Market => (snapshot.market_rect, snapshot.market_display.as_str()),
+        WindowKind::Chart => (snapshot.chart_rect, snapshot.chart_display.as_str()),
+        _ => (None, ""),
     };
+    let primary = cx.primary_display();
+    let mut displays = cx
+        .displays()
+        .into_iter()
+        .map(display_geometry)
+        .collect::<Vec<_>>();
+    if displays.is_empty()
+        && let Some(display) = primary.as_ref()
+    {
+        displays.push(display_geometry(display.clone()));
+    }
+    let active_id = cx.active_display().map(|display| display.id());
+    let primary_id = primary.as_ref().map(|display| display.id());
+    let display_rects = displays
+        .iter()
+        .map(|display| (display.id, display.bounds))
+        .collect::<Vec<_>>();
+    let mut known_display = hover_anchor.map(|(_, id)| id);
+    let saved = saved_rect.filter(valid_rect).map(|rect| {
+        let (bounds, resolved_display) =
+            saved_window_bounds(kind, rect, saved_display, &displays, active_id, primary_id);
+        if known_display.is_none() {
+            known_display = resolved_display;
+        }
+        bounds
+    });
     let mut bounds = if kind == WindowKind::Floating && starting {
         // Keep the user's saved origin for the compact splash so finishing
         // startup does not overwrite the floating window position.
         let compact = size(px(width), px(height));
-        match snapshot.floating_rect.filter(valid_rect) {
-            Some(rect) => Bounds::new(point(px(rect.x), px(rect.y)), compact),
+        match saved {
+            Some(saved) => Bounds::new(saved.origin, compact),
             None => Bounds::centered(None, compact, cx),
         }
     } else {
-        saved
-            .filter(valid_rect)
-            .map(|rect| {
-                if kind == WindowKind::Chart {
-                    normalize_chart_rect(rect)
-                } else if kind == WindowKind::Market {
-                    normalize_market_rect(rect)
-                } else {
-                    rect
-                }
-            })
-            .map(|r| Bounds::new(point(px(r.x), px(r.y)), size(px(r.width), px(r.height))))
-            .unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx))
+        saved.unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx))
     };
     // Read the live anchor/display together. Snapshot geometry is only a fallback
     // when the floating handle or its display could not be read.
     let hover_anchor = hover_anchor.filter(|_| kind == WindowKind::HoverChart);
     let anchor = if kind == WindowKind::HoverChart {
-        hover_anchor.map(|(bounds, _)| bounds).or_else(|| {
-            let rect = match snapshot.hover_chart_source {
-                Some(WindowKind::Market) => snapshot.market_rect,
-                _ => snapshot.floating_rect,
+        if let Some((bounds, _)) = hover_anchor {
+            Some(bounds)
+        } else {
+            let (rect, display_uuid, source_kind) = match snapshot.hover_chart_source {
+                Some(WindowKind::Market) => (
+                    snapshot.market_rect,
+                    snapshot.market_display.as_str(),
+                    WindowKind::Market,
+                ),
+                _ => (
+                    snapshot.floating_rect,
+                    snapshot.floating_display.as_str(),
+                    WindowKind::Floating,
+                ),
             };
             rect.filter(valid_rect).map(|rect| {
-                Bounds::new(
-                    point(px(rect.x), px(rect.y)),
-                    size(px(rect.width), px(rect.height)),
-                )
+                let (anchor, resolved_display) = saved_window_bounds(
+                    source_kind,
+                    rect,
+                    display_uuid,
+                    &displays,
+                    active_id,
+                    primary_id,
+                );
+                if known_display.is_none() {
+                    known_display = resolved_display;
+                }
+                anchor
             })
-        })
+        }
     } else {
         None
     };
-    let mut displays = cx.displays();
-    let primary = cx.primary_display();
-    if displays.is_empty()
-        && let Some(display) = primary.as_ref()
-    {
-        displays.push(display.clone());
-    }
-    let display_rects = displays
-        .iter()
-        .map(|display| (display.id(), display.bounds()))
-        .collect::<Vec<_>>();
     let display_id = select_display_rect(
         anchor.unwrap_or(bounds),
         &display_rects,
-        hover_anchor.map(|(_, id)| id),
-        cx.active_display().map(|display| display.id()),
-        primary.map(|display| display.id()),
+        known_display,
+        active_id,
+        primary_id,
     );
     if let Some(display) = displays
         .iter()
-        .find(|display| Some(display.id()) == display_id)
+        .find(|display| Some(display.id) == display_id)
     {
-        let available = display.visible_bounds();
+        let available = display.visible;
         if matches!(kind, WindowKind::Chart | WindowKind::HoverChart) {
             bounds.size = chart_size_for_display(kind, bounds.size, available.size);
             bounds = match anchor {
@@ -1059,7 +1088,10 @@ fn options(
         } else if kind == WindowKind::Settings {
             Some(size(px(SETTINGS_MIN_SIZE.0), px(SETTINGS_MIN_SIZE.1)))
         } else if kind == WindowKind::HoverChart {
-            Some(size(px(HOVER_CHART_SIZE.0), px(HOVER_CHART_SIZE.1)))
+            Some(size(
+                px(HOVER_CHART_MIN_WIDTH),
+                px(HOVER_CHART_MIN_WIDTH * CHART_WINDOW_RATIO.1 / CHART_WINDOW_RATIO.0),
+            ))
         } else {
             (kind == WindowKind::Chart)
                 .then(|| size(px(CHART_WINDOW_MIN_SIZE.0), px(CHART_WINDOW_MIN_SIZE.1)))
@@ -1087,6 +1119,70 @@ fn options(
         is_resizable: !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
         ..Default::default()
     }
+}
+
+#[derive(Clone)]
+struct DisplayGeometry {
+    id: DisplayId,
+    uuid: String,
+    bounds: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+}
+
+fn display_geometry(display: std::rc::Rc<dyn PlatformDisplay>) -> DisplayGeometry {
+    DisplayGeometry {
+        id: display.id(),
+        uuid: display
+            .uuid()
+            .ok()
+            .map(|uuid| uuid.to_string())
+            .unwrap_or_default(),
+        bounds: display.bounds(),
+        visible: display.visible_bounds(),
+    }
+}
+
+fn saved_window_bounds(
+    kind: WindowKind,
+    rect: WindowRect,
+    display_uuid: &str,
+    displays: &[DisplayGeometry],
+    active: Option<DisplayId>,
+    primary: Option<DisplayId>,
+) -> (Bounds<Pixels>, Option<DisplayId>) {
+    let rect = if kind == WindowKind::Chart {
+        normalize_chart_rect(rect)
+    } else if kind == WindowKind::Market {
+        normalize_market_rect(rect)
+    } else {
+        rect
+    };
+    let uuid = display_uuid.trim();
+    if !uuid.is_empty() {
+        let display = displays
+            .iter()
+            .find(|display| display.uuid == uuid)
+            .or_else(|| displays.iter().find(|display| Some(display.id) == active))
+            .or_else(|| displays.iter().find(|display| Some(display.id) == primary))
+            .or_else(|| displays.first());
+        if let Some(display) = display {
+            let origin = point(
+                display.visible.origin.x + px(rect.x),
+                display.visible.origin.y + px(rect.y),
+            );
+            return (
+                Bounds::new(origin, size(px(rect.width), px(rect.height))),
+                Some(display.id),
+            );
+        }
+    }
+    (
+        Bounds::new(
+            point(px(rect.x), px(rect.y)),
+            size(px(rect.width), px(rect.height)),
+        ),
+        None,
+    )
 }
 
 pub(crate) fn normalize_chart_rect(mut rect: WindowRect) -> WindowRect {
@@ -1145,13 +1241,32 @@ fn settings_size_for_display(requested: Size<Pixels>, available: Size<Pixels>) -
     size(px(width as f32), px(height as f32))
 }
 
+const HOVER_CHART_MIN_WIDTH: f32 = 360.;
+const HOVER_WINDOW_MARGIN: f32 = 16.;
+
+fn hover_size_for_display(available: Size<Pixels>) -> Size<Pixels> {
+    let available_width: f32 = available.width.into();
+    let available_height: f32 = available.height.into();
+    let minimum_height = HOVER_CHART_MIN_WIDTH * CHART_WINDOW_RATIO.1 / CHART_WINDOW_RATIO.0;
+    let maximum_width = (available_width - HOVER_WINDOW_MARGIN).max(HOVER_CHART_MIN_WIDTH);
+    let maximum_height = (available_height - HOVER_WINDOW_MARGIN).max(minimum_height);
+    let fitting_width =
+        maximum_width.min(maximum_height * CHART_WINDOW_RATIO.0 / CHART_WINDOW_RATIO.1);
+    let width = HOVER_CHART_SIZE
+        .0
+        .min(fitting_width)
+        .max(HOVER_CHART_MIN_WIDTH);
+    let height = width * CHART_WINDOW_RATIO.1 / CHART_WINDOW_RATIO.0;
+    size(px(width), px(height))
+}
+
 fn chart_size_for_display(
     kind: WindowKind,
     requested: Size<Pixels>,
     available: Size<Pixels>,
 ) -> Size<Pixels> {
     if kind == WindowKind::HoverChart {
-        return size(px(HOVER_CHART_SIZE.0), px(HOVER_CHART_SIZE.1));
+        return hover_size_for_display(available);
     }
     let available_width: f32 = available.width.into();
     let available_height: f32 = available.height.into();
@@ -1379,13 +1494,14 @@ fn apply_native_settings(
     {
         tracing::warn!(%error, ?kind, "native chart size constraints failed");
     }
-    // 悬浮预览固定为 HOVER_CHART_SIZE；27:17 约束会把它钉在最小高度上。
+    // Keep the custom frame subclass/aspect policy for the transparent hover
+    // window, but allow it to shrink on small logical work areas.
     if kind == WindowKind::HoverChart
         && let Err(error) = native_window.set_size_constraints(
-            HOVER_CHART_SIZE.0,
-            HOVER_CHART_SIZE.1,
-            HOVER_CHART_SIZE.0,
-            HOVER_CHART_SIZE.1,
+            HOVER_CHART_MIN_WIDTH,
+            HOVER_CHART_MIN_WIDTH * CHART_WINDOW_RATIO.1 / CHART_WINDOW_RATIO.0,
+            CHART_WINDOW_RATIO.0,
+            CHART_WINDOW_RATIO.1,
         )
     {
         tracing::warn!(%error, ?kind, "native hover chart size constraints failed");
@@ -1408,6 +1524,39 @@ pub(crate) fn start_window_drag(window: &mut Window) {
         }
     }
     window.start_window_move();
+}
+
+fn apply_initial_placement(
+    window: &mut Window,
+    display: Option<DisplayId>,
+    bounds: Option<Bounds<Pixels>>,
+    thread: Option<&MainThread>,
+) {
+    #[cfg(windows)]
+    {
+        let (Some(thread), Some(display), Some(bounds)) = (thread, display, bounds) else {
+            return;
+        };
+        let Ok(raw) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let Ok(native_window) = NativeWindow::from_handle(raw, thread) else {
+            return;
+        };
+        let rect = [
+            bounds.origin.x.into(),
+            bounds.origin.y.into(),
+            bounds.size.width.into(),
+            bounds.size.height.into(),
+        ];
+        if let Err(error) = native_window.apply_initial_client_bounds(u64::from(display), rect) {
+            tracing::warn!(%error, "initial window placement failed");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, display, bounds, thread);
+    }
 }
 
 fn set_native_visibility(
@@ -1501,7 +1650,10 @@ mod privacy_tests {
 
 #[cfg(test)]
 mod display_geometry_tests {
-    use super::{clamp_bounds, hover_bounds, select_display_rect};
+    use super::{
+        DisplayGeometry, WindowKind, WindowRect, clamp_bounds, hover_bounds,
+        hover_size_for_display, saved_window_bounds, select_display_rect,
+    };
     use gpui_kit::{Bounds, DisplayId, Pixels, point, px, size};
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
@@ -1693,6 +1845,97 @@ mod display_geometry_tests {
     }
 
     #[test]
+    fn saved_display_uuid_resolves_relative_bounds_even_with_overlapping_logical_rects() {
+        let main = DisplayId::new(1);
+        let right = DisplayId::new(2);
+        let displays = [
+            DisplayGeometry {
+                id: main,
+                uuid: "display-main".into(),
+                bounds: rect(0., 0., 1920., 1080.),
+                visible: rect(0., 0., 1920., 1040.),
+            },
+            DisplayGeometry {
+                id: right,
+                uuid: "display-right".into(),
+                bounds: rect(1280., 0., 1706.6666, 960.),
+                visible: rect(1280., 0., 1706.6666, 920.),
+            },
+        ];
+        let saved = WindowRect {
+            x: 120.,
+            y: 40.,
+            width: 810.,
+            height: 510.,
+        };
+        let (bounds, known) = saved_window_bounds(
+            WindowKind::Chart,
+            saved,
+            "display-right",
+            &displays,
+            Some(main),
+            Some(main),
+        );
+        assert_eq!(known, Some(right));
+        assert_eq!(bounds.origin, point(px(1400.), px(40.)));
+        assert_eq!(bounds.size, size(px(810.), px(510.)));
+        let rects = displays
+            .iter()
+            .map(|display| (display.id, display.bounds))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            select_display_rect(bounds, &rects, known, Some(main), Some(main)),
+            Some(right)
+        );
+    }
+
+    #[test]
+    fn disconnected_saved_display_falls_back_to_active_display_with_relative_offset() {
+        let main = DisplayId::new(1);
+        let displays = [DisplayGeometry {
+            id: main,
+            uuid: "display-main".into(),
+            bounds: rect(0., 0., 1920., 1080.),
+            visible: rect(40., 20., 1880., 1020.),
+        }];
+        let saved = WindowRect {
+            x: 120.,
+            y: 40.,
+            width: 760.,
+            height: 280.,
+        };
+        let (bounds, known) = saved_window_bounds(
+            WindowKind::Floating,
+            saved,
+            "missing-display",
+            &displays,
+            Some(main),
+            None,
+        );
+        assert_eq!(known, Some(main));
+        assert_eq!(bounds.origin, point(px(160.), px(60.)));
+    }
+
+    #[test]
+    fn hover_size_fits_small_work_areas_while_preserving_ratio() {
+        assert_eq!(
+            hover_size_for_display(size(px(1920.), px(1040.))),
+            size(px(540.), px(340.))
+        );
+        let fitted = hover_size_for_display(size(px(480.), px(300.)));
+        let width: f32 = fitted.width.into();
+        let height: f32 = fitted.height.into();
+        assert!(width <= 464. && height <= 284.);
+        assert!((width / height - 27. / 17.).abs() < 0.001);
+        assert!(width < 540.);
+        let minimum = hover_size_for_display(size(px(320.), px(200.)));
+        let width: f32 = minimum.width.into();
+        let height: f32 = minimum.height.into();
+        assert!((width - 360.).abs() < 0.001);
+        assert!((height - 360. * 17. / 27.).abs() < 0.001);
+    }
+
+    #[test]
     fn no_displays_is_the_only_selection_without_an_id() {
         assert_eq!(
             select_display_rect(
@@ -1710,8 +1953,8 @@ mod display_geometry_tests {
 #[cfg(test)]
 mod reset_geometry_tests {
     use super::{
-        HOVER_CHART_SIZE, WindowKind, WindowRect, chart_size_for_display, clamp_bounds,
-        clamp_origin, normalize_chart_rect, settings_size_for_display, valid_rect,
+        WindowKind, WindowRect, chart_size_for_display, clamp_bounds, clamp_origin,
+        hover_size_for_display, normalize_chart_rect, settings_size_for_display, valid_rect,
     };
     use gpui_kit::{Bounds, point, px, size};
 
@@ -1764,13 +2007,10 @@ mod reset_geometry_tests {
         let height: f32 = fitted.height.into();
         assert!((height - 640. * 17. / 27.).abs() < 0.001);
         let tiny = Bounds::new(point(px(-300.), px(40.)), size(px(320.), px(200.)));
-        // 主图保持 27:17 的最小尺寸；悬浮预览用更高的固定尺寸，多出的高度留给分时图。
+        // 主图保持 27:17 的最小尺寸；悬浮预览在小工作区等比缩小。
         for (kind, expected) in [
             (WindowKind::Chart, gpui_kit::size(px(540.), px(340.))),
-            (
-                WindowKind::HoverChart,
-                gpui_kit::size(px(HOVER_CHART_SIZE.0), px(HOVER_CHART_SIZE.1)),
-            ),
+            (WindowKind::HoverChart, hover_size_for_display(tiny.size)),
         ] {
             let size = chart_size_for_display(kind, requested, tiny.size);
             assert_eq!(size, expected);

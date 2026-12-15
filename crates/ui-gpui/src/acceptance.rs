@@ -684,6 +684,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 if let UiCommand::SaveWindowRect {
                     window: WindowKind::Floating,
                     rect,
+                    display: _,
                 } = command
                 {
                     saved = Some(rect);
@@ -706,6 +707,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 if let UiCommand::SaveWindowRect {
                     window: WindowKind::Chart,
                     rect,
+                    display: _,
                 } = command
                 {
                     saved = Some(rect);

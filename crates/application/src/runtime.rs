@@ -72,6 +72,7 @@ enum ConfigIntent {
     Geometry {
         window: WindowKind,
         rect: Rect,
+        display: String,
     },
     Settings {
         base: Box<Config>,
@@ -522,9 +523,16 @@ impl Runtime {
         self.state.floating_style = presentation::floating_style(&self.config);
         self.state.committed_settings = settings::sections(&self.config);
         self.state.floating_rect = presentation::rect(self.config.appearance.window_rect);
+        self.state.floating_display = self.config.appearance.window_rect_display.clone();
         self.state.market_rect =
             presentation::rect(self.config.appearance.market_breadth_window_rect);
+        self.state.market_display = self
+            .config
+            .appearance
+            .market_breadth_window_rect_display
+            .clone();
         self.state.chart_rect = presentation::rect(self.config.appearance.chart_window_rect);
+        self.state.chart_display = self.config.appearance.chart_window_rect_display.clone();
         self.state.chart.style = presentation::chart_style(&self.config);
         self.state.hover_chart.style = self.state.chart.style.clone();
         self.refresh_chart_names();
@@ -825,7 +833,11 @@ impl Runtime {
                 self.set_visibility(window, !self.visibility(window))
             }
             UiCommand::SetWindowVisible { window, visible } => self.set_visibility(window, visible),
-            UiCommand::SaveWindowRect { window, rect } => {
+            UiCommand::SaveWindowRect {
+                window,
+                rect,
+                display,
+            } => {
                 if [rect.x, rect.y, rect.width, rect.height]
                     .into_iter()
                     .all(f32::is_finite)
@@ -842,12 +854,17 @@ impl Runtime {
                             rect.width.round() as i32,
                             rect.height.round() as i32,
                         ),
+                        display,
                     );
                 }
             }
             UiCommand::ResetPosition => {
-                self.save_geometry(WindowKind::Floating, Rect::new(120, 120, 760, 280));
-                self.save_geometry(WindowKind::Market, Rect::default());
+                self.save_geometry(
+                    WindowKind::Floating,
+                    Rect::new(120, 120, 760, 280),
+                    String::new(),
+                );
+                self.save_geometry(WindowKind::Market, Rect::default(), String::new());
                 self.state.position_reset_revision =
                     self.state.position_reset_revision.wrapping_add(1);
                 self.state.visibility.floating = true;
@@ -1883,33 +1900,46 @@ impl Runtime {
         });
     }
 
-    fn save_geometry(&mut self, window: WindowKind, rect: Rect) {
-        let (current, draft) = match window {
+    fn save_geometry(&mut self, window: WindowKind, rect: Rect, display: String) {
+        let (current, draft, current_display, draft_display) = match window {
             WindowKind::Floating => (
                 &mut self.config.appearance.window_rect,
                 &mut self.draft.appearance.window_rect,
+                &mut self.config.appearance.window_rect_display,
+                &mut self.draft.appearance.window_rect_display,
             ),
             WindowKind::Market => (
                 &mut self.config.appearance.market_breadth_window_rect,
                 &mut self.draft.appearance.market_breadth_window_rect,
+                &mut self.config.appearance.market_breadth_window_rect_display,
+                &mut self.draft.appearance.market_breadth_window_rect_display,
             ),
             WindowKind::Chart => (
                 &mut self.config.appearance.chart_window_rect,
                 &mut self.draft.appearance.chart_window_rect,
+                &mut self.config.appearance.chart_window_rect_display,
+                &mut self.draft.appearance.chart_window_rect_display,
             ),
             _ => return,
         };
-        if *current == rect {
+        if *current == rect && *current_display == display {
             return;
         }
         let previous = *current;
+        let previous_display = current_display.clone();
         *current = rect;
-        if *draft == previous {
+        *current_display = display.clone();
+        if *draft == previous && *draft_display == previous_display {
             *draft = rect;
+            *draft_display = display.clone();
         }
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
         self.config_queue.retain(|intent| !matches!(intent, ConfigIntent::Geometry { window: queued, .. } if *queued == window));
-        self.enqueue_config(ConfigIntent::Geometry { window, rect });
+        self.enqueue_config(ConfigIntent::Geometry {
+            window,
+            rect,
+            display,
+        });
     }
     fn enqueue_config(&mut self, intent: ConfigIntent) {
         self.config_queue.push_back(intent);
@@ -1936,10 +1966,23 @@ impl Runtime {
                     }
                 }
             }
-            ConfigIntent::Geometry { window, rect } => match window {
-                WindowKind::Floating => config.appearance.window_rect = *rect,
-                WindowKind::Market => config.appearance.market_breadth_window_rect = *rect,
-                WindowKind::Chart => config.appearance.chart_window_rect = *rect,
+            ConfigIntent::Geometry {
+                window,
+                rect,
+                display,
+            } => match window {
+                WindowKind::Floating => {
+                    config.appearance.window_rect = *rect;
+                    config.appearance.window_rect_display = display.clone();
+                }
+                WindowKind::Market => {
+                    config.appearance.market_breadth_window_rect = *rect;
+                    config.appearance.market_breadth_window_rect_display = display.clone();
+                }
+                WindowKind::Chart => {
+                    config.appearance.chart_window_rect = *rect;
+                    config.appearance.chart_window_rect_display = display.clone();
+                }
                 _ => {}
             },
             ConfigIntent::Settings {
@@ -1951,15 +1994,24 @@ impl Runtime {
                 config = merge_config_edits(base, candidate, &self.config);
                 if candidate.appearance.window_rect == base.appearance.window_rect {
                     config.appearance.window_rect = self.config.appearance.window_rect;
+                    config.appearance.window_rect_display =
+                        self.config.appearance.window_rect_display.clone();
                 }
                 if candidate.appearance.market_breadth_window_rect
                     == base.appearance.market_breadth_window_rect
                 {
                     config.appearance.market_breadth_window_rect =
                         self.config.appearance.market_breadth_window_rect;
+                    config.appearance.market_breadth_window_rect_display = self
+                        .config
+                        .appearance
+                        .market_breadth_window_rect_display
+                        .clone();
                 }
                 if candidate.appearance.chart_window_rect == base.appearance.chart_window_rect {
                     config.appearance.chart_window_rect = self.config.appearance.chart_window_rect;
+                    config.appearance.chart_window_rect_display =
+                        self.config.appearance.chart_window_rect_display.clone();
                 }
                 indexes = selected.clone();
             }
@@ -2273,9 +2325,18 @@ impl Runtime {
         let mut next = pending.config;
         if pending.geometry_revision != self.geometry_revision {
             next.appearance.window_rect = self.config.appearance.window_rect;
+            next.appearance.window_rect_display =
+                self.config.appearance.window_rect_display.clone();
             next.appearance.market_breadth_window_rect =
                 self.config.appearance.market_breadth_window_rect;
+            next.appearance.market_breadth_window_rect_display = self
+                .config
+                .appearance
+                .market_breadth_window_rect_display
+                .clone();
             next.appearance.chart_window_rect = self.config.appearance.chart_window_rect;
+            next.appearance.chart_window_rect_display =
+                self.config.appearance.chart_window_rect_display.clone();
         }
         let sync_credentials_changed =
             old.sync.gist_id != next.sync.gist_id || old.sync.gist_token != next.sync.gist_token;
@@ -2284,6 +2345,8 @@ impl Runtime {
         // restore its rectangle into an otherwise unchanged ordinary draft.
         if previous_draft.appearance.chart_window_rect == old.appearance.chart_window_rect {
             self.draft.appearance.chart_window_rect = next.appearance.chart_window_rect;
+            self.draft.appearance.chart_window_rect_display =
+                next.appearance.chart_window_rect_display.clone();
         }
         if self.draft_indexes == old_indexes
             && !matches!(pending.intent, ConfigIntent::Settings { session, .. } if session == self.settings_session)

@@ -13,8 +13,10 @@ use windows_sys::Win32::{
         DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
         DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled, DwmSetWindowAttribute,
     },
+    Graphics::Gdi::ClientToScreen,
     System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::Controls::MARGINS,
+    UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
     UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
     UI::WindowsAndMessaging::*,
 };
@@ -379,6 +381,7 @@ impl Window {
 
     fn position(&self, after: HWND) -> Result<()> {
         // SAFETY: 当前线程有效 HWND，NOACTIVATE/NOMOVE/NOSIZE 不改变焦点、位置和尺寸。
+        // SAFETY: hwnd is a live owner-thread window; null insert-after keeps Z-order.
         if unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -392,6 +395,79 @@ impl Window {
         } == 0
         {
             return Err(last_error("set HWND level"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_initial_client_bounds(
+        &self,
+        display_id: u64,
+        bounds: [f32; 4],
+    ) -> Result<()> {
+        self.validate()?;
+        // SAFETY: hwnd was validated as live on this UI thread by self.validate().
+        let initial_dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        if initial_dpi == 0 {
+            return Err(last_error("query initial window DPI"));
+        }
+        let target_scale = monitor_scale_factor(display_id, initial_dpi)?;
+        let client = physical_client_rect(bounds, target_scale)?;
+        let insets = client_frame_insets(self.hwnd)?;
+        let outer = outer_rect_for_client(client, insets);
+        // Move first without resizing so Windows/GPUI settle on the target
+        // monitor DPI, then send the final physical rect using that DPI.
+        // SAFETY: hwnd is a live owner-thread window; null insert-after keeps Z-order.
+        if unsafe {
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                outer.left.saturating_add(1),
+                outer.top.saturating_add(1),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+        } == 0
+        {
+            return Err(last_error("move initial window to target display"));
+        }
+        // SAFETY: hwnd remains live on this UI thread after the synchronous move.
+        let actual_dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        if actual_dpi == 0 {
+            return Err(last_error("query target window DPI"));
+        }
+        let actual_scale = f64::from(actual_dpi) / 96.;
+        let client = physical_client_rect(bounds, actual_scale)?;
+        let insets = client_frame_insets(self.hwnd)?;
+        let mut outer = outer_rect_for_client(client, insets);
+        let dpi = (actual_dpi & 0xffff) as usize;
+        let wparam = dpi | (dpi << 16);
+        // SAFETY: hwnd is live on this UI thread; outer is a valid RECT for the
+        // duration of the synchronous WM_DPICHANGED dispatch.
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                WM_DPICHANGED,
+                wparam,
+                &mut outer as *mut RECT as isize,
+            );
+        }
+        let width = outer.right - outer.left;
+        let height = outer.bottom - outer.top;
+        // SAFETY: hwnd is live; the final RECT is fully initialized and remains valid.
+        if unsafe {
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                outer.left,
+                outer.top,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+        } == 0
+        {
+            return Err(last_error("place initial window bounds"));
         }
         Ok(())
     }
@@ -470,6 +546,99 @@ impl Window {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrameInsets {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+fn physical_client_rect(bounds: [f32; 4], scale: f64) -> Result<RECT> {
+    let [x, y, width, height] = bounds;
+    if ![x, y, width, height].into_iter().all(f32::is_finite) || width <= 0. || height <= 0. {
+        return Err(Error::invalid(
+            "initial window bounds",
+            "bounds must be finite with positive size",
+        ));
+    }
+    let convert = |value: f32| -> Result<i32> {
+        let scaled = f64::from(value) * scale;
+        if !scaled.is_finite() || scaled < i32::MIN as f64 || scaled > i32::MAX as f64 {
+            return Err(Error::invalid(
+                "initial window bounds",
+                "bounds out of range",
+            ));
+        }
+        Ok(scaled.round() as i32)
+    };
+    let left = convert(x)?;
+    let top = convert(y)?;
+    let width = convert(width)?;
+    let height = convert(height)?;
+    Ok(RECT {
+        left,
+        top,
+        right: left.saturating_add(width),
+        bottom: top.saturating_add(height),
+    })
+}
+
+fn client_frame_insets(hwnd: HWND) -> Result<FrameInsets> {
+    // SAFETY: zero is valid for every RECT field; native calls only write outputs.
+    let mut outer: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: zero is valid for every RECT field; native calls only write outputs.
+    let mut client: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: hwnd is a live window owned by this UI thread; outer is valid storage.
+    if unsafe { GetWindowRect(hwnd, &mut outer) } == 0 {
+        return Err(last_error("measure window frame insets"));
+    }
+    // SAFETY: hwnd is a live window owned by this UI thread; client is valid storage.
+    if unsafe { GetClientRect(hwnd, &mut client) } == 0 {
+        return Err(last_error("measure window frame insets"));
+    }
+    let mut origin = POINT { x: 0, y: 0 };
+    // SAFETY: hwnd is live; origin is valid output storage for the client origin.
+    if unsafe { ClientToScreen(hwnd, &mut origin) } == 0 {
+        return Err(last_error("measure client origin"));
+    }
+    let client_width = client.right - client.left;
+    let client_height = client.bottom - client.top;
+    Ok(FrameInsets {
+        left: origin.x - outer.left,
+        top: origin.y - outer.top,
+        right: outer.right - (origin.x + client_width),
+        bottom: outer.bottom - (origin.y + client_height),
+    })
+}
+
+fn outer_rect_for_client(client: RECT, insets: FrameInsets) -> RECT {
+    RECT {
+        left: client.left.saturating_sub(insets.left),
+        top: client.top.saturating_sub(insets.top),
+        right: client.right.saturating_add(insets.right),
+        bottom: client.bottom.saturating_add(insets.bottom),
+    }
+}
+
+fn monitor_scale_factor(display_id: u64, fallback_dpi: u32) -> Result<f64> {
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    let monitor = display_id as *mut c_void;
+    // SAFETY: monitor id comes from GPUI WindowsDisplay (HMONITOR); output
+    // pointers are valid storage. Invalid/disconnected monitors fall back.
+    let hr = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+    let dpi = if hr >= 0 && dpi_x > 0 {
+        dpi_x
+    } else {
+        fallback_dpi
+    };
+    if dpi == 0 {
+        return Err(Error::native("query monitor DPI", "DPI is zero"));
+    }
+    Ok(f64::from(dpi) / 96.)
+}
+
 fn decoration_styles(style: u32, ex_style: u32, resizable: bool) -> (u32, u32) {
     let decorations =
         WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_BORDER | WS_DLGFRAME;
@@ -523,5 +692,93 @@ mod decoration_tests {
             decoration_styles(style, ex_style, true),
             (WS_POPUP | WS_THICKFRAME, WS_EX_APPWINDOW)
         );
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+
+    #[test]
+    fn initial_placement_scales_client_bounds_and_expands_frame_insets() {
+        let client = physical_client_rect([120., 100.5, 760., 280.], 1.5).unwrap();
+        assert_eq!(
+            (client.left, client.top, client.right, client.bottom),
+            (180, 151, 1320, 571)
+        );
+        let outer = outer_rect_for_client(
+            client,
+            FrameInsets {
+                left: 8,
+                top: 32,
+                right: 8,
+                bottom: 8,
+            },
+        );
+        assert_eq!(
+            (outer.left, outer.top, outer.right, outer.bottom),
+            (172, 119, 1328, 579)
+        );
+        assert!(physical_client_rect([0., 0., 0., 100.], 1.0).is_err());
+        assert!(physical_client_rect([f32::NAN, 0., 100., 100.], 1.0).is_err());
+    }
+
+    #[test]
+    fn initial_placement_sets_client_bounds_on_real_hidden_hwnd() {
+        struct OwnedWindow(HWND);
+        impl Drop for OwnedWindow {
+            fn drop(&mut self) {
+                // SAFETY: test owns this hidden window on the creating thread.
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: system STATIC class; valid UTF-16; hidden window owned by test.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_OVERLAPPEDWINDOW,
+                10,
+                20,
+                300,
+                200,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let _owned = OwnedWindow(hwnd);
+        // SAFETY: test-created hidden HWND is live and owned by this UI thread.
+        let window = unsafe { Window::new(hwnd) }.unwrap();
+        // SAFETY: hwnd is live on this thread; DPI query has no pointer arguments.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        assert!(dpi > 0);
+        let scale = f64::from(dpi) / 96.;
+        // SAFETY: hwnd is live; monitor handle is used only as a numeric id.
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } as usize as u64;
+        let requested = [40., 50., 400., 300.];
+        window
+            .apply_initial_client_bounds(monitor, requested)
+            .unwrap();
+        let mut origin = POINT { x: 0, y: 0 };
+        // SAFETY: live owner-thread HWND and valid POINT output.
+        assert_ne!(unsafe { ClientToScreen(hwnd, &mut origin) }, 0);
+        // SAFETY: zero is valid for every RECT field and is immediately overwritten.
+        let mut client: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: live owner-thread HWND and valid RECT output.
+        assert_ne!(unsafe { GetClientRect(hwnd, &mut client) }, 0);
+        let expected_x = (f64::from(requested[0]) * scale).round() as i32;
+        let expected_y = (f64::from(requested[1]) * scale).round() as i32;
+        let expected_width = (f64::from(requested[2]) * scale).round() as i32;
+        let expected_height = (f64::from(requested[3]) * scale).round() as i32;
+        assert!((origin.x - expected_x).abs() <= 1);
+        assert!((origin.y - expected_y).abs() <= 1);
+        assert!(((client.right - client.left) - expected_width).abs() <= 1);
+        assert!(((client.bottom - client.top) - expected_height).abs() <= 1);
     }
 }

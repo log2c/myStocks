@@ -1340,6 +1340,7 @@ async fn notices_follow_real_success_repeat_identical_messages_and_ignore_geomet
     let sequence = repeated.sequence;
     bridge
         .send_async(UiCommand::SaveWindowRect {
+            display: String::new(),
             window: WindowKind::Floating,
             rect: WindowRect {
                 x: 500.,
@@ -2366,6 +2367,7 @@ async fn geometry_autosave_keeps_settings_draft_and_does_not_reconfigure() {
         .unwrap();
     bridge
         .send_async(UiCommand::SaveWindowRect {
+            display: String::new(),
             window: WindowKind::Floating,
             rect: WindowRect {
                 x: 333.0,
@@ -2399,6 +2401,7 @@ async fn geometry_save_queue_serializes_and_keeps_latest_rectangle() {
     for x in [200.0, 300.0, 400.0] {
         bridge
             .send_async(UiCommand::SaveWindowRect {
+                display: String::new(),
                 window: WindowKind::Floating,
                 rect: WindowRect {
                     x,
@@ -2455,6 +2458,7 @@ async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_r
     for x in [200., 300., rect.x] {
         bridge
             .send_async(UiCommand::SaveWindowRect {
+                display: String::new(),
                 window: WindowKind::Chart,
                 rect: WindowRect { x, ..rect },
             })
@@ -2547,6 +2551,7 @@ async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
     };
     bridge
         .send_async(UiCommand::SaveWindowRect {
+            display: String::new(),
             window: WindowKind::Chart,
             rect,
         })
@@ -2644,6 +2649,7 @@ async fn invalid_chart_geometry_and_hover_geometry_are_ignored() {
     ] {
         bridge
             .send_async(UiCommand::SaveWindowRect {
+                display: String::new(),
                 window: WindowKind::Chart,
                 rect,
             })
@@ -2652,6 +2658,7 @@ async fn invalid_chart_geometry_and_hover_geometry_are_ignored() {
     }
     bridge
         .send_async(UiCommand::SaveWindowRect {
+            display: String::new(),
             window: WindowKind::HoverChart,
             rect: WindowRect {
                 width: 540.,
@@ -5131,4 +5138,36 @@ async fn automatic_update_check_downloads_and_installs_without_prompt() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn window_display_uuid_persists_with_relative_geometry() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let rect = WindowRect {
+        x: 120.,
+        y: 75.,
+        width: 760.,
+        height: 280.,
+    };
+    bridge
+        .send_async(UiCommand::SaveWindowRect {
+            window: WindowKind::Floating,
+            rect,
+            display: "display-a".into(),
+        })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot.floating_rect == Some(rect)
+            && snapshot.floating_display == "display-a"
+            && mock.config().appearance.window_rect_display == "display-a"
+    })
+    .await;
+    assert_eq!(snapshot.floating_display, "display-a");
+    assert_eq!(
+        mock.config().appearance.window_rect,
+        mystocks_domain::Rect::new(120, 75, 760, 280)
+    );
+    stop(bridge, task).await;
 }

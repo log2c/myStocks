@@ -471,6 +471,24 @@ const FIELDS: &[Field] = &[
         Rect
     ),
     f!(
+        "appearance",
+        window_rect_display,
+        "ui/windowRectDisplay",
+        String
+    ),
+    f!(
+        "appearance",
+        chart_window_rect_display,
+        "ui/chartWindowRectDisplay",
+        String
+    ),
+    f!(
+        "appearance",
+        market_breadth_window_rect_display,
+        "ui/marketBreadthWindowRectDisplay",
+        String
+    ),
+    f!(
         "interaction",
         group_switch_hotkey_prefix,
         "ui/groupSwitchHotkeyPrefix",

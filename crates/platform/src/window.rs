@@ -372,6 +372,22 @@ impl<'a> NativeWindow<'a> {
     }
 
     /// activate=false 保证这次显示不主动激活应用或抢占焦点。
+    /// Apply logical client bounds on the target display before the first native
+    /// show. On Windows this works around GPUI deferred/show:false placement and
+    /// mixed-DPI WM_DPICHANGED scaling; other platforms keep their native path.
+    pub fn apply_initial_client_bounds(&self, display_id: u64, bounds: [f32; 4]) -> Result<()> {
+        self.thread.check("apply initial window bounds")?;
+        #[cfg(windows)]
+        {
+            self.inner.apply_initial_client_bounds(display_id, bounds)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (display_id, bounds);
+            Ok(())
+        }
+    }
+
     pub fn show(&self, activate: bool) -> Result<()> {
         self.thread.check("show native window")?;
         #[cfg(any(target_os = "macos", windows))]
