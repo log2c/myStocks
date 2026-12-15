@@ -953,7 +953,7 @@ fn options(
         WindowKind::Settings => SETTINGS_DEFAULT_SIZE,
         WindowKind::Chart => CHART_WINDOW_DEFAULT_SIZE,
         WindowKind::HoverChart => HOVER_CHART_SIZE,
-        WindowKind::Constituents => (920., 680.),
+        WindowKind::Constituents => (760., 560.),
         WindowKind::Update => (620., 520.),
     };
     let (saved_rect, saved_display) = match kind {
@@ -1400,6 +1400,44 @@ fn apply_native(
     window.set_native_titlebar_visibility(false);
 }
 
+fn native_window_options(kind: WindowKind, snapshot: &AppSnapshot) -> native::WindowOptions {
+    match kind {
+        WindowKind::Floating => {
+            native::WindowOptions::floating(snapshot.floating_style.always_on_top)
+        }
+        WindowKind::HoverChart => native::WindowOptions {
+            transparent: true,
+            no_activate: cfg!(target_os = "macos"),
+            show_in_taskbar: false,
+            level: native::WindowLevel::Popup,
+            space_behavior: if cfg!(target_os = "macos") {
+                native::SpaceBehavior::AllSpaces
+            } else {
+                native::SpaceBehavior::Default
+            },
+            ..Default::default()
+        },
+        WindowKind::Market => native::WindowOptions {
+            show_in_taskbar: false,
+            space_behavior: if cfg!(target_os = "macos") {
+                native::SpaceBehavior::Managed
+            } else {
+                native::SpaceBehavior::Default
+            },
+            ..Default::default()
+        },
+        _ => native::WindowOptions {
+            transparent: kind == WindowKind::Chart,
+            space_behavior: if cfg!(target_os = "macos") {
+                native::SpaceBehavior::Managed
+            } else {
+                native::SpaceBehavior::Default
+            },
+            ..Default::default()
+        },
+    }
+}
+
 fn apply_native_settings(
     window: &mut Window,
     kind: WindowKind,
@@ -1416,32 +1454,7 @@ fn apply_native_settings(
     let Ok(native_window) = NativeWindow::from_handle(raw, thread) else {
         return;
     };
-    let mut options = match kind {
-        WindowKind::Floating => {
-            native::WindowOptions::floating(snapshot.floating_style.always_on_top)
-        }
-        WindowKind::HoverChart => native::WindowOptions {
-            transparent: true,
-            no_activate: cfg!(target_os = "macos"),
-            show_in_taskbar: false,
-            level: native::WindowLevel::Popup,
-            space_behavior: if cfg!(target_os = "macos") {
-                native::SpaceBehavior::AllSpaces
-            } else {
-                native::SpaceBehavior::Default
-            },
-            ..Default::default()
-        },
-        _ => native::WindowOptions {
-            transparent: kind == WindowKind::Chart,
-            space_behavior: if cfg!(target_os = "macos") {
-                native::SpaceBehavior::Managed
-            } else {
-                native::SpaceBehavior::Default
-            },
-            ..Default::default()
-        },
-    };
+    let mut options = native_window_options(kind, snapshot);
     if kind == WindowKind::Floating {
         options.opacity =
             crate::floating::effective_floating_opacity(&snapshot.floating_style, reading);
@@ -1576,7 +1589,7 @@ fn set_native_visibility(
 
 #[cfg(test)]
 mod privacy_tests {
-    use super::{privacy_shortcut, tray_tooltip};
+    use super::{WindowKind, native_window_options, privacy_shortcut, tray_tooltip};
     use mystocks_application::ui::{
         AppSnapshot, FieldKind, QuoteRow, SettingField, SettingsSection,
     };
@@ -1593,6 +1606,14 @@ mod privacy_tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn market_window_is_excluded_from_taskbar_without_changing_window_kind_options() {
+        let snapshot = AppSnapshot::default();
+        assert!(!native_window_options(WindowKind::Market, &snapshot).show_in_taskbar);
+        assert!(native_window_options(WindowKind::Constituents, &snapshot).show_in_taskbar);
+        assert!(!native_window_options(WindowKind::HoverChart, &snapshot).show_in_taskbar);
     }
 
     #[test]

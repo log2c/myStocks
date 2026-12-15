@@ -393,7 +393,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             540.,
             340.,
         ),
-        (WindowKind::Constituents, "constituents.png", 920., 680.),
+        (WindowKind::Constituents, "constituents.png", 760., 560.),
     ] {
         if !filter.is_empty() && !filename.starts_with(&filter) {
             continue;
@@ -1652,11 +1652,13 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     window.click(("heat-watch", 0usize), cx);
                     window.click(("rank-tab", 3usize), cx);
                     assert!(window.find(("heat-card", 0usize)).visible());
+                    assert!(window.find("market-share").visible());
                     assert!(view.read(cx).refresh_spin.is_none());
                     window.click("window-refresh", cx);
-                    // 点击后进入旋转态；快照里 market.loading 仍为 false，旋转会在
-                    // 下一次 50ms tick 结束，这里只验证点击确实启动了它。
+                    window.click("window-refresh", cx);
+                    // 请求先于 loading 快照抵达时，后续 UI tick 不应清掉动画。
                     assert!(view.read(cx).refresh_spin.is_some());
+                    assert!(!view.read(cx).refresh_spin_loading_seen);
                     window.click("window-close", cx);
                 })?;
                 let emitted: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
@@ -1724,6 +1726,16 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 }
             }
             WindowKind::Constituents => {
+                cx.update_window(handle, |_, window, cx| {
+                    window.hover("constituent-name", cx);
+                    view.update(cx, |view, _| {
+                        view.hover_at = Some(Instant::now() - std::time::Duration::from_secs(20));
+                        view.hover_tick();
+                    });
+                })?;
+                assert!(matches!(commands.try_recv()?, UiCommand::OpenHoverChart {
+                    code, name, source: WindowKind::Constituents
+                } if code == "tdx:main:1:881156" && name == "半导体"));
                 cx.update_window(handle, |_, window, cx| window.click("window-refresh", cx))?;
                 assert!(
                     std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(

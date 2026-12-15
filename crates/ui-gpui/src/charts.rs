@@ -188,51 +188,7 @@ impl AppView {
     }
 
     fn share_chart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 圆角外与 DIB 的底层都用窗口底色填充，复制出的图片与窗口外观一致。
-        let background = self.current_chart().style.background;
-        let corner = [
-            (background >> 24) as u8,
-            (background >> 16) as u8,
-            (background >> 8) as u8,
-        ];
-        let capture = (|window: &mut Window| -> anyhow::Result<Vec<u8>> {
-            let handle = HasWindowHandle::window_handle(window)
-                .map_err(|error| anyhow::anyhow!("window handle unavailable: {error}"))?;
-            let radius = (CHART_CORNER_RADIUS * window.scale_factor()).round() as u32;
-            Ok(mystocks_platform::capture::window_png(
-                handle, radius, corner,
-            )?)
-        })(window);
-        match capture {
-            Ok(png) => {
-                // 平台剪贴板同时写 CF_DIB 与 PNG；不支持的平台回退到 GPUI 剪贴板。
-                if mystocks_platform::capture::copy_png_to_clipboard(&png, corner).is_err() {
-                    let id = hash(&png);
-                    cx.write_to_clipboard(ClipboardItem {
-                        entries: vec![ClipboardEntry::Image(Image {
-                            format: ImageFormat::Png,
-                            bytes: png,
-                            id,
-                        })],
-                    });
-                }
-                window.push_notification(Notification::success("窗口截图已复制到剪贴板"), cx);
-            }
-            Err(error) => {
-                tracing::warn!(%error, "chart screenshot failed");
-                // 平台明确“不支持”时重试没有意义（如 Linux/Wayland 无窗口抓取 API）。
-                let message = match error.downcast_ref::<mystocks_platform::Error>() {
-                    Some(mystocks_platform::Error::Unsupported { .. }) => {
-                        "当前系统不支持窗口截图".to_string()
-                    }
-                    Some(mystocks_platform::Error::Native { message, .. }) => {
-                        format!("截图失败：{message}")
-                    }
-                    _ => "截图失败，请稍后重试".to_string(),
-                };
-                window.push_notification(Notification::error(message), cx);
-            }
-        }
+        share_window(window, self.current_chart().style.background, cx);
     }
 
     pub(crate) fn render_chart(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -628,6 +584,50 @@ impl AppView {
             self.chart_adjustment_picker(&chart),
             self.chart_share_button(cx),
         )))
+    }
+}
+
+pub(crate) fn share_window(window: &mut Window, background: u32, cx: &mut Context<AppView>) {
+    let corner = [
+        (background >> 24) as u8,
+        (background >> 16) as u8,
+        (background >> 8) as u8,
+    ];
+    let capture = (|window: &mut Window| -> anyhow::Result<Vec<u8>> {
+        let handle = HasWindowHandle::window_handle(window)
+            .map_err(|error| anyhow::anyhow!("window handle unavailable: {error}"))?;
+        let radius = (CHART_CORNER_RADIUS * window.scale_factor()).round() as u32;
+        Ok(mystocks_platform::capture::window_png(
+            handle, radius, corner,
+        )?)
+    })(window);
+    match capture {
+        Ok(png) => {
+            if mystocks_platform::capture::copy_png_to_clipboard(&png, corner).is_err() {
+                let id = hash(&png);
+                cx.write_to_clipboard(ClipboardItem {
+                    entries: vec![ClipboardEntry::Image(Image {
+                        format: ImageFormat::Png,
+                        bytes: png,
+                        id,
+                    })],
+                });
+            }
+            window.push_notification(Notification::success("窗口截图已复制到剪贴板"), cx);
+        }
+        Err(error) => {
+            tracing::warn!(%error, "window screenshot failed");
+            let message = match error.downcast_ref::<mystocks_platform::Error>() {
+                Some(mystocks_platform::Error::Unsupported { .. }) => {
+                    "当前系统不支持窗口截图".to_string()
+                }
+                Some(mystocks_platform::Error::Native { message, .. }) => {
+                    format!("截图失败：{message}")
+                }
+                _ => "截图失败，请稍后重试".to_string(),
+            };
+            window.push_notification(Notification::error(message), cx);
+        }
     }
 }
 

@@ -3199,6 +3199,46 @@ async fn source_aware_hover_respects_visible_chart_guard() {
 }
 
 #[tokio::test]
+async fn constituents_window_can_own_and_cancel_hover_chart() {
+    let mock = name_mock();
+    let (bridge, task) = ready(&mock, false).await;
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Constituents,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| snapshot.visibility.constituents).await;
+    bridge
+        .send_async(UiCommand::OpenHoverChart {
+            code: "tdx:main:0:688256".into(),
+            name: "半导体".into(),
+            source: WindowKind::Constituents,
+        })
+        .await
+        .unwrap();
+    let opened = wait_for(&bridge, |snapshot| {
+        snapshot.visibility.hover_chart
+            && !snapshot.hover_chart.loading
+            && snapshot.hover_chart_source == Some(WindowKind::Constituents)
+    })
+    .await;
+    assert_eq!(opened.hover_chart.code, "tdx:main:0:688256");
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Constituents,
+            visible: false,
+        })
+        .await
+        .unwrap();
+    let closed = wait_for(&bridge, |snapshot| !snapshot.visibility.constituents).await;
+    assert!(!closed.visibility.hover_chart);
+    assert_eq!(closed.hover_chart_source, None);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
 async fn visible_chart_rejects_hover_before_parsing_requests_or_name_cache_updates() {
     let mock = name_mock();
     let (bridge, task) = ready(&mock, false).await;

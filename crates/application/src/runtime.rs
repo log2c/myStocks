@@ -875,8 +875,10 @@ impl Runtime {
                 hover,
             } => self.open_chart(code, name, period, hover, WindowKind::Floating),
             UiCommand::OpenHoverChart { code, name, source } => {
-                if matches!(source, WindowKind::Floating | WindowKind::Market)
-                    && self.visibility(source)
+                if matches!(
+                    source,
+                    WindowKind::Floating | WindowKind::Market | WindowKind::Constituents
+                ) && self.visibility(source)
                 {
                     self.open_chart(code, name, ChartPeriod::Timeline, true, source);
                 }
@@ -1331,6 +1333,11 @@ impl Runtime {
                 if !visible {
                     self.constituent_generation = self.constituent_generation.wrapping_add(1);
                     self.state.constituents.loading = false;
+                    if self.state.hover_chart_source == Some(WindowKind::Constituents) {
+                        self.cancel_chart(true);
+                        self.state.visibility.hover_chart = false;
+                        self.state.hover_chart_source = None;
+                    }
                 }
             }
             WindowKind::Update => self.state.visibility.update = visible,

@@ -119,6 +119,16 @@ impl AppView {
                             .items_center()
                             .gap(px(6.))
                             .child(
+                                Button::new("market-share")
+                                    .small()
+                                    .ghost()
+                                    .icon(gpui_kit::assets::IconName::Share2)
+                                    .tooltip("复制窗口截图")
+                                    .on_click(cx.listener(|_, _, window, cx| {
+                                        crate::charts::share_window(window, 0x121a27ff, cx)
+                                    })),
+                            )
+                            .child(
                                 Button::new("window-refresh")
                                     .small()
                                     .ghost()
@@ -143,6 +153,7 @@ impl AppView {
                                     .tooltip("刷新")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_spin = Some(Instant::now());
+                                        this.refresh_spin_loading_seen = false;
                                         send(&this.bridge, UiCommand::Refresh);
                                         cx.notify();
                                     })),
@@ -561,17 +572,13 @@ impl AppView {
         let drag = cx.listener(|_: &mut AppView, _: &MouseDownEvent, window, _| {
             crate::windows::start_window_drag(window)
         });
-        let chart = UiCommand::OpenChart {
-            code: view.code.clone(),
-            name: view.name.clone(),
-            period: ChartPeriod::Timeline,
-            hover: false,
-        };
         let refresh = UiCommand::OpenConstituents {
             code: view.code.clone(),
             name: view.name.clone(),
         };
-        // 通用 window_header 的“刷新”不拉取成分；这里复用同样的组件，但明确发送成分命令。
+        let bridge = self.bridge.clone();
+        let hover_code = view.code.clone();
+        let hover_name = view.name.clone();
         base()
             .child(
                 div()
@@ -592,22 +599,14 @@ impl AppView {
                             .on_mouse_down(MouseButton::Left, drag)
                             .child(
                                 div()
+                                    .id("constituent-name")
+                                    .on_hover(cx.listener(move |this, hovered, _, _| {
+                                        this.preview_hover(&hover_code, &hover_name, *hovered)
+                                    }))
+                                    .test_support()
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(market_text(&view.name)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(if view.loading {
-                                        "正在刷新成分行情…".to_string()
-                                    } else {
-                                        format!(
-                                            "{} 个已返回成分 · 点击证券查看走势",
-                                            view.rows.len()
-                                        )
-                                    }),
                             ),
                     )
                     .child(
@@ -615,27 +614,14 @@ impl AppView {
                             .h_flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(action_button(
-                                "board-chart",
-                                "查看板块走势",
-                                &self.bridge,
-                                chart,
-                            ))
-                            .child(action_button(
-                                "window-refresh",
-                                "刷新成分",
-                                &self.bridge,
-                                refresh,
-                            ))
-                            .child(action_button(
-                                "window-settings",
-                                "设置",
-                                &self.bridge,
-                                UiCommand::SetWindowVisible {
-                                    window: WindowKind::Settings,
-                                    visible: true,
-                                },
-                            ))
+                            .child(
+                                Button::new("window-refresh")
+                                    .small()
+                                    .ghost()
+                                    .icon(gpui_kit::assets::IconName::RefreshCw)
+                                    .tooltip("刷新成分")
+                                    .on_click(move |_, _, _| send(&bridge, refresh.clone())),
+                            )
                             .child(crate::components::close_button(
                                 "window-close",
                                 &self.bridge,
@@ -646,16 +632,10 @@ impl AppView {
             .child(
                 div()
                     .v_flex()
-                    .p_4()
-                    .gap_3()
+                    .p_3()
+                    .gap_2()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("金额列按元换算为万 / 亿 / 万亿；缺失数据为 —，排序时始终置后"),
-                    )
                     .child(self.ranked_list(view.rows, true, None, cx))
                     .when(view.error.is_some(), |this| {
                         this.child(
@@ -752,7 +732,7 @@ impl AppView {
                                 "暂无排行"
                             },
                             match (detailed, error) {
-                                (true, _) => "可使用右上方“刷新成分”重新加载",
+                                (true, _) => "点击刷新图标重新加载成分",
                                 (false, Some(error)) => error,
                                 (false, None) => "等待服务端返回所选排行",
                             },
@@ -764,17 +744,27 @@ impl AppView {
                         let code = row.code.clone();
                         let name = row.name.clone();
                         let board = row.board;
+                        let mut name_cell = div()
+                            .id(("rank-open", index))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .h_flex()
+                            .items_center()
+                            .h_full()
+                            .child(div().truncate().text_xs().child(market_text(&row.name)));
+                        if board && !detailed {
+                            name_cell = name_cell.on_hover(cx.listener({
+                                let code = code.clone();
+                                let name = name.clone();
+                                move |this, hovered, _, _| {
+                                    this.preview_hover(&code, &name, *hovered)
+                                }
+                            }));
+                        }
                         let mut cells = div().h_flex().gap_1().items_center().size_full().child(
-                            div()
-                                .id(("rank-open", index))
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .cursor_pointer()
-                                .h_flex()
-                                .items_center()
-                                .h_full()
-                                .child(div().truncate().text_xs().child(market_text(&row.name)))
+                            name_cell
                                 .on_click(move |_, _, _| {
                                     send(
                                         &bridge,

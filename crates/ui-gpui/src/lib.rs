@@ -114,6 +114,7 @@ struct AppView {
     limit_pool_tab: usize,
     /// 点击刷新后开始旋转的时刻；None 表示没有进行中的手动刷新。
     refresh_spin: Option<Instant>,
+    refresh_spin_loading_seen: bool,
     /// 趋势图悬停时间（毫秒时间戳）；None 表示未悬停，图表显示最新采样。
     breadth_hover: Option<i64>,
     rank_tab: usize,
@@ -246,6 +247,7 @@ impl AppView {
             market_tab: 0,
             limit_pool_tab: 0,
             refresh_spin: None,
+            refresh_spin_loading_seen: false,
             breadth_hover: None,
             rank_tab: 0,
             // 旧版大盘排行默认按涨跌幅降序。
@@ -267,7 +269,10 @@ impl AppView {
                         return;
                     }
                     let previous_reading = this.reading;
-                    if matches!(this.kind, WindowKind::Floating | WindowKind::Market) {
+                    if matches!(
+                        this.kind,
+                        WindowKind::Floating | WindowKind::Market | WindowKind::Constituents
+                    ) {
                         this.hover_tick();
                     }
                     if this.kind == WindowKind::Floating
@@ -322,10 +327,14 @@ impl AppView {
                     // 手动刷新：从点击到行情返回（market.loading 落地）期间持续重绘，
                     // 图标按每圈 900ms 匀速旋转；超时后停止，避免请求卡死时永久占用帧。
                     if let Some(started) = this.refresh_spin {
-                        if !this.snapshot.market.loading
+                        if this.snapshot.market.loading {
+                            this.refresh_spin_loading_seen = true;
+                        }
+                        if (this.refresh_spin_loading_seen && !this.snapshot.market.loading)
                             || started.elapsed() >= std::time::Duration::from_secs(20)
                         {
                             this.refresh_spin = None;
+                            this.refresh_spin_loading_seen = false;
                         }
                         cx.notify();
                     }
@@ -340,17 +349,19 @@ impl AppView {
 
     fn set_snapshot(&mut self, snapshot: Arc<AppSnapshot>, cx: &mut Context<Self>) {
         if !windows::privacy_masked(cx)
-            && self.kind == WindowKind::Market
             && let Some(code) = self.hover_code.as_deref()
+            && ((self.kind == WindowKind::Market
+                && (!snapshot.visibility.market
+                    || !match self.rank_tab {
+                        0 => snapshot.market.sectors.iter().any(|row| row.code == code),
+                        1 => snapshot.market.concepts.iter().any(|row| row.code == code),
+                        2 => snapshot.market.hot_hour.iter().any(|row| row.code == code),
+                        3 => snapshot.market.hot_day.iter().any(|row| row.code == code),
+                        _ => false,
+                    }))
+                || (self.kind == WindowKind::Constituents && !snapshot.visibility.constituents))
         {
-            let rows = match self.rank_tab {
-                2 => &snapshot.market.hot_hour,
-                3 => &snapshot.market.hot_day,
-                _ => &[] as &[RankedRow],
-            };
-            if !snapshot.visibility.market || !rows.iter().any(|row| row.code == code) {
-                self.close_preview();
-            }
+            self.close_preview();
         }
         if self.snapshot.visibility.chart != snapshot.visibility.chart {
             // 详情开关后等待新的首列 hover；整窗阅读状态与计时独立保留。
