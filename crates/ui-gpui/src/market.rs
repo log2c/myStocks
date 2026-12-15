@@ -313,63 +313,9 @@ impl AppView {
                 )
             }
             _ => {
-                // 涨跌停池：顶部是当日汇总（家数 / 曾开板 / 上一交易日），
-                // 下面是涨停、跌停两列表格，各自滚动。
+                // 涨停、跌停分列展示，各自独立滚动。
                 let bridge = self.bridge.clone();
-                let summary = market.limit_pool_summary;
                 card.child(
-                    // 汇总用两行两段：涨停侧（家数/炸板/昨日）与跌停侧，避免六段
-                    // 文字在约 250px 宽的卡片里各自换行。
-                    div()
-                        .id("limit-pool-summary")
-                        .test_support()
-                        .v_flex()
-                        .flex_shrink_0()
-                        .gap_1()
-                        .pb_1()
-                        .text_xs()
-                        .child(
-                            div()
-                                .h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_color(rgb(LIMIT_UP))
-                                        .child(format!("涨停 {}", count(summary.up))),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(rgb(MUTED))
-                                        .child(format!("炸板 {}", count(summary.up_open))),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(rgb(MUTED))
-                                        .child(format!("昨 {} 家", count(summary.up_previous))),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_color(rgb(LIMIT_DOWN))
-                                        .child(format!("跌停 {}", count(summary.down))),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(rgb(MUTED))
-                                        .child(format!("开板 {}", count(summary.down_open))),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(rgb(MUTED))
-                                        .child(format!("昨 {} 家", count(summary.down_previous))),
-                                ),
-                        ),
-                )
-                .child(
                     div()
                         .h_flex()
                         .flex_1()
