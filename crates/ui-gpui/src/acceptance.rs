@@ -1018,21 +1018,40 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     UiCommand::MutateWatchlist(WatchMutation::SetIndexes(codes)) if codes == &["scroll-47"])));
                 cx.update_window(handle, |_, window, cx| {
                     window.click("nav-watchlist", cx);
-                    // 搜索结果和自选行共享正文 viewport，分别验证末项可达。
+                    assert!(window.find("watch-save").visible());
+                    assert!(window.find("watchlist-filter").visible());
+                    assert!(window.find("settings-watchlist-scrollbar").visible());
+                    let save_top = window.find("watch-save").bounds().origin.y;
+                    // 搜索结果和已添加自选共用内部 viewport，工具栏固定在正文顶部。
                     for _ in 0..30 {
                         if window.find(("search-add", 29usize)).visible() {
                             break;
                         }
                         window.scroll(
-                            "settings-body",
+                            "settings-watchlist-results",
                             ScrollDelta::Pixels(point(px(0.), px(-100.))),
                             cx,
                         );
                     }
                     assert!(window.find(("search-add", 29usize)).visible());
                     window.click(("search-add", 29usize), cx);
-                    window.scroll("settings-body", down(), cx);
+                    window.scroll("settings-watchlist-results", down(), cx);
                     assert!(window.find(("watch-remove", 47usize)).visible());
+                    assert_eq!(window.find("watch-save").bounds().origin.y, save_top);
+                    view.update(cx, |view, cx| {
+                        view.watchlist_filter.update(cx, |input, cx| {
+                            input.set_value("scroll-47", window, cx);
+                        });
+                    });
+                    window.render_frame(cx);
+                    assert!(window.find(("watch-remove", 0usize)).visible());
+                    assert!(window.try_find(("watch-remove", 47usize)).is_none());
+                    view.update(cx, |view, cx| {
+                        view.watchlist_filter.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    });
+                    window.render_frame(cx);
                     let offset = view.read(cx).settings_body_scroll.offset();
                     assert!(offset.y < px(0.));
                     view.update(cx, |view, cx| {
@@ -1042,7 +1061,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     });
                     window.render_frame(cx);
                     assert_eq!(view.read(cx).settings_body_scroll.offset(), offset);
-                    window.scroll("settings-body", up(), cx);
+                    window.scroll("settings-watchlist-results", up(), cx);
                     assert!(window.find("watch-save").visible());
                     window.click("watch-save", cx);
                     window.click("nav-groups", cx);

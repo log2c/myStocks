@@ -108,6 +108,7 @@ struct AppView {
     settings_slider_baselines: BTreeMap<String, settings::SettingsSliderBaseline>,
     _subscriptions: Vec<Subscription>,
     search: Entity<InputState>,
+    watchlist_filter: Entity<InputState>,
     new_group: Entity<InputState>,
     market_tab: usize,
     /// 点击刷新后开始旋转的时刻；None 表示没有进行中的手动刷新。
@@ -147,7 +148,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索代码、名称或拼音"));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索市场股票代码、名称或拼音"));
+        let watchlist_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("筛选已添加自选：代码或名称"));
+        let watchlist_filter_subscription = cx.subscribe(&watchlist_filter, |_, _, event, cx| {
+            if matches!(event, input::InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let new_group = cx.new(|cx| InputState::new(window, cx).placeholder("新分组名称"));
         let group_member_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前组代码或名称"));
@@ -227,9 +236,11 @@ impl AppView {
             settings_slider_baselines: BTreeMap::new(),
             _subscriptions: std::iter::once(subscription)
                 .chain(std::iter::once(group_search_subscription))
+                .chain(std::iter::once(watchlist_filter_subscription))
                 .chain(bounds_subscription)
                 .collect(),
             search,
+            watchlist_filter,
             new_group,
             market_tab: 0,
             refresh_spin: None,

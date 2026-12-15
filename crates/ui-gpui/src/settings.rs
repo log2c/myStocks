@@ -696,30 +696,32 @@ impl AppView {
                         .border_r_1()
                         .border_color(rgb(BORDER)),
                     )
-                    .child(if self.selected_section == "groups" {
-                        div()
-                            .child(
-                                div()
-                                    .id("settings-body")
-                                    .size_full()
-                                    .v_flex()
-                                    .overflow_hidden()
-                                    .p_5()
-                                    .child(body),
+                    .child(
+                        if matches!(self.selected_section.as_str(), "groups" | "watchlist") {
+                            div()
+                                .child(
+                                    div()
+                                        .id("settings-body")
+                                        .size_full()
+                                        .v_flex()
+                                        .overflow_hidden()
+                                        .p_5()
+                                        .child(body),
+                                )
+                                .h_full()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                        } else {
+                            scroll_area(
+                                "settings-body",
+                                "settings-body-scrollbar",
+                                &self.settings_body_scroll,
+                                div().p_5().child(body),
                             )
                             .h_full()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                    } else {
-                        scroll_area(
-                            "settings-body",
-                            "settings-body-scrollbar",
-                            &self.settings_body_scroll,
-                            div().p_5().child(body),
-                        )
-                        .h_full()
-                    }),
+                        },
+                    ),
             )
             .child(
                 div()
@@ -1869,9 +1871,24 @@ impl AppView {
             original.clone()
         };
         let search = self.snapshot.settings.search_results.clone();
-        let mut body = div()
+        let filter = self.watchlist_filter.read(cx).value().to_string();
+        let filter = filter.trim().to_lowercase();
+        let entries: Vec<_> = entries
+            .into_iter()
+            .filter(|entry| {
+                filter.is_empty()
+                    || entry.name.to_lowercase().contains(&filter)
+                    || entry.code.to_lowercase().contains(&filter)
+                    || mystocks_domain::SecurityId::parse(&entry.code)
+                        .ok()
+                        .is_some_and(|security| security.symbol().to_lowercase().contains(&filter))
+            })
+            .collect();
+        let body = div()
             .v_flex()
-            .gap_4()
+            .gap_3()
+            .size_full()
+            .min_h_0()
             .child(
                 div()
                     .h_flex()
@@ -1926,20 +1943,23 @@ impl AppView {
                     ),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child("保存自选立即写入 data.yaml。成本为空代表未设置；使用箭头调整顺序。"),
+                Input::new(&self.watchlist_filter)
+                    .accessibility_id(SharedString::from("watchlist-filter"))
+                    .cleanable(true),
             );
+        let mut content = div().v_flex().gap_2();
         if self.snapshot.settings.search_loading {
-            body = body.child("正在搜索…");
+            content = content.child("正在搜索…");
         }
         for (index, entry) in search.iter().take(30).enumerate() {
             let mut added = original.clone();
             if !added.iter().any(|item| item.code == entry.code) {
                 added.push(entry.clone());
             }
-            body = body.child(
+            let symbol = mystocks_domain::SecurityId::parse(&entry.code)
+                .map(|security| security.symbol().to_owned())
+                .unwrap_or_else(|_| entry.code.clone());
+            content = content.child(
                 div()
                     .h_flex()
                     .items_center()
@@ -1947,11 +1967,7 @@ impl AppView {
                     .p_2()
                     .rounded_md()
                     .bg(rgb(PANEL))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(format!("{}  {}", entry.name, entry.code)),
-                    )
+                    .child(div().flex_1().child(format!("{}  {}", entry.name, symbol)))
                     .child(action_button(
                         ("search-add", index),
                         "添加",
@@ -1969,15 +1985,10 @@ impl AppView {
                 window,
                 cx,
             );
-            let mut up: Vec<_> = entries.iter().map(|entry| entry.code.clone()).collect();
-            if index > 0 {
-                up.swap(index, index - 1);
-            }
-            let mut down: Vec<_> = entries.iter().map(|entry| entry.code.clone()).collect();
-            if index + 1 < down.len() {
-                down.swap(index, index + 1);
-            }
-            body = body.child(
+            let symbol = mystocks_domain::SecurityId::parse(&entry.code)
+                .map(|security| security.symbol().to_owned())
+                .unwrap_or_else(|_| entry.code.clone());
+            content = content.child(
                 div()
                     .h_flex()
                     .items_center()
@@ -1985,14 +1996,7 @@ impl AppView {
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(BORDER))
-                    .child(
-                        div().w(px(150.)).v_flex().child(entry.name.clone()).child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(entry.code.clone()),
-                        ),
-                    )
+                    .child(div().flex_1().child(format!("{}  {}", entry.name, symbol)))
                     .child(
                         div().w(px(120.)).child(
                             Input::new(&input)
@@ -2000,32 +2004,7 @@ impl AppView {
                                 .small(),
                         ),
                     )
-                    .child(
-                        Button::new(("watch-up", index))
-                            .label("↑")
-                            .small()
-                            .disabled(index == 0)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.command(UiCommand::MutateWatchlist(WatchMutation::Reorder(
-                                    up.clone(),
-                                )));
-                                this.sort_column = 0;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(("watch-down", index))
-                            .label("↓")
-                            .small()
-                            .disabled(index + 1 == entries.len())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.command(UiCommand::MutateWatchlist(WatchMutation::Reorder(
-                                    down.clone(),
-                                )));
-                                this.sort_column = 0;
-                                cx.notify();
-                            })),
-                    )
+                    .child(div().flex_1())
                     .child(
                         Button::new(("watch-remove", index))
                             .label("删除")
@@ -2042,7 +2021,7 @@ impl AppView {
             );
             if self.confirm_watch_delete.as_deref() == Some(entry.code.as_str()) {
                 let code = entry.code.clone();
-                body = body.child(
+                content = content.child(
                     div()
                         .h_flex()
                         .items_center()
@@ -2090,7 +2069,16 @@ impl AppView {
                 );
             }
         }
-        body
+        body.child(
+            scroll_area(
+                "settings-watchlist-results",
+                "settings-watchlist-scrollbar",
+                &self.settings_body_scroll,
+                content,
+            )
+            .flex_1()
+            .min_h_0(),
+        )
     }
 
     fn settings_indexes(&self, cx: &mut Context<Self>) -> Div {
