@@ -1884,6 +1884,24 @@ async fn incremental_members_apply_to_latest_draft_keep_candidate_order_and_allo
     wait_for(&bridge, |snapshot| !snapshot.settings.dirty).await;
     let held = mock.hold_watch_save();
     mutate(
+    mutate(
+        &bridge,
+        WatchMutation::MoveGroupMember {
+            group: "A".into(),
+            code: "600519".into(),
+            delta: i32::MAX,
+        },
+    )
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::MoveGroupMember {
+            group: "A".into(),
+            code: "600519".into(),
+            delta: i32::MIN,
+        },
+    )
+    .await;
         &bridge,
         WatchMutation::SetGroupMember {
             group: "A".into(),

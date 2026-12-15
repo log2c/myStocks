@@ -3552,9 +3552,15 @@ fn apply_watch_mutation(watchlist: &mut Watchlist, mutation: &WatchMutation) -> 
                 .iter()
                 .position(|item| item == &security)
                 .ok_or_else(|| format!("证券不在分组中：{security}"))?;
-            let to = (from as i64 + i64::from(*delta))
-                .clamp(0, target.stock_codes.len().saturating_sub(1) as i64)
-                as usize;
+            let to = if *delta == i32::MIN {
+                0
+            } else if *delta == i32::MAX {
+                target.stock_codes.len().saturating_sub(1)
+            } else {
+                (from as i64 + i64::from(*delta))
+                    .clamp(0, target.stock_codes.len().saturating_sub(1) as i64)
+                    as usize
+            };
             if from != to {
                 let member = target.stock_codes.remove(from);
                 target.stock_codes.insert(to, member);

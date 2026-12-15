@@ -2512,6 +2512,32 @@ impl AppView {
                             )
                             .disabled(index + 1 == group.codes.len()),
                         )
+                        .child(
+                            action_button(
+                                group_control_id("member-top", &group.name, code),
+                                "置顶",
+                                &self.bridge,
+                                UiCommand::MutateWatchlist(WatchMutation::MoveGroupMember {
+                                    group: group.name.clone(),
+                                    code: code.clone(),
+                                    delta: i32::MIN,
+                                }),
+                            )
+                            .disabled(index == 0),
+                        )
+                        .child(
+                            action_button(
+                                group_control_id("member-bottom", &group.name, code),
+                                "置底",
+                                &self.bridge,
+                                UiCommand::MutateWatchlist(WatchMutation::MoveGroupMember {
+                                    group: group.name.clone(),
+                                    code: code.clone(),
+                                    delta: i32::MAX,
+                                }),
+                            )
+                            .disabled(index + 1 == group.codes.len()),
+                        )
                         .child(action_button(
                             group_control_id("member-remove", &group.name, code),
                             "移出",

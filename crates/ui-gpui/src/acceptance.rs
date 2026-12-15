@@ -1456,6 +1456,29 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 );
                 assert!(commands.try_recv().is_err());
                 cx.update_window(handle, |_, window, cx| {
+                    window.click(group_id("member-top", "关注", "a"), cx);
+                })?;
+                assert!(matches!(
+                    commands.try_recv()?,
+                    UiCommand::MutateWatchlist(WatchMutation::MoveGroupMember {
+                        group,
+                        code,
+                        delta: i32::MIN,
+                    }) if group == "关注" && code == "a"
+                ));
+                cx.update_window(handle, |_, window, cx| {
+                    window.click(group_id("member-bottom", "关注", "b"), cx);
+                })?;
+                assert!(matches!(
+                    commands.try_recv()?,
+                    UiCommand::MutateWatchlist(WatchMutation::MoveGroupMember {
+                        group,
+                        code,
+                        delta: i32::MAX,
+                    }) if group == "关注" && code == "b"
+                ));
+                assert!(commands.try_recv().is_err());
+                cx.update_window(handle, |_, window, cx| {
                     window.click(group_id("group-remove", "关注", ""), cx);
                     assert!(window.find("group-delete-confirm").visible());
                     window.click("group-delete-cancel", cx);
