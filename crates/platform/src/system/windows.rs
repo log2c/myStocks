@@ -10,6 +10,65 @@ use windows_sys::Win32::{
 /// 与 tray/native.rs 的 with_guid 保持同一个稳定标识。
 pub(crate) const TRAY_GUID: u128 = 0x4747ec8a_155e_4c74_a42a_8248a8d2ac06;
 
+pub(crate) fn bundle_path(executable: &Path) -> Result<std::path::PathBuf> {
+    let executable_name = executable
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| Error::invalid("application executable", "invalid executable name"))?;
+    if !executable_name.eq_ignore_ascii_case("MyStocks.exe") {
+        return Err(Error::invalid(
+            "application executable",
+            "self-update requires the packaged MyStocks.exe executable",
+        ));
+    }
+    let parent = executable
+        .parent()
+        .ok_or_else(|| Error::invalid("application executable", "executable has no parent"))?;
+    let bundle_name = parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| Error::invalid("application bundle", "bundle directory has no name"))?;
+    if !bundle_name.to_ascii_lowercase().starts_with("mystocks") {
+        return Err(Error::invalid(
+            "application bundle",
+            "self-update requires a dedicated MyStocks directory",
+        ));
+    }
+    Ok(parent.to_path_buf())
+}
+
+pub(crate) fn bundle_executable(bundle: &Path) -> std::path::PathBuf {
+    bundle.join("MyStocks.exe")
+}
+
+pub(crate) fn wait_for_process_exit(pid: u32) -> Result<()> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    // SAFETY: PID is supplied by the current process, and the handle is closed
+    // on every return path. No process memory is accessed.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return Ok(());
+    }
+    // SAFETY: handle was returned by OpenProcess and remains valid until close.
+    let status = unsafe { WaitForSingleObject(handle, 30_000) };
+    // SAFETY: matching close for the handle above.
+    unsafe { CloseHandle(handle) };
+    match status {
+        0 => Ok(()),
+        258 => Err(Error::native(
+            "wait for previous application",
+            "previous process did not exit within 30 seconds",
+        )),
+        _ => Err(Error::io(
+            "wait for previous application",
+            std::io::Error::last_os_error(),
+        )),
+    }
+}
+
 pub(super) fn open_url(url: &str) -> Result<()> {
     execute(OsStr::new(url))
 }
@@ -138,5 +197,22 @@ mod tests {
         assert!(fixed_utf16::<4>("abc").is_ok());
         assert!(fixed_utf16::<4>("abcd").is_err());
         assert!(fixed_utf16::<4>("𠮷𠮷").is_err());
+    }
+
+    #[test]
+    fn self_update_bundle_requires_dedicated_application_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = root.path().join("MyStocks");
+        std::fs::create_dir(&bundle).unwrap();
+        let executable = bundle.join("MyStocks.exe");
+        std::fs::write(&executable, b"binary").unwrap();
+        assert_eq!(bundle_path(&executable).unwrap(), bundle);
+
+        let ordinary = root.path().join("ordinary");
+        std::fs::create_dir(&ordinary).unwrap();
+        let misplaced = ordinary.join("MyStocks.exe");
+        std::fs::write(&misplaced, b"binary").unwrap();
+        assert!(bundle_path(&misplaced).is_err());
+        assert!(bundle_path(&bundle.join("other.exe")).is_err());
     }
 }

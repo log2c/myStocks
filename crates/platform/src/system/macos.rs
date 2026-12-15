@@ -17,6 +17,47 @@ use std::{
     },
 };
 
+pub(crate) fn bundle_executable(bundle: &Path) -> std::path::PathBuf {
+    bundle.join("Contents/MacOS/MyStocks")
+}
+
+pub(crate) fn wait_for_process_exit(pid: u32) -> Result<()> {
+    if pid > i32::MAX as u32 {
+        return Err(Error::invalid(
+            "parent process",
+            "process id is out of range",
+        ));
+    }
+    for _ in 0..60 {
+        // SAFETY: kill(pid, 0) only probes process existence and sends no signal.
+        let result = unsafe { libc::kill(pid as i32, 0) };
+        if result != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(Error::native(
+        "wait for previous application",
+        "previous process did not exit within 30 seconds",
+    ))
+}
+
+pub(crate) fn bundle_path(executable: &Path) -> Result<std::path::PathBuf> {
+    executable
+        .ancestors()
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+        })
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            Error::invalid(
+                "application executable",
+                "executable is not inside an .app bundle",
+            )
+        })
+}
+
 pub(super) fn open_url(url: &str) -> Result<()> {
     let url = NSURL::URLWithString(&NSString::from_str(url))
         .ok_or_else(|| Error::invalid("URL", "Foundation rejected URL"))?;
@@ -25,6 +66,7 @@ pub(super) fn open_url(url: &str) -> Result<()> {
     }
     Ok(())
 }
+
 pub(super) fn open_path(path: &Path) -> Result<()> {
     let path_text = path
         .to_str()

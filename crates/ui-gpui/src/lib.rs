@@ -614,6 +614,7 @@ impl AppView {
             .map(|total| update.downloaded as f32 / total as f32)
             .unwrap_or(0.)
             .clamp(0., 1.);
+        let busy = update.downloading || update.installing;
         let drag = cx.listener(|_: &mut AppView, _: &MouseDownEvent, window, _| {
             crate::windows::start_window_drag(window)
         });
@@ -633,22 +634,25 @@ impl AppView {
                     .p_5()
                     .child(update.notes.clone()),
             );
-        if update.downloading {
-            body = body.child(
-                div()
-                    .px_5()
-                    .py_3()
-                    .gap_2()
-                    .v_flex()
-                    .child(format!(
-                        "已下载 {} / {}",
-                        components::amount(Some(update.downloaded as f64)),
-                        update
-                            .total
-                            .map(|v| components::amount(Some(v as f64)))
-                            .unwrap_or_else(|| "未知大小".into())
-                    ))
-                    .child(
+        if busy {
+            let status = if update.installing {
+                "下载完成，正在安装并重启…".to_owned()
+            } else {
+                let downloaded = format_megabytes(update.downloaded);
+                let total = update
+                    .total
+                    .map(format_megabytes)
+                    .unwrap_or_else(|| "大小未知".into());
+                let percent = format_update_percentage(update.downloaded, update.total);
+                format!(
+                    "已下载 {downloaded} / {total} · {percent} · 速度 {}",
+                    format_speed(update.speed_bytes_per_second)
+                )
+            };
+            body = body.child(div().px_5().py_3().gap_2().v_flex().child(status).when(
+                update.downloading,
+                |this| {
+                    this.child(
                         div()
                             .h(px(5.))
                             .w_full()
@@ -660,8 +664,9 @@ impl AppView {
                                     .w(relative(percentage))
                                     .bg(rgb(components::ACCENT)),
                             ),
-                    ),
-            );
+                    )
+                },
+            ));
         }
         if let Some(error) = &update.error {
             body = body.child(
@@ -671,51 +676,67 @@ impl AppView {
                     .child(error.clone()),
             );
         }
-        body.child(
-            div()
-                .p_5()
-                .h_flex()
-                .gap_2()
-                .justify_end()
-                .child(components::action_button(
-                    "update-cancel",
-                    if update.downloading {
-                        "取消下载"
-                    } else {
-                        "跳过"
-                    },
+        let mut actions = div().p_5().h_flex().gap_2().justify_end();
+        if update.downloading {
+            actions = actions.child(components::action_button(
+                "update-cancel",
+                "取消下载",
+                &self.bridge,
+                UiCommand::CancelDownload,
+            ));
+        } else if update.installing {
+            actions = actions.child(div().text_color(rgb(components::MUTED)).child("正在安装…"));
+        } else {
+            actions = actions.child(components::action_button(
+                "update-cancel",
+                "跳过",
+                &self.bridge,
+                UiCommand::SetWindowVisible {
+                    window: WindowKind::Update,
+                    visible: false,
+                },
+            ));
+            actions = actions.child(components::action_button(
+                "update-download",
+                "更新并重启",
+                &self.bridge,
+                UiCommand::DownloadUpdate { accelerated: false },
+            ));
+            actions = actions.child(components::action_button(
+                "update-proxy",
+                "更新并重启（国内加速）",
+                &self.bridge,
+                UiCommand::DownloadUpdate { accelerated: true },
+            ));
+            if update.path.is_some() {
+                actions = actions.child(components::action_button(
+                    "update-open",
+                    "打开下载包",
                     &self.bridge,
-                    if update.downloading {
-                        UiCommand::CancelDownload
-                    } else {
-                        UiCommand::SetWindowVisible {
-                            window: WindowKind::Update,
-                            visible: false,
-                        }
-                    },
-                ))
-                .child(components::action_button(
-                    "update-download",
-                    "更新",
-                    &self.bridge,
-                    UiCommand::DownloadUpdate { accelerated: false },
-                ))
-                .child(components::action_button(
-                    "update-proxy",
-                    "更新（国内加速）",
-                    &self.bridge,
-                    UiCommand::DownloadUpdate { accelerated: true },
-                ))
-                .when(update.path.is_some(), |this| {
-                    this.child(components::action_button(
-                        "update-open",
-                        "打开下载包",
-                        &self.bridge,
-                        UiCommand::OpenDownload,
-                    ))
-                }),
-        )
+                    UiCommand::OpenDownload,
+                ));
+            }
+        }
+        body.child(actions)
     }
+}
+
+fn format_megabytes(bytes: u64) -> String {
+    format!("{:.2} MB", bytes as f64 / (1024. * 1024.))
+}
+
+fn format_update_percentage(downloaded: u64, total: Option<u64>) -> String {
+    total
+        .filter(|total| *total > 0)
+        .map(|total| {
+            let percent = (downloaded as f64 * 100. / total as f64).clamp(0., 100.);
+            format!("{percent:.1}%")
+        })
+        .unwrap_or_else(|| "--".into())
+}
+
+fn format_speed(bytes_per_second: u64) -> String {
+    format!("{}/s", format_megabytes(bytes_per_second))
 }
 
 fn persistent_window_rect(kind: WindowKind, bounds: Bounds<Pixels>) -> Option<WindowRect> {
@@ -775,8 +796,22 @@ impl Render for AppView {
 
 #[cfg(test)]
 mod geometry_tests {
-    use super::{WindowKind, persistent_window_rect};
+    use super::{
+        WindowKind, format_megabytes, format_speed, format_update_percentage,
+        persistent_window_rect,
+    };
     use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn update_progress_uses_megabytes_and_speed_units() {
+        assert_eq!(format_megabytes(0), "0.00 MB");
+        assert_eq!(format_megabytes(1024 * 1024), "1.00 MB");
+        assert_eq!(format_speed(2 * 1024 * 1024), "2.00 MB/s");
+        assert_eq!(format_update_percentage(1, Some(4)), "25.0%");
+        assert_eq!(format_update_percentage(5, Some(4)), "100.0%");
+        assert_eq!(format_update_percentage(1, None), "--");
+        assert_eq!(format_update_percentage(1, Some(0)), "--");
+    }
 
     #[test]
     fn persistent_window_geometry_tracks_supported_windows_only() {

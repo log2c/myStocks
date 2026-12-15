@@ -481,7 +481,9 @@ pub struct UpdateView {
     pub notes: String,
     pub downloaded: u64,
     pub total: Option<u64>,
+    pub speed_bytes_per_second: u64,
     pub downloading: bool,
+    pub installing: bool,
     pub error: Option<String>,
     pub path: Option<String>,
 }

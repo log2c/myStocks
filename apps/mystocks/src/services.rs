@@ -554,6 +554,9 @@ impl AppServices for Services {
         self.fetch_update(release, accelerated, progress, cancel)
             .await
     }
+    async fn install_update(&self, path: PathBuf) -> ServiceResult<()> {
+        self.install_downloaded_update(path).await
+    }
     async fn export_diagnostics(&self) -> ServiceResult<PathBuf> {
         self.export_local_diagnostics().await
     }

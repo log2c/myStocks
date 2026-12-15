@@ -120,6 +120,10 @@ pub trait AppServices: Send + Sync + 'static {
         progress: mpsc::Sender<DownloadProgress>,
         cancel: CancellationToken,
     ) -> ServiceResult<PathBuf>;
+    /// 安装已完成下载的更新并安排应用重启；不支持时由调用方保留手动打开入口。
+    async fn install_update(&self, _path: PathBuf) -> ServiceResult<()> {
+        Err(ServiceError::new("自动安装更新不受支持 (unsupported)"))
+    }
     /// 导出本地诊断信息，返回已完成导出的文件夹；默认实现不支持此功能。
     async fn export_diagnostics(&self) -> ServiceResult<PathBuf> {
         Err(ServiceError::new("诊断导出不受支持 (unsupported)"))

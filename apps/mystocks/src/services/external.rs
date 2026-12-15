@@ -186,6 +186,44 @@ impl Services {
         Ok(result.path)
     }
 
+    pub(super) async fn install_downloaded_update(&self, archive: PathBuf) -> ServiceResult<()> {
+        self.ensure_running()?;
+        let executable = std::env::current_exe()
+            .map_err(|error| ServiceError::new(format!("无法定位当前应用：{error}")))?;
+        let target = mystocks_platform::system::current_application_bundle(&executable)
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| ServiceError::new("当前应用目录无效"))?
+            .to_path_buf();
+        let staged = Self::blocking(move || {
+            updater::stage_update_archive(&archive, &parent).map_err(mapping::infrastructure_error)
+        })
+        .await?;
+        let launch_args: Vec<_> = std::env::args_os().skip(1).collect();
+        let staging_dir = staged.staging_dir.clone();
+        let request = match mystocks_platform::system::prepare_update_restart(
+            &executable,
+            staged.bundle_path(),
+            &target,
+            &launch_args,
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return Err(ServiceError::new(error.to_string()));
+            }
+        };
+        match mystocks_platform::system::spawn_update_restart(&request) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let _ = std::fs::remove_file(&request.helper_path);
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                Err(ServiceError::new(error.to_string()))
+            }
+        }
+    }
+
     pub(super) async fn export_local_diagnostics(&self) -> ServiceResult<PathBuf> {
         self.ensure_running()?;
         let logger = lock(&self.inner.logger)

@@ -31,6 +31,9 @@ struct MockState {
     remotes: Mutex<VecDeque<oneshot::Receiver<ServiceResult<RemoteData>>>>,
     diagnostic_exports: Mutex<VecDeque<oneshot::Receiver<ServiceResult<PathBuf>>>>,
     path_opens: Mutex<VecDeque<oneshot::Receiver<ServiceResult<()>>>>,
+    update_release: Mutex<Option<UpdateRelease>>,
+    download_gate: Mutex<Option<oneshot::Receiver<()>>>,
+    install_error: Mutex<Option<String>>,
     remote: Mutex<RemoteData>,
     remote_watch: Mutex<Option<Watchlist>>,
     modified: Mutex<u64>,
@@ -50,6 +53,8 @@ enum Call {
     RemoteUpload(String),
     RemoteApply,
     CheckUpdate,
+    DownloadUpdate(bool),
+    InstallUpdate(PathBuf),
     ExportDiagnostics,
     OpenPath(String),
 }
@@ -86,6 +91,9 @@ impl Mock {
             remotes: Mutex::new(VecDeque::new()),
             diagnostic_exports: Mutex::new(VecDeque::new()),
             path_opens: Mutex::new(VecDeque::new()),
+            update_release: Mutex::new(None),
+            download_gate: Mutex::new(None),
+            install_error: Mutex::new(None),
             remote: Mutex::new(RemoteData {
                 content: "remote".into(),
                 updated_at: "remote-v2".into(),
@@ -111,6 +119,22 @@ impl Mock {
     }
     fn config(&self) -> Config {
         self.0.disk.lock().unwrap().config.clone()
+    }
+    fn set_update_release(&self) {
+        *self.0.update_release.lock().unwrap() = Some(UpdateRelease {
+            version: "v9.9.9".into(),
+            notes: "test release".into(),
+            download_url: "https://example.invalid/update.zip".into(),
+            filename: "update.zip".into(),
+        });
+    }
+    fn hold_download(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        *self.0.download_gate.lock().unwrap() = Some(receiver);
+        sender
+    }
+    fn fail_install(&self, message: &str) {
+        *self.0.install_error.lock().unwrap() = Some(message.into());
     }
     fn hold_save(&self) -> Reply<()> {
         let (tx, rx) = oneshot::channel();
@@ -330,16 +354,39 @@ impl AppServices for Mock {
     }
     async fn check_update(&self, _beta: bool) -> ServiceResult<Option<UpdateRelease>> {
         self.0.calls.lock().unwrap().push(Call::CheckUpdate);
-        Ok(None)
+        Ok(self.0.update_release.lock().unwrap().clone())
     }
     async fn download_update(
         &self,
         _release: &UpdateRelease,
-        _accelerated: bool,
-        _progress: mpsc::Sender<DownloadProgress>,
+        accelerated: bool,
+        progress: mpsc::Sender<DownloadProgress>,
         _cancel: CancellationToken,
     ) -> ServiceResult<PathBuf> {
+        self.0
+            .calls
+            .lock()
+            .unwrap()
+            .push(Call::DownloadUpdate(accelerated));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = progress
+            .send(DownloadProgress {
+                downloaded: 1024 * 1024,
+                total: Some(2 * 1024 * 1024),
+            })
+            .await;
+        let gate = self.0.download_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
         Ok(PathBuf::from("/tmp/mock-update"))
+    }
+    async fn install_update(&self, path: PathBuf) -> ServiceResult<()> {
+        self.0.calls.lock().unwrap().push(Call::InstallUpdate(path));
+        if let Some(error) = self.0.install_error.lock().unwrap().take() {
+            return Err(ServiceError::new(error));
+        }
+        Ok(())
     }
     async fn export_diagnostics(&self) -> ServiceResult<PathBuf> {
         self.0.calls.lock().unwrap().push(Call::ExportDiagnostics);
@@ -4975,4 +5022,113 @@ async fn manual_update_check_in_offline_mode_explains_without_request() {
     assert!(snapshot.settings.notice.as_ref().unwrap().is_error);
     assert_eq!(mock.count(|call| matches!(call, Call::CheckUpdate)), 0);
     stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn manual_update_download_reports_speed_then_installs_and_quits() {
+    let mock = Mock::new();
+    mock.set_update_release();
+    let gate = mock.hold_download();
+    let (bridge, task) = ready(&mock, true).await;
+    bridge.send_async(UiCommand::CheckUpdates).await.unwrap();
+    wait_for(&bridge, |snapshot| {
+        snapshot.update.available && !snapshot.update.downloading
+    })
+    .await;
+
+    bridge
+        .send_async(UiCommand::DownloadUpdate { accelerated: true })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot.update.downloading && snapshot.update.downloaded == 1024 * 1024
+    })
+    .await;
+    assert_eq!(snapshot.update.total, Some(2 * 1024 * 1024));
+    assert!(snapshot.update.speed_bytes_per_second > 0);
+    assert!(snapshot.visibility.update);
+    assert_eq!(
+        mock.count(|call| matches!(call, Call::DownloadUpdate(true))),
+        1
+    );
+
+    gate.send(()).unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| snapshot.quit).await;
+    assert!(!snapshot.visibility.update);
+    assert_eq!(
+        mock.count(
+            |call| matches!(call, Call::InstallUpdate(path) if path.ends_with("mock-update"))
+        ),
+        1
+    );
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn update_install_failure_keeps_download_and_allows_manual_open() {
+    let mock = Mock::new();
+    mock.set_update_release();
+    mock.fail_install("安装失败");
+    let (bridge, task) = ready(&mock, true).await;
+    bridge.send_async(UiCommand::CheckUpdates).await.unwrap();
+    wait_for(&bridge, |snapshot| snapshot.update.available).await;
+    bridge
+        .send_async(UiCommand::DownloadUpdate { accelerated: false })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        snapshot.update.error.as_deref() == Some("安装失败")
+    })
+    .await;
+    assert!(!snapshot.update.downloading);
+    assert!(!snapshot.update.installing);
+    assert!(!snapshot.quit);
+    assert!(
+        snapshot
+            .update
+            .path
+            .as_deref()
+            .is_some_and(|path| path.ends_with("mock-update"))
+    );
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn automatic_update_check_downloads_and_installs_without_prompt() {
+    let mock = Mock::new();
+    mock.set_update_release();
+    mock.0.disk.lock().unwrap().config.update.auto_check_updates = true;
+    let (bridge, task) =
+        Application::new(Arc::new(mock.clone()), ApplicationOptions::default()).start();
+    wait_for(&bridge, |snapshot| {
+        matches!(snapshot.startup, StartupState::Ready)
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if bridge.snapshot().quit {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("automatic update should complete and quit");
+    assert_eq!(
+        mock.count(|call| matches!(call, Call::DownloadUpdate(false))),
+        1
+    );
+    assert_eq!(
+        mock.count(
+            |call| matches!(call, Call::InstallUpdate(path) if path.ends_with("mock-update"))
+        ),
+        1
+    );
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
 }

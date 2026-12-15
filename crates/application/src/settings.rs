@@ -245,6 +245,7 @@ fn help(field: &str) -> &'static str {
         "main_server_pool" | "ex_server_pool" => {
             "每行一个 host:port，或输入 JSON 数组。最多 64 个节点。"
         }
+        "auto_check_updates" => "启动后自动检查更新；发现新版本会下载、安装并重启应用。",
         "visible_columns" => "JSON 对象的键为稳定列 ID 0–9，值为是否显示。",
         "column_order" => "按稳定列 ID 输入 JSON 数组，调整悬浮窗列顺序。",
         "column_max_widths" => "JSON 对象的键为列 ID，值 0 表示内容自适应。",
@@ -372,7 +373,7 @@ fn label(field: &str) -> &str {
         "gist_last_sync_time" => "上次同步时间",
         "gist_remote_updated_at" => "远端版本时间",
         "accept_beta_updates" => "接收测试版更新",
-        "auto_check_updates" => "自动检查更新",
+        "auto_check_updates" => "自动检查并安装更新",
         "enabled" => "启用日志",
         "level" => "日志级别",
         _ => field,
@@ -408,6 +409,7 @@ fn english_label(field: &str) -> String {
         "gist_token" => "GitHub token".into(),
         "gist_id" => "Gist ID".into(),
         "user_agent" => "Custom User-Agent".into(),
+        "auto_check_updates" => "Check, install and restart automatically".into(),
         _ => {
             let text = field.replace('_', " ");
             let mut chars = text.chars();
@@ -424,6 +426,9 @@ fn english_help(field: &str) -> &'static str {
             "Leave empty for system routing. A selected interface disables the remote proxy."
         }
         "user_agent_mode" => "Select one preset at startup and reuse it for the whole session.",
+        "auto_check_updates" => {
+            "When a newer release is found, download it, install it and restart automatically."
+        }
         "daily_kline_days" => "The chart loads 1049 history bars for panning and moving averages.",
         "daily_kline_ma_periods" => {
             "All periods can be disabled. Incomplete periods remain unavailable."

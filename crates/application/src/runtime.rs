@@ -197,6 +197,7 @@ enum Event {
     Update(u64, ServiceResult<Option<UpdateRelease>>),
     DownloadProgress(u64, DownloadProgress),
     Downloaded(u64, ServiceResult<PathBuf>),
+    UpdateInstalled(u64, ServiceResult<()>),
     ExportedDiagnostics(ServiceResult<PathBuf>),
     Operation(&'static str, ServiceResult<()>),
 }
@@ -246,6 +247,7 @@ impl Event {
             }
             Self::Update(_, result) => log_service_failure("check_update", result),
             Self::Downloaded(_, result) => log_service_failure("download_update", result),
+            Self::UpdateInstalled(_, result) => log_service_failure("install_update", result),
             Self::ExportedDiagnostics(result) => log_service_failure("export_diagnostics", result),
             Self::Operation(operation, result) => log_service_failure(operation, result),
             Self::DownloadProgress(..) => {}
@@ -296,6 +298,8 @@ struct Runtime {
     /// 本次更新检查是否由用户手动触发；自动检查失败时保持安静。
     update_check_manual: bool,
     download_generation: u64,
+    download_last_at: Option<Instant>,
+    download_last_bytes: u64,
     chart_cancel: CancellationToken,
     hover_cancel: CancellationToken,
     load_cancel: CancellationToken,
@@ -396,6 +400,8 @@ impl Runtime {
             update_generation: 0,
             update_check_manual: false,
             download_generation: 0,
+            download_last_at: None,
+            download_last_bytes: 0,
             chart_cancel: CancellationToken::new(),
             hover_cancel: CancellationToken::new(),
             load_cancel: CancellationToken::new(),
@@ -1014,9 +1020,12 @@ impl Runtime {
             UiCommand::CheckUpdates => self.check_update(true),
             UiCommand::DownloadUpdate { accelerated } => self.download_update(accelerated),
             UiCommand::CancelDownload => {
-                self.download_cancel.cancel();
-                self.download_generation = self.download_generation.wrapping_add(1);
-                self.state.update.downloading = false;
+                if self.state.update.downloading {
+                    self.download_cancel.cancel();
+                    self.download_generation = self.download_generation.wrapping_add(1);
+                    self.state.update.downloading = false;
+                    self.download_last_at = None;
+                }
             }
             UiCommand::OpenDownload => {
                 if let Some(path) = self.state.update.path.clone() {
@@ -2547,7 +2556,7 @@ impl Runtime {
         let Some(release) = self.update_release.clone() else {
             return;
         };
-        if self.offline {
+        if self.offline || self.state.update.downloading || self.state.update.installing {
             return;
         }
         self.download_cancel.cancel();
@@ -2556,10 +2565,14 @@ impl Runtime {
         let generation = self.download_generation;
         let cancel = self.download_cancel.clone();
         self.state.update.downloading = true;
+        self.state.update.installing = false;
         self.state.update.downloaded = 0;
         self.state.update.total = None;
+        self.state.update.speed_bytes_per_second = 0;
         self.state.update.path = None;
         self.state.update.error = None;
+        self.download_last_at = Some(Instant::now());
+        self.download_last_bytes = 0;
         let services = self.services.clone();
         let events = self.events.clone();
         let progress_events = events.clone();
@@ -3125,6 +3138,9 @@ impl Runtime {
                         self.state.update.notes = release.notes.clone();
                         self.update_release = Some(release);
                         self.state.visibility.update = true;
+                        if !manual {
+                            self.download_update(false);
+                        }
                     }
                     Ok(None) => {
                         self.state.update.available = false;
@@ -3148,11 +3164,57 @@ impl Runtime {
             {
                 self.state.update.downloaded = progress.downloaded;
                 self.state.update.total = progress.total;
+                let now = Instant::now();
+                if let Some(previous_at) = self.download_last_at {
+                    let previous_bytes = self.download_last_bytes;
+                    let elapsed = now.saturating_duration_since(previous_at);
+                    let delta = progress.downloaded.saturating_sub(previous_bytes);
+                    if delta > 0 && elapsed > Duration::ZERO {
+                        let sample = (delta as f64 / elapsed.as_secs_f64()).round() as u64;
+                        self.state.update.speed_bytes_per_second =
+                            if self.state.update.speed_bytes_per_second == 0 {
+                                sample
+                            } else {
+                                self.state
+                                    .update
+                                    .speed_bytes_per_second
+                                    .saturating_mul(3)
+                                    .saturating_add(sample)
+                                    / 4
+                            };
+                    }
+                }
+                self.download_last_at = Some(now);
+                self.download_last_bytes = progress.downloaded;
             }
             Event::Downloaded(generation, result) if generation == self.download_generation => {
                 self.state.update.downloading = false;
+                self.download_last_at = None;
                 match result {
-                    Ok(path) => self.state.update.path = Some(path.to_string_lossy().into()),
+                    Ok(path) => {
+                        self.state.update.path = Some(path.to_string_lossy().into());
+                        self.state.update.installing = true;
+                        let services = self.services.clone();
+                        let events = self.events.clone();
+                        tokio::spawn(async move {
+                            let result = services.install_update(path).await;
+                            let _ = events
+                                .send(Event::UpdateInstalled(generation, result))
+                                .await;
+                        });
+                    }
+                    Err(error) => self.state.update.error = Some(error.message),
+                }
+            }
+            Event::UpdateInstalled(generation, result)
+                if generation == self.download_generation =>
+            {
+                self.state.update.installing = false;
+                match result {
+                    Ok(()) => {
+                        self.state.visibility.update = false;
+                        self.state.quit = true;
+                    }
                     Err(error) => self.state.update.error = Some(error.message),
                 }
             }

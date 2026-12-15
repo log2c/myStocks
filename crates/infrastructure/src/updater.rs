@@ -6,6 +6,9 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
+    collections::BTreeSet,
+    fs::File,
+    io::Read,
     path::{Component, Path, PathBuf},
     time::Duration,
 };
@@ -400,6 +403,7 @@ pub struct DownloadProgress {
     pub bytes_received: u64,
     pub bytes_total: Option<u64>,
 }
+
 #[derive(Clone, Debug)]
 pub struct DownloadResult {
     pub path: PathBuf,
@@ -411,6 +415,264 @@ pub struct Updater {
     http: HttpClient,
     endpoints: UpdateEndpoints,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedUpdate {
+    /// The unique directory containing the extracted bundle. It is intentionally
+    /// outside the current installation bundle so a failed validation cannot
+    /// modify the running application.
+    pub staging_dir: PathBuf,
+    pub bundle_dir: PathBuf,
+    pub platform: DesktopPlatform,
+}
+
+impl StagedUpdate {
+    pub fn bundle_path(&self) -> &Path {
+        &self.bundle_dir
+    }
+
+    /// Return owned paths for handing to a process that will outlive this value.
+    pub fn into_paths(self) -> (PathBuf, PathBuf) {
+        (self.staging_dir, self.bundle_dir)
+    }
+}
+
+pub const MAX_UPDATE_ENTRIES: usize = 4096;
+pub const MAX_UPDATE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_UPDATE_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Extract a release archive into a unique sibling staging directory.
+///
+/// The archive must contain exactly one supported release bundle at its root:
+/// `MyStocks/` on Windows or `MyStocks.app/` on macOS. Every path is checked
+/// before extraction, and all limits are applied to uncompressed bytes. The
+/// returned directory is owned by the caller and should be removed after the
+/// replacement helper has completed.
+pub fn stage_update_archive(
+    archive: impl AsRef<Path>,
+    staging_parent: impl AsRef<Path>,
+) -> Result<StagedUpdate> {
+    stage_update_archive_for(archive, staging_parent, DesktopPlatform::current())
+}
+
+/// Platform-explicit form of [`stage_update_archive`], useful for packaging
+/// tests and callers that have already selected a release target.
+pub fn stage_update_archive_for(
+    archive: impl AsRef<Path>,
+    staging_parent: impl AsRef<Path>,
+    platform: DesktopPlatform,
+) -> Result<StagedUpdate> {
+    let archive = archive.as_ref();
+    let parent = staging_parent.as_ref();
+    let root = match platform {
+        DesktopPlatform::Windows => "MyStocks",
+        DesktopPlatform::MacOs => "MyStocks.app",
+        DesktopPlatform::Linux => {
+            return Err(Error::Config("当前发布包仅支持 Windows 或 macOS".into()));
+        }
+    };
+    if archive.as_os_str().is_empty() || parent.as_os_str().is_empty() {
+        return Err(Error::Config("更新包路径不能为空".into()));
+    }
+    if std::fs::symlink_metadata(archive)
+        .map_err(|error| Error::io("读取更新包", archive, error))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(Error::Config("更新包不能是符号链接".into()));
+    }
+    std::fs::create_dir_all(parent)
+        .map_err(|error| Error::io("创建更新 staging 父目录", parent, error))?;
+    if std::fs::symlink_metadata(parent)
+        .map_err(|error| Error::io("读取更新 staging 父目录", parent, error))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(Error::Config("更新 staging 父目录不能是符号链接".into()));
+    }
+
+    let file = File::open(archive).map_err(|error| Error::io("打开更新包", archive, error))?;
+    let mut zip =
+        zip::ZipArchive::new(file).map_err(|_| Error::payload("更新包解压", "ZIP 格式无效"))?;
+    if zip.is_empty() || zip.len() > MAX_UPDATE_ENTRIES {
+        return Err(Error::payload("更新包解压", "ZIP 条目数量无效"));
+    }
+
+    let mut names = BTreeSet::new();
+    let mut total_bytes = 0u64;
+    let mut has_executable = false;
+    let mut has_info_plist = false;
+    for index in 0..zip.len() {
+        let entry = zip
+            .by_index(index)
+            .map_err(|_| Error::payload("更新包解压", "ZIP 条目无法读取"))?;
+        let name = validate_zip_entry_name(entry.name(), root)?;
+        if !names.insert(name.clone()) {
+            return Err(Error::payload("更新包解压", "ZIP 含有重复路径"));
+        }
+        let mode = entry.unix_mode();
+        if mode.is_some_and(|mode| {
+            let kind = mode & 0o170000;
+            kind == 0o120000 || (kind != 0 && kind != 0o040000 && kind != 0o100000)
+        }) {
+            return Err(Error::payload("更新包解压", "ZIP 含有符号链接或特殊文件"));
+        }
+        if !entry.is_dir() {
+            let size = entry.size();
+            if size > MAX_UPDATE_FILE_BYTES {
+                return Err(Error::payload("更新包解压", "单个文件超过大小上限"));
+            }
+            total_bytes = total_bytes
+                .checked_add(size)
+                .ok_or_else(|| Error::payload("更新包解压", "文件总大小溢出"))?;
+            if total_bytes > MAX_UPDATE_TOTAL_BYTES {
+                return Err(Error::payload("更新包解压", "文件总大小超过上限"));
+            }
+        }
+        let expected_executable = match platform {
+            DesktopPlatform::Windows => format!("{root}/MyStocks.exe"),
+            DesktopPlatform::MacOs => format!("{root}/Contents/MacOS/MyStocks"),
+            DesktopPlatform::Linux => unreachable!(),
+        };
+        has_executable |= name == expected_executable;
+        has_info_plist |= name == format!("{root}/Contents/Info.plist");
+    }
+    if !has_executable || (platform == DesktopPlatform::MacOs && !has_info_plist) {
+        return Err(Error::payload(
+            "更新包解压",
+            "ZIP 不包含当前平台要求的应用 bundle",
+        ));
+    }
+
+    let staging = tempfile::Builder::new()
+        .prefix(".mystocks-update-")
+        .tempdir_in(parent)
+        .map_err(|error| Error::io("创建更新 staging 目录", parent, error))?;
+    let staging_path = staging.path().to_path_buf();
+    let bundle_path = staging_path.join(root);
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|_| Error::payload("更新包解压", "ZIP 条目无法读取"))?;
+        let name = validate_zip_entry_name(entry.name(), root)?;
+        let destination = staging_path.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if entry.is_dir() {
+            std::fs::create_dir_all(&destination)
+                .map_err(|error| Error::io("创建更新目录", &destination, error))?;
+            continue;
+        }
+        let parent = destination
+            .parent()
+            .ok_or_else(|| Error::payload("更新包解压", "ZIP 目标路径无效"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| Error::io("创建更新目录", parent, error))?;
+        if parent_has_symlink(parent, &staging_path) {
+            return Err(Error::payload("更新包解压", "ZIP 目标路径包含符号链接"));
+        }
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            .map_err(|error| Error::io("创建更新文件", &destination, error))?;
+        let expected_size = entry.size();
+        let mut copied = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = entry
+                .read(&mut buffer)
+                .map_err(|_| Error::payload("更新包解压", "ZIP 文件读取失败"))?;
+            if read == 0 {
+                break;
+            }
+            copied = copied
+                .checked_add(read as u64)
+                .ok_or_else(|| Error::payload("更新包解压", "文件大小溢出"))?;
+            if copied > expected_size || copied > MAX_UPDATE_FILE_BYTES {
+                return Err(Error::payload("更新包解压", "实际文件超过声明大小"));
+            }
+            std::io::Write::write_all(&mut output, &buffer[..read])
+                .map_err(|error| Error::io("写入更新文件", &destination, error))?;
+        }
+        if copied != expected_size {
+            return Err(Error::payload("更新包解压", "文件长度与 ZIP 声明不一致"));
+        }
+        output
+            .sync_all()
+            .map_err(|error| Error::io("同步更新文件", &destination, error))?;
+        apply_zip_permissions(
+            &destination,
+            entry.unix_mode(),
+            name == format!("{root}/Contents/MacOS/MyStocks"),
+        );
+    }
+    if !bundle_path.is_dir() {
+        return Err(Error::payload("更新包解压", "应用 bundle 目录缺失"));
+    }
+    let staging_dir = staging.keep();
+    Ok(StagedUpdate {
+        staging_dir,
+        bundle_dir: bundle_path,
+        platform,
+    })
+}
+
+fn validate_zip_entry_name(name: &str, root: &str) -> Result<String> {
+    if name.is_empty() || name.contains('\\') || name.contains('\0') || name.contains(':') {
+        return Err(Error::payload("更新包解压", "ZIP 路径包含非法字符"));
+    }
+    let path = Path::new(name);
+    let mut components = path.components();
+    if !matches!(components.next(), Some(Component::Normal(component)) if component == root)
+        || components.any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(Error::payload(
+            "更新包解压",
+            "ZIP 路径包含绝对路径或路径穿越",
+        ));
+    }
+    // `Path` drops a trailing separator, giving one canonical name for a
+    // directory entry and preventing duplicate file/directory aliases.
+    Ok(path
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
+fn parent_has_symlink(path: &Path, root: &Path) -> bool {
+    let mut current = path;
+    while current.starts_with(root) && current != root {
+        if std::fs::symlink_metadata(current)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return true;
+        }
+        current = match current.parent() {
+            Some(parent) => parent,
+            None => break,
+        };
+    }
+    false
+}
+
+fn apply_zip_permissions(path: &Path, mode: Option<u32>, executable: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = mode.map_or(0o644, |mode| mode & 0o777);
+        let permissions = if executable && permissions & 0o111 == 0 {
+            0o755
+        } else {
+            permissions
+        };
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(permissions));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode, executable);
+    }
+}
+
 impl Updater {
     pub fn new(http: HttpClient) -> Self {
         Self {
@@ -808,5 +1070,110 @@ mod tests {
         );
         assert!(validate_asset_name("../../evil").is_err());
         assert!(validate_asset_name("C:\\evil.zip").is_err());
+    }
+
+    #[test]
+    fn stages_valid_windows_bundle_and_preserves_failure_cleanup() {
+        let root = tempfile::tempdir().unwrap();
+        let archive_path = root.path().join("valid.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("MyStocks/MyStocks.exe", options).unwrap();
+        std::io::Write::write_all(&mut writer, b"binary").unwrap();
+        writer.start_file("MyStocks/LICENSE", options).unwrap();
+        std::io::Write::write_all(&mut writer, b"license").unwrap();
+        writer.finish().unwrap();
+
+        let staged =
+            stage_update_archive_for(&archive_path, root.path(), DesktopPlatform::Windows).unwrap();
+        assert_eq!(
+            std::fs::read(staged.bundle_path().join("MyStocks.exe")).unwrap(),
+            b"binary"
+        );
+        assert!(staged.staging_dir.starts_with(root.path()));
+        std::fs::remove_dir_all(staged.staging_dir).unwrap();
+
+        let traversal = root.path().join("traversal.zip");
+        let file = File::create(&traversal).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer.start_file("MyStocks/../outside", options).unwrap();
+        std::io::Write::write_all(&mut writer, b"nope").unwrap();
+        writer.finish().unwrap();
+        assert!(
+            stage_update_archive_for(&traversal, root.path(), DesktopPlatform::Windows).is_err()
+        );
+        assert!(
+            !std::fs::read_dir(root.path())
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".mystocks-update-"))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_bundle_structure_and_symlink_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let archive_path = root.path().join("invalid.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer
+            .start_file("MyStocks/not-the-executable", options)
+            .unwrap();
+        std::io::Write::write_all(&mut writer, b"nope").unwrap();
+        writer.finish().unwrap();
+        assert!(
+            stage_update_archive_for(&archive_path, root.path(), DesktopPlatform::Windows).is_err()
+        );
+
+        let archive_path = root.path().join("symlink.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer
+            .add_symlink("MyStocks/MyStocks.exe", "target", options)
+            .unwrap();
+        writer.finish().unwrap();
+        assert!(
+            stage_update_archive_for(&archive_path, root.path(), DesktopPlatform::Windows).is_err()
+        );
+    }
+
+    #[test]
+    fn stages_valid_macos_bundle_and_requires_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let archive_path = root.path().join("macos.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, content) in [
+            ("MyStocks.app/Contents/Info.plist", b"plist".as_slice()),
+            ("MyStocks.app/Contents/MacOS/MyStocks", b"binary".as_slice()),
+        ] {
+            writer.start_file(name, options).unwrap();
+            std::io::Write::write_all(&mut writer, content).unwrap();
+        }
+        writer.finish().unwrap();
+        let staged =
+            stage_update_archive_for(&archive_path, root.path(), DesktopPlatform::MacOs).unwrap();
+        assert_eq!(
+            std::fs::read(staged.bundle_path().join("Contents/MacOS/MyStocks")).unwrap(),
+            b"binary"
+        );
+        std::fs::remove_dir_all(staged.staging_dir).unwrap();
+
+        let missing = root.path().join("missing-plist.zip");
+        let file = File::create(&missing).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file("MyStocks.app/Contents/MacOS/MyStocks", options)
+            .unwrap();
+        std::io::Write::write_all(&mut writer, b"binary").unwrap();
+        writer.finish().unwrap();
+        assert!(stage_update_archive_for(&missing, root.path(), DesktopPlatform::MacOs).is_err());
     }
 }
