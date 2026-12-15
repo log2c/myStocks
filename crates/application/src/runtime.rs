@@ -1,11 +1,6 @@
 //! 单一应用状态机。耗时服务只在工作任务中执行，结果携带代次重新进入消息循环。
 
-use crate::{
-    away::{AwayClock, AwayTracker},
-    ports::*,
-    presentation, settings,
-    ui::*,
-};
+use crate::{ports::*, presentation, settings, ui::*};
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveTime, Timelike, Utc};
 use mystocks_domain::{
     AlertEvaluator, AlertRule, Config, MarketFamily, QuoteSnapshot, Rect, SecurityId, StockGroup,
@@ -282,7 +277,6 @@ struct Runtime {
     draft_indexes: Vec<WatchItem>,
     // name 仅存 API 元数据；自选别名在展示时应用，绝不写入此缓存。
     quotes: BTreeMap<SecurityId, QuoteSnapshot>,
-    away: AwayTracker,
     alerts: AlertEvaluator,
     next_alert_id: u64,
     generation: u64,
@@ -384,7 +378,6 @@ impl Runtime {
             indexes: Vec::new(),
             draft_indexes: Vec::new(),
             quotes: BTreeMap::new(),
-            away: AwayTracker::default(),
             alerts: AlertEvaluator::default(),
             next_alert_id: 1,
             events,
@@ -489,16 +482,6 @@ impl Runtime {
         self.download_cancel.cancel();
         self.services.shutdown().await;
         tracing::info!("application stopped");
-    }
-
-    fn away_clock(&self) -> AwayClock {
-        AwayClock {
-            monotonic: Instant::now().saturating_duration_since(self.started_at),
-            wall_time_ms: Some(Utc::now().timestamp_millis()),
-            // Quote-source dates provide a conservative fallback when no exchange
-            // session generation is available from the application services.
-            session_id: None,
-        }
     }
 
     fn publish(&mut self) {
@@ -1001,24 +984,6 @@ impl Runtime {
                 }
             }
             UiCommand::ClearAlertEvents => self.alerts.clear_events(),
-            UiCommand::AwayStarted => {
-                // A repeated hide preserves the active baseline and any completed result.
-                if self
-                    .away
-                    .begin(&self.quotes, self.away_clock(), self.alerts.sequence())
-                {
-                    self.state.away_summary = None;
-                }
-            }
-            UiCommand::AwayFinished => {
-                if let Some(summary) =
-                    self.away
-                        .finish(&self.quotes, self.away_clock(), self.alerts.sequence())
-                {
-                    self.state.away_summary = Some(summary);
-                }
-            }
-            UiCommand::DismissAwaySummary => self.state.away_summary = None,
             UiCommand::SaveSettings => self.save_settings(),
             UiCommand::ExportDiagnostics => self.export_diagnostics(),
             UiCommand::CloseSettings => {
@@ -2752,7 +2717,6 @@ impl Runtime {
                             .into_iter()
                             .map(|item| item.security)
                             .collect();
-                        let away_now = self.away_clock();
                         for mut patch in batch.patches {
                             patch.name = patch
                                 .name
@@ -2763,9 +2727,6 @@ impl Runtime {
                                 // Costs belong to committed watch items, never provider metadata.
                                 patch.cost = None;
                                 let outcome = quote.apply_patch(&patch);
-                                if !outcome.ignored && outcome.changed {
-                                    self.away.observe(quote, away_now);
-                                }
                                 if !outcome.ignored
                                     && outcome.changed
                                     && patch.updated_at_ms.is_some()

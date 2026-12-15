@@ -367,7 +367,6 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
             840.,
             595.,
         ),
-        (WindowKind::Settings, "settings-away.png", 840., 595.),
         (WindowKind::Settings, "settings-minimum.png", 816., 578.),
         (WindowKind::Settings, "settings-enlarged.png", 1080., 765.),
         (WindowKind::Settings, "settings-scrollbars.png", 960., 680.),
@@ -410,16 +409,6 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
         });
         let mut scenario = snapshot.clone();
         match filename {
-            "settings-away.png" => {
-                scenario.away_summary = Some(mystocks_application::away::AwaySummary {
-                    elapsed: std::time::Duration::from_secs(307),
-                    total_stocks: 3,
-                    up_count: 2,
-                    down_count: 1,
-                    alerts_during_away: 2,
-                    ..mystocks_application::away::AwaySummary::default()
-                });
-            }
             name if name.starts_with("settings-alerts") => {
                 let security = mystocks_domain::SecurityId::parse("tdx:main:1:600519")?;
                 scenario.settings.watchlist = vec![WatchEntry {
@@ -614,8 +603,6 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                                 view.alert_settings.history_open = true;
                             }
                         });
-                    } else if filename == "settings-away.png" {
-                        view.update(cx, |view, _| view.selected_section = "away".into());
                     }
                     if kind == WindowKind::Market {
                         view.update(cx, |view, _| match filename {
@@ -718,18 +705,6 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                 Some((945., 595.)),
                 "a native chart resize must emit its final persisted geometry"
             );
-        }
-        if filename == "settings-away.png" {
-            cx.update_window(handle, |_, window, cx| {
-                assert!(window.find("nav-away").visible());
-                assert!(window.find("away-dismiss").visible());
-                window.click("away-dismiss", cx);
-            })?;
-            cx.run_until_parked();
-            assert!(matches!(
-                commands.try_recv(),
-                Ok(UiCommand::DismissAwaySummary)
-            ));
         }
         if filename == "settings-alerts.png" {
             cx.update_window(handle, |_, window, cx| {

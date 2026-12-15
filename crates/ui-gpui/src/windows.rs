@@ -205,23 +205,13 @@ impl UiRuntime {
     }
 
     fn set_privacy_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
-        let was_masked = self.privacy.masked.get();
+        let _was_masked = self.privacy.masked.get();
         let eligible = std::array::from_fn(|index| {
             let slot = &self.slots[index];
             visible(&self.snapshot, slot.kind) && (slot.handle.is_some() || slot.opening)
         });
         if !self.privacy.set_masked(masked, eligible) {
             return;
-        }
-        if was_masked != masked {
-            send(
-                &self.bridge,
-                if masked {
-                    UiCommand::AwayStarted
-                } else {
-                    UiCommand::AwayFinished
-                },
-            );
         }
         self.update_tray();
         for (index, slot) in self.slots.iter().enumerate() {

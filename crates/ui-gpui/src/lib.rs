@@ -189,11 +189,7 @@ impl AppView {
             })
         });
         let floating_passthrough = snapshot.floating_style.mouse_passthrough;
-        let selected_section = if kind == WindowKind::Settings && snapshot.away_summary.is_some() {
-            "away"
-        } else {
-            "refresh"
-        };
+        let selected_section = "refresh";
         let view = Self {
             kind,
             bridge,
@@ -330,9 +326,6 @@ impl AppView {
     }
 
     fn set_snapshot(&mut self, snapshot: Arc<AppSnapshot>, cx: &mut Context<Self>) {
-        let new_away_summary = self.kind == WindowKind::Settings
-            && self.snapshot.away_summary.is_none()
-            && snapshot.away_summary.is_some();
         if !windows::privacy_masked(cx)
             && self.kind == WindowKind::Market
             && let Some(code) = self.hover_code.as_deref()
@@ -417,10 +410,6 @@ impl AppView {
         self.settings_input_baselines
             .retain(|key, _| self.inputs.contains_key(key));
         self.snapshot = snapshot;
-        if new_away_summary {
-            self.selected_section = "away".into();
-            self.settings_body_scroll.set_offset(Point::default());
-        }
         if !windows::privacy_masked(cx) {
             self.reading_tick();
         }
@@ -665,7 +654,7 @@ impl AppView {
                     .flex_1()
                     .overflow_y_scroll()
                     .p_5()
-                    .child(update.notes.clone()),
+                    .child(gpui_kit::base::markdown(update.notes.clone())),
             );
         if busy {
             let status = if update.installing {
