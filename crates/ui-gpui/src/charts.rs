@@ -410,17 +410,6 @@ impl AppView {
                             )
                             .when(chart.period == period, |button| button.primary())
                         }),
-                    )
-                    .child(
-                        div()
-                            .id("chart-latest-label")
-                            .flex_1()
-                            .min_w_0()
-                            .text_right()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .truncate()
-                            .child(chart_latest_label(&chart)),
                     ),
             )
             .when(chart.period.is_timeline(), |this| {
@@ -723,30 +712,6 @@ fn chart_change_color(chart: &ChartView, change: Option<f64>) -> Hsla {
         _ => chart.style.foreground,
     })
     .into()
-}
-
-fn chart_latest_label(chart: &ChartView) -> String {
-    if chart.period.is_timeline() {
-        format!(
-            "最新{} · {}",
-            chart_period_labels(chart.period).0,
-            chart
-                .timeline
-                .last()
-                .map(|point| chart_text(&point.label))
-                .unwrap_or_else(|| "—".into())
-        )
-    } else {
-        format!(
-            "最新{} · {}",
-            chart_period_labels(chart.period).0,
-            chart
-                .candles
-                .last()
-                .map(|bar| chart_text(&bar.label))
-                .unwrap_or_else(|| "—".into())
-        )
-    }
 }
 
 fn chart_metrics(values: Vec<(&'static str, String)>) -> Div {
@@ -1242,6 +1207,15 @@ fn timeline_session_positions(chart: &ChartView, positions: &[f32]) -> Vec<(f32,
         .collect()
 }
 
+fn five_day_separator_positions(session_positions: &[(f32, f32)]) -> Vec<f32> {
+    session_positions
+        .iter()
+        .skip(1)
+        .map(|(begin, _)| *begin)
+        .filter(|begin| begin.is_finite())
+        .collect()
+}
+
 fn nearest_candle(chart: &ChartView, state: &ChartState, position: Point<Pixels>) -> Option<usize> {
     if chart.candles.is_empty() {
         return None;
@@ -1480,23 +1454,22 @@ fn paint_chart(
             }
         }
         if chart.period == ChartPeriod::FiveDay {
-            for (index, (session, (begin, end))) in chart
-                .timeline_sessions
-                .iter()
-                .zip(timeline_session_positions(chart, &positions))
-                .enumerate()
+            let session_positions = timeline_session_positions(chart, &positions);
+            for left in five_day_separator_positions(&session_positions)
+                .into_iter()
+                .map(|begin| x0 + px(plot_width * begin))
             {
-                let left = x0 + px(plot_width * begin);
-                // 5 日跨日分隔线与分时小时线同样只画在价格区。
-                if index > 0 {
-                    line(
-                        window,
-                        point(left, y0),
-                        point(left, y1),
-                        rgba(0xffffff1f).into(),
-                        0.5,
-                    );
-                }
+                // Emphasize cross-day boundaries without competing with the
+                // price curve; separators remain limited to the price pane.
+                line(
+                    window,
+                    point(left, y0),
+                    point(left, y1),
+                    rgba(0xffffff45).into(),
+                    1.,
+                );
+            }
+            for (session, (begin, end)) in chart.timeline_sessions.iter().zip(session_positions) {
                 let label_offset =
                     (plot_width * (begin + end) / 2. - 16.).clamp(0., (plot_width - 34.).max(0.));
                 text(
@@ -2571,12 +2544,25 @@ mod tests {
     use super::{
         Candle, ChartPeriod, ChartView, VOLUME_HEADROOM, axis_label, breadth_axis,
         breadth_count_label, candle_change_to_latest, candle_reference, change_amount,
-        chart_change, chart_change_amount, chart_identity, chart_period_labels, ma_legend_rows,
-        price_axis_range, timeline_axis, timeline_data_range, timeline_price_extrema,
-        timeline_volume_width,
+        chart_change, chart_change_amount, chart_identity, chart_period_labels,
+        five_day_separator_positions, ma_legend_rows, price_axis_range, timeline_axis,
+        timeline_data_range, timeline_price_extrema, timeline_volume_width,
     };
     use chrono::{TimeZone as _, Timelike as _};
     use mystocks_application::ui::{TimelinePoint, WindowKind};
+
+    #[test]
+    fn five_day_separator_positions_skip_first_session_and_invalid_values() {
+        assert_eq!(
+            five_day_separator_positions(&[(0., 0.2), (0.4, 0.6), (0.8, 1.)]),
+            vec![0.4, 0.8]
+        );
+        assert_eq!(five_day_separator_positions(&[(0., 1.)]), Vec::<f32>::new());
+        assert_eq!(
+            five_day_separator_positions(&[(0., 0.2), (f32::NAN, 0.6), (0.8, 1.)]),
+            vec![0.8]
+        );
+    }
 
     #[test]
     fn market_session_axis_compresses_midday_break_to_the_midpoint() {
