@@ -312,36 +312,49 @@ impl AppView {
                         .child(charts::distribution_canvas(market.distribution.clone())),
                 )
             }
-            _ => {
-                // 涨停、跌停分列展示，各自独立滚动。
-                let bridge = self.bridge.clone();
-                card.child(
-                    div()
-                        .h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .gap_3()
-                        .overflow_hidden()
-                        .child(limit_pool_column(
-                            "limit-up-scroll",
-                            "涨停池",
-                            LIMIT_UP,
-                            market.limit_up.len().to_string(),
-                            &market.limit_up,
-                            &bridge,
-                        ))
-                        .child(limit_pool_column(
-                            "limit-down-scroll",
-                            "跌停池",
-                            LIMIT_DOWN,
-                            market.limit_down.len().to_string(),
-                            &market.limit_down,
-                            &bridge,
-                        )),
-                )
-            }
+            _ => card.child(self.limit_pool_picker(market, cx)),
         };
         card
+    }
+    fn limit_pool_picker(&self, market: &MarketView, cx: &mut Context<Self>) -> Div {
+        let bridge = self.bridge.clone();
+        let pools = [&market.limit_up, &market.limit_down];
+        let titles = ["涨停池", "跌停池"];
+        let colors = [LIMIT_UP, LIMIT_DOWN];
+        let selected = self.limit_pool_tab.min(1);
+        let pool = pools[selected];
+        let id = if selected == 0 {
+            "limit-up-scroll"
+        } else {
+            "limit-down-scroll"
+        };
+        div()
+            .v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(
+                div()
+                    .h_flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .children((0..2).map(|index| {
+                        Button::new(("limit-pool-tab", index))
+                            .label(format!("{}·{}", titles[index], pools[index].len()))
+                            .small()
+                            .when(selected == index, |button| button.primary())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.limit_pool_tab = index;
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .child(div().flex_1().min_h_0().child(limit_pool_column(
+                id,
+                pool,
+                colors[selected],
+                &bridge,
+            )))
     }
     /// 旧版右栏：行业 / 概念 / 小时人气 / 今日人气排行。
     fn ranking_card(
@@ -908,10 +921,8 @@ fn sort_market_rows(
 /// 涨跌停池单列：每只股票以卡片展示名称、代码、涨跌幅、现价、成交额和封板形态。
 fn limit_pool_column(
     id: &'static str,
-    title: &'static str,
-    color: u32,
-    total: String,
     rows: &[LimitPoolRow],
+    color: u32,
     bridge: &UiBridge,
 ) -> Div {
     div()
@@ -922,16 +933,6 @@ fn limit_pool_column(
         .min_w_0()
         .min_h_0()
         .gap_1()
-        .child(
-            div()
-                .flex_shrink_0()
-                .pb_1()
-                .border_b_1()
-                .border_color(rgb(BORDER))
-                .text_xs()
-                .text_color(rgb(color))
-                .child(format!("{title}·{total}")),
-        )
         .child(
             div()
                 .id(id)

@@ -1622,14 +1622,14 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                         cx.notify();
                     });
                     window.render_frame(cx);
-                    // 旧版涨跌停池是左右两列并排，不再有切换按钮；两列同时渲染。
-                    let up = window.find("limit-up-scroll").bounds();
-                    let down = window.find("limit-down-scroll").bounds();
-                    assert!(up.origin.x < down.origin.x);
-                    assert!((up.origin.y - down.origin.y).abs() < px(1.));
+                    assert!(window.find("limit-up-scroll").visible());
                     window.click(("limit-up-scroll", 0usize), cx);
+                    window.click(("limit-pool-tab", 1usize), cx);
+                    window.render_frame(cx);
+                    assert!(window.find("limit-down-scroll").visible());
                     window.click(("limit-down-scroll", 0usize), cx);
                     assert_eq!(view.read(cx).market_tab, 2);
+                    assert_eq!(view.read(cx).limit_pool_tab, 1);
                     assert_eq!(view.read(cx).sort_column, 2);
                     assert!(!view.read(cx).sort_desc);
                 })?;
