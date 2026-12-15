@@ -324,17 +324,17 @@ impl AppView {
                         .overflow_hidden()
                         .child(limit_pool_column(
                             "limit-up-scroll",
-                            "涨停",
+                            "涨停池",
                             LIMIT_UP,
-                            count(market.summary.limit_up),
+                            market.limit_up.len().to_string(),
                             &market.limit_up,
                             &bridge,
                         ))
                         .child(limit_pool_column(
                             "limit-down-scroll",
-                            "跌停",
+                            "跌停池",
                             LIMIT_DOWN,
-                            count(market.summary.limit_down),
+                            market.limit_down.len().to_string(),
                             &market.limit_down,
                             &bridge,
                         )),
@@ -940,7 +940,7 @@ fn limit_pool_column(
                         .truncate()
                         .text_xs()
                         .text_color(rgb(color))
-                        .child(format!("{title} {total}")),
+                        .child(format!("{title}·{total}")),
                 )
                 .child(
                     div()
