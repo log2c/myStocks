@@ -205,7 +205,6 @@ impl UiRuntime {
     }
 
     fn set_privacy_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
-        let _was_masked = self.privacy.masked.get();
         let eligible = std::array::from_fn(|index| {
             let slot = &self.slots[index];
             visible(&self.snapshot, slot.kind) && (slot.handle.is_some() || slot.opening)
