@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 const MIN_STARTUP_DURATION: Duration = Duration::from_millis(2500);
 const AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 const SETTINGS_SAVE_DELAY: Duration = Duration::from_millis(300);
+const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Default)]
 pub struct ApplicationOptions {
@@ -64,11 +65,7 @@ impl Application {
 #[derive(Clone)]
 enum ConfigIntent {
     DisableAlertOneShots(Vec<AlertRule>),
-    Geometry {
-        window: WindowKind,
-        rect: Rect,
-        display: String,
-    },
+    GeometryBatch(Vec<(WindowKind, Rect, String)>),
     Settings {
         base: Box<Config>,
         config: Box<Config>,
@@ -339,6 +336,9 @@ struct Runtime {
     config_sequence: u64,
     config_queue: VecDeque<ConfigIntent>,
     config_save: Option<PendingConfig>,
+    pending_geometry: Vec<(WindowKind, Rect, String)>,
+    geometry_save_at: Option<Instant>,
+    shutdown_requested: bool,
     watch_sequence: u64,
     watch_queue: VecDeque<WatchIntent>,
     watch_save: Option<PendingWatch>,
@@ -439,6 +439,9 @@ impl Runtime {
             config_sequence: 0,
             config_queue: VecDeque::new(),
             config_save: None,
+            pending_geometry: Vec::new(),
+            geometry_save_at: None,
+            shutdown_requested: false,
             watch_sequence: 0,
             watch_queue: VecDeque::new(),
             watch_save: None,
@@ -465,6 +468,9 @@ impl Runtime {
                 command = commands.recv() => match command { Some(command) => self.command(command).await, None => break },
                 event = self.event_receiver.recv() => if let Some(event) = event { self.event(event).await; },
                 _ = tick.tick() => self.tick(),
+            }
+            if self.shutdown_requested && !self.writes_pending() {
+                self.state.quit = true;
             }
             if self.dirty && self.last_revision_push.elapsed() >= Duration::from_millis(16) {
                 self.publish();
@@ -618,6 +624,8 @@ impl Runtime {
     fn writes_pending(&self) -> bool {
         self.config_save.is_some()
             || !self.config_queue.is_empty()
+            || !self.pending_geometry.is_empty()
+            || self.geometry_save_at.is_some()
             || self.watch_save.is_some()
             || !self.watch_queue.is_empty()
             || self.remote_applying
@@ -1036,7 +1044,14 @@ impl Runtime {
                 });
             }
             UiCommand::DismissError => self.state.error = None,
-            UiCommand::Quit => self.state.quit = true,
+            UiCommand::Quit => {
+                if self.settings_save_at.is_some() {
+                    self.save_settings();
+                }
+                self.flush_pending_geometry();
+                self.shutdown_requested = true;
+                self.start_queued_work();
+            }
         }
         if let Some(receipt) = setting_receipt {
             // Confirm processing even on rejection/no-op; publish retains this watermark.
@@ -1325,6 +1340,12 @@ impl Runtime {
     fn tick(&mut self) {
         let now = Instant::now();
         self.finish_startup_at(now);
+        if self
+            .geometry_save_at
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.flush_pending_geometry();
+        }
         if self
             .settings_save_at
             .is_some_and(|deadline| now >= deadline)
@@ -1899,12 +1920,28 @@ impl Runtime {
             *draft_display = display.clone();
         }
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
-        self.config_queue.retain(|intent| !matches!(intent, ConfigIntent::Geometry { window: queued, .. } if *queued == window));
-        self.enqueue_config(ConfigIntent::Geometry {
-            window,
-            rect,
-            display,
+        self.pending_geometry
+            .retain(|(queued, _, _)| *queued != window);
+        self.pending_geometry.push((window, rect, display));
+        self.geometry_save_at = Some(Instant::now() + GEOMETRY_SAVE_DELAY);
+    }
+    fn flush_pending_geometry(&mut self) {
+        self.geometry_save_at = None;
+        if self.pending_geometry.is_empty() {
+            return;
+        }
+        let geometries = std::mem::take(&mut self.pending_geometry);
+        let changed_windows: Vec<_> = geometries.iter().map(|(window, _, _)| *window).collect();
+        self.config_queue.retain_mut(|intent| match intent {
+            ConfigIntent::GeometryBatch(queued) => {
+                queued.retain(|(window, _, _)| !changed_windows.contains(window));
+                !queued.is_empty()
+            }
+            _ => true,
         });
+        self.config_queue
+            .push_back(ConfigIntent::GeometryBatch(geometries));
+        self.start_config_save();
     }
     fn enqueue_config(&mut self, intent: ConfigIntent) {
         self.config_queue.push_back(intent);
@@ -1931,25 +1968,25 @@ impl Runtime {
                     }
                 }
             }
-            ConfigIntent::Geometry {
-                window,
-                rect,
-                display,
-            } => match window {
-                WindowKind::Floating => {
-                    config.appearance.window_rect = *rect;
-                    config.appearance.window_rect_display = display.clone();
+            ConfigIntent::GeometryBatch(geometries) => {
+                for (window, rect, display) in geometries {
+                    match window {
+                        WindowKind::Floating => {
+                            config.appearance.window_rect = *rect;
+                            config.appearance.window_rect_display = display.clone();
+                        }
+                        WindowKind::Market => {
+                            config.appearance.market_breadth_window_rect = *rect;
+                            config.appearance.market_breadth_window_rect_display = display.clone();
+                        }
+                        WindowKind::Chart => {
+                            config.appearance.chart_window_rect = *rect;
+                            config.appearance.chart_window_rect_display = display.clone();
+                        }
+                        _ => {}
+                    }
                 }
-                WindowKind::Market => {
-                    config.appearance.market_breadth_window_rect = *rect;
-                    config.appearance.market_breadth_window_rect_display = display.clone();
-                }
-                WindowKind::Chart => {
-                    config.appearance.chart_window_rect = *rect;
-                    config.appearance.chart_window_rect_display = display.clone();
-                }
-                _ => {}
-            },
+            }
             ConfigIntent::Settings {
                 base,
                 config: candidate,

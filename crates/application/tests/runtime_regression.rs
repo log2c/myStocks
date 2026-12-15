@@ -2345,8 +2345,8 @@ async fn geometry_autosave_keeps_settings_draft_and_does_not_reconfigure() {
     let configured = mock.count(|call| matches!(call, Call::Configure(_)));
     bridge
         .send_async(UiCommand::SetSetting {
-            key: "appearance.opacity".into(),
-            value: json!(0.45),
+            key: "network.proxy_port".into(),
+            value: json!(""),
         })
         .await
         .unwrap();
@@ -2369,8 +2369,11 @@ async fn geometry_autosave_keeps_settings_draft_and_does_not_reconfigure() {
     })
     .await;
     assert!(snapshot.visibility.settings);
-    assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.45));
-    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert_eq!(setting(&snapshot, "network.proxy_port"), json!(""));
+    assert_eq!(
+        mock.config().network.proxy_port,
+        Config::default().network.proxy_port
+    );
     assert_eq!(
         mock.count(|call| matches!(call, Call::Configure(_))),
         configured
@@ -2383,7 +2386,24 @@ async fn geometry_save_queue_serializes_and_keeps_latest_rectangle() {
     let mock = Mock::new();
     let (bridge, task) = ready(&mock, true).await;
     let first = mock.hold_save();
-    for x in [200.0, 300.0, 400.0] {
+    bridge
+        .send_async(UiCommand::SaveWindowRect {
+            display: String::new(),
+            window: WindowKind::Floating,
+            rect: WindowRect {
+                x: 200.0,
+                y: 100.0,
+                width: 600.0,
+                height: 220.0,
+            },
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::SaveConfig(_))) == 1
+    })
+    .await;
+    for x in [300.0, 400.0] {
         bridge
             .send_async(UiCommand::SaveWindowRect {
                 display: String::new(),
@@ -2398,12 +2418,12 @@ async fn geometry_save_queue_serializes_and_keeps_latest_rectangle() {
             .await
             .unwrap();
     }
+    first.send(Ok(())).unwrap();
     wait_for(&bridge, |_| {
-        mock.count(|call| matches!(call, Call::SaveConfig(_))) == 1
+        mock.count(|call| matches!(call, Call::SaveConfig(_))) == 2
+            && mock.config().appearance.window_rect.x == 400
     })
     .await;
-    first.send(Ok(())).unwrap();
-    wait_for(&bridge, |_| mock.config().appearance.window_rect.x == 400).await;
     let saved: Vec<_> = mock
         .calls()
         .into_iter()
@@ -2418,6 +2438,126 @@ async fn geometry_save_queue_serializes_and_keeps_latest_rectangle() {
     assert_eq!(saved, vec![200, 400]);
     assert!(bridge.snapshot().visibility.settings);
     stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn geometry_burst_debounces_and_batches_latest_rectangles_per_window() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    for (window, x) in [
+        (WindowKind::Floating, 100.0),
+        (WindowKind::Market, 200.0),
+        (WindowKind::Floating, 300.0),
+        (WindowKind::Chart, 400.0),
+        (WindowKind::Market, 500.0),
+        (WindowKind::Floating, 600.0),
+    ] {
+        bridge
+            .send_async(UiCommand::SaveWindowRect {
+                display: String::new(),
+                window,
+                rect: WindowRect {
+                    x,
+                    y: 100.0,
+                    width: 600.0,
+                    height: 220.0,
+                },
+            })
+            .await
+            .unwrap();
+    }
+    wait_for(&bridge, |snapshot| {
+        snapshot.floating_rect.is_some_and(|rect| rect.x == 600.0)
+            && snapshot.market_rect.is_some_and(|rect| rect.x == 500.0)
+            && snapshot.chart_rect.is_some_and(|rect| rect.x == 400.0)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveConfig(_))), 0);
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::SaveConfig(_))) == 1
+    })
+    .await;
+    let saved = mock
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::SaveConfig(config) => Some(config),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(saved.appearance.window_rect.x, 600);
+    assert_eq!(saved.appearance.market_breadth_window_rect.x, 500);
+    assert_eq!(saved.appearance.chart_window_rect.x, 400);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn reset_position_batches_default_geometries_into_one_save() {
+    let mock = Mock::new();
+    {
+        let mut disk = mock.0.disk.lock().unwrap();
+        disk.config.appearance.window_rect = mystocks_domain::Rect::new(300, 250, 800, 300);
+        disk.config.appearance.market_breadth_window_rect =
+            mystocks_domain::Rect::new(400, 350, 900, 600);
+    }
+    let (bridge, task) = ready(&mock, true).await;
+    bridge.send_async(UiCommand::ResetPosition).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::SaveConfig(_))) == 1
+    })
+    .await;
+    let saved = mock
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::SaveConfig(config) => Some(config),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(saved.appearance.window_rect.x, 120);
+    assert_eq!(saved.appearance.window_rect.y, 120);
+    assert_eq!(saved.appearance.window_rect.width, 760);
+    assert_eq!(saved.appearance.window_rect.height, 280);
+    assert_eq!(saved.appearance.market_breadth_window_rect.width, 0);
+    assert_eq!(saved.appearance.market_breadth_window_rect.height, 0);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn quit_flushes_pending_window_geometry_before_shutdown() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let held = mock.hold_save();
+    bridge
+        .send_async(UiCommand::SaveWindowRect {
+            display: String::new(),
+            window: WindowKind::Floating,
+            rect: WindowRect {
+                x: 777.0,
+                y: 222.0,
+                width: 600.0,
+                height: 220.0,
+            },
+        })
+        .await
+        .unwrap();
+    bridge.send_async(UiCommand::Quit).await.unwrap();
+    wait_for(&bridge, |_| {
+        mock.count(|call| matches!(call, Call::SaveConfig(_))) == 1
+    })
+    .await;
+    assert!(
+        !task.is_finished(),
+        "quit must wait for an in-flight config save"
+    );
+    held.send(Ok(())).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(mock.config().appearance.window_rect.x, 777);
+    assert_eq!(mock.count(|call| matches!(call, Call::SaveConfig(_))), 1);
 }
 
 #[tokio::test]
@@ -2440,7 +2580,16 @@ async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_r
         width: 945.,
         height: 595.,
     };
-    for x in [200., 300., rect.x] {
+    bridge
+        .send_async(UiCommand::SaveWindowRect {
+            display: String::new(),
+            window: WindowKind::Chart,
+            rect: WindowRect { x: 200., ..rect },
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |_| saves(&mock) == 1).await;
+    for x in [300., rect.x] {
         bridge
             .send_async(UiCommand::SaveWindowRect {
                 display: String::new(),
@@ -2450,10 +2599,7 @@ async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_r
             .await
             .unwrap();
     }
-    wait_for(&bridge, |snapshot| {
-        snapshot.chart_rect == Some(rect) && saves(&mock) == 1
-    })
-    .await;
+    wait_for(&bridge, |snapshot| snapshot.chart_rect == Some(rect)).await;
     first.send(Ok(())).unwrap();
     let snapshot = wait_for(&bridge, |snapshot| {
         mock.config().appearance.chart_window_rect.x == -320
