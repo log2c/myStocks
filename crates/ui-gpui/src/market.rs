@@ -838,9 +838,9 @@ impl AppView {
                         );
                         for &column in columns {
                             let color = match column {
-                                MarketColumn::Pct
-                                | MarketColumn::YearPct
-                                | MarketColumn::NetInflow => price_color(column.value(row)),
+                                MarketColumn::Pct | MarketColumn::NetInflow => {
+                                    price_color(column.value(row))
+                                }
                                 MarketColumn::Price => price_color(row.pct),
                                 _ => rgb(TEXT).into(),
                             };
@@ -867,12 +867,12 @@ impl AppView {
     }
 }
 
-/// 排序 ID 保留原有 1=涨幅、2=净流入、3=年涨幅、4=市值；新增 5=热度、6=价格。
+/// 排序 ID 保留原有 1=涨幅、2=净流入、4=市值；新增 5=热度、6=价格。
 #[derive(Clone, Copy)]
 enum MarketColumn {
     Pct,
     NetInflow,
-    YearPct,
+
     MarketCap,
     Heat,
     Price,
@@ -881,11 +881,11 @@ enum MarketColumn {
 impl MarketColumn {
     fn for_view(detailed: bool, rank_tab: usize) -> &'static [Self] {
         if detailed {
-            &[Self::Price, Self::Pct, Self::MarketCap, Self::YearPct]
+            &[Self::Price, Self::Pct, Self::MarketCap]
         } else if rank_tab >= 2 {
-            &[Self::Pct, Self::Heat, Self::YearPct]
+            &[Self::Pct, Self::Heat]
         } else {
-            &[Self::Pct, Self::NetInflow, Self::YearPct]
+            &[Self::Pct, Self::NetInflow]
         }
     }
 
@@ -893,7 +893,6 @@ impl MarketColumn {
         match self {
             Self::Pct => 1,
             Self::NetInflow => 2,
-            Self::YearPct => 3,
             Self::MarketCap => 4,
             Self::Heat => 5,
             Self::Price => 6,
@@ -904,7 +903,6 @@ impl MarketColumn {
         match self {
             Self::Pct => "涨跌幅",
             Self::NetInflow => "主力净流入",
-            Self::YearPct => "今年涨幅",
             Self::MarketCap => "市值",
             Self::Heat => "热度",
             Self::Price => "现价",
@@ -923,7 +921,6 @@ impl MarketColumn {
         match self {
             Self::Pct => row.pct,
             Self::NetInflow => row.net_inflow,
-            Self::YearPct => row.year_pct,
             Self::MarketCap => row.market_cap,
             Self::Heat => row.heat,
             Self::Price => row.price,
@@ -934,7 +931,7 @@ impl MarketColumn {
     fn text(self, row: &RankedRow) -> String {
         let value = self.value(row);
         match self {
-            Self::Pct | Self::YearPct => percent(value),
+            Self::Pct => percent(value),
             Self::NetInflow | Self::MarketCap => amount(value),
             Self::Heat => value
                 .map(|value| value.to_string())
@@ -1570,12 +1567,12 @@ mod tests {
     #[test]
     fn columns_match_board_popularity_and_constituent_semantics() {
         for (detailed, tab, expected) in [
-            (false, 0, vec![1, 2, 3]),
-            (false, 1, vec![1, 2, 3]),
-            (false, 2, vec![1, 5, 3]),
-            (false, 3, vec![1, 5, 3]),
-            (true, 0, vec![6, 1, 4, 3]),
-            (true, 3, vec![6, 1, 4, 3]),
+            (false, 0, vec![1, 2]),
+            (false, 1, vec![1, 2]),
+            (false, 2, vec![1, 5]),
+            (false, 3, vec![1, 5]),
+            (true, 0, vec![6, 1, 4]),
+            (true, 3, vec![6, 1, 4]),
         ] {
             let actual: Vec<_> = MarketColumn::for_view(detailed, tab)
                 .iter()
@@ -1631,7 +1628,6 @@ mod tests {
         for column in [
             MarketColumn::Pct,
             MarketColumn::NetInflow,
-            MarketColumn::YearPct,
             MarketColumn::MarketCap,
             MarketColumn::Heat,
             MarketColumn::Price,
