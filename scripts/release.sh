@@ -83,8 +83,14 @@ case "${1:-}" in
     [[ -n "$REMOTE_COMMIT" ]] || die 'Remote tag is required before release creation'
     if [[ -z "$release_id" ]]; then
       flags=()
+      notes_file="docs/releases/${TAG#v}.md"
       if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease --latest=false); fi
-      gh release create "$TAG" --verify-tag --target "$SHA" --title "myStocks $TAG" --generate-notes --draft "${flags[@]}"
+      if [[ -s "$notes_file" ]]; then
+        notes=(--notes-file "$notes_file")
+      else
+        notes=(--generate-notes)
+      fi
+      gh release create "$TAG" --verify-tag --target "$SHA" --title "myStocks $TAG" --draft "${flags[@]}" "${notes[@]}"
     fi
     for name in "${missing[@]}"; do gh release upload "$TAG" "$directory/$name"; done
     check_remote_tag
