@@ -31,6 +31,7 @@ use privacy::PrivacyState;
 const SETTINGS_DEFAULT_SIZE: (f32, f32) = (840., 595.);
 const SETTINGS_MIN_SIZE: (f32, f32) = (816., 578.);
 const SETTINGS_RATIO: (f32, f32) = (24., 17.);
+const CONSTITUENTS_DEFAULT_SIZE: (f32, f32) = (608., 560.);
 const MARKET_DEFAULT_SIZE: (f32, f32) = (760., 632.);
 /// 大盘最小尺寸为默认尺寸的 1.2 倍。
 const MARKET_MIN_SIZE: (f32, f32) = (MARKET_DEFAULT_SIZE.0 * 1.2, MARKET_DEFAULT_SIZE.1 * 1.2);
@@ -953,7 +954,7 @@ fn options(
         WindowKind::Settings => SETTINGS_DEFAULT_SIZE,
         WindowKind::Chart => CHART_WINDOW_DEFAULT_SIZE,
         WindowKind::HoverChart => HOVER_CHART_SIZE,
-        WindowKind::Constituents => (760., 560.),
+        WindowKind::Constituents => CONSTITUENTS_DEFAULT_SIZE,
         WindowKind::Update => (620., 520.),
     };
     let (saved_rect, saved_display) = match kind {
@@ -1079,7 +1080,7 @@ fn options(
         } else if kind == WindowKind::HoverChart {
             Some(size(
                 px(HOVER_CHART_MIN_WIDTH),
-                px(HOVER_CHART_MIN_WIDTH * CHART_WINDOW_RATIO.1 / CHART_WINDOW_RATIO.0),
+                px(HOVER_CHART_MIN_WIDTH * HOVER_CHART_RATIO.1 / HOVER_CHART_RATIO.0),
             ))
         } else {
             (kind == WindowKind::Chart)
@@ -1230,22 +1231,23 @@ fn settings_size_for_display(requested: Size<Pixels>, available: Size<Pixels>) -
     size(px(width as f32), px(height as f32))
 }
 
+const HOVER_CHART_RATIO: (f32, f32) = (27., 17.);
 const HOVER_CHART_MIN_WIDTH: f32 = 360.;
 const HOVER_WINDOW_MARGIN: f32 = 16.;
 
 fn hover_size_for_display(available: Size<Pixels>) -> Size<Pixels> {
     let available_width: f32 = available.width.into();
     let available_height: f32 = available.height.into();
-    let minimum_height = HOVER_CHART_MIN_WIDTH * CHART_WINDOW_RATIO.1 / CHART_WINDOW_RATIO.0;
+    let minimum_height = HOVER_CHART_MIN_WIDTH * HOVER_CHART_RATIO.1 / HOVER_CHART_RATIO.0;
     let maximum_width = (available_width - HOVER_WINDOW_MARGIN).max(HOVER_CHART_MIN_WIDTH);
     let maximum_height = (available_height - HOVER_WINDOW_MARGIN).max(minimum_height);
     let fitting_width =
-        maximum_width.min(maximum_height * CHART_WINDOW_RATIO.0 / CHART_WINDOW_RATIO.1);
+        maximum_width.min(maximum_height * HOVER_CHART_RATIO.0 / HOVER_CHART_RATIO.1);
     let width = HOVER_CHART_SIZE
         .0
         .min(fitting_width)
         .max(HOVER_CHART_MIN_WIDTH);
-    let height = width * CHART_WINDOW_RATIO.1 / CHART_WINDOW_RATIO.0;
+    let height = width * HOVER_CHART_RATIO.1 / HOVER_CHART_RATIO.0;
     size(px(width), px(height))
 }
 
@@ -1501,9 +1503,9 @@ fn apply_native_settings(
     if kind == WindowKind::HoverChart
         && let Err(error) = native_window.set_size_constraints(
             HOVER_CHART_MIN_WIDTH,
-            HOVER_CHART_MIN_WIDTH * CHART_WINDOW_RATIO.1 / CHART_WINDOW_RATIO.0,
-            CHART_WINDOW_RATIO.0,
-            CHART_WINDOW_RATIO.1,
+            HOVER_CHART_MIN_WIDTH * HOVER_CHART_RATIO.1 / HOVER_CHART_RATIO.0,
+            HOVER_CHART_RATIO.0,
+            HOVER_CHART_RATIO.1,
         )
     {
         tracing::warn!(%error, ?kind, "native hover chart size constraints failed");
@@ -1876,7 +1878,7 @@ mod display_geometry_tests {
             x: 120.,
             y: 40.,
             width: 810.,
-            height: 510.,
+            height: 586.5,
         };
         let (bounds, known) = saved_window_bounds(
             WindowKind::Chart,
@@ -1888,7 +1890,7 @@ mod display_geometry_tests {
         );
         assert_eq!(known, Some(right));
         assert_eq!(bounds.origin, point(px(1400.), px(40.)));
-        assert_eq!(bounds.size, size(px(810.), px(510.)));
+        assert_eq!(bounds.size, size(px(810.), px(586.5)));
         let rects = displays
             .iter()
             .map(|display| (display.id, display.bounds))
@@ -1963,10 +1965,16 @@ mod display_geometry_tests {
 #[cfg(test)]
 mod reset_geometry_tests {
     use super::{
-        WindowKind, WindowRect, chart_size_for_display, clamp_bounds, clamp_origin,
-        hover_size_for_display, normalize_chart_rect, settings_size_for_display, valid_rect,
+        CONSTITUENTS_DEFAULT_SIZE, WindowKind, WindowRect, chart_size_for_display, clamp_bounds,
+        clamp_origin, hover_size_for_display, normalize_chart_rect, settings_size_for_display,
+        valid_rect,
     };
     use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn constituents_window_uses_narrower_default_width() {
+        assert_eq!(CONSTITUENTS_DEFAULT_SIZE, (608., 560.));
+    }
 
     #[test]
     fn settings_default_and_display_fit_keep_content_ratio_and_minimum() {
@@ -2002,24 +2010,24 @@ mod reset_geometry_tests {
             (normalized.x, normalized.y, normalized.width),
             (-900., -400., 920.)
         );
-        assert!((normalized.height - 920. * 17. / 27.).abs() < 0.001);
+        assert!((normalized.height - 920. * 391. / 540.).abs() < 0.001);
         assert_eq!(normalize_chart_rect(normalized), normalized);
         let minimum = normalize_chart_rect(WindowRect {
             width: 100.,
             height: 20.,
             ..saved
         });
-        assert_eq!((minimum.width, minimum.height), (540., 340.));
-        let requested = size(px(810.), px(510.));
+        assert_eq!((minimum.width, minimum.height), (540., 391.));
+        let requested = size(px(810.), px(586.5));
         let available = size(px(640.), px(480.));
         let fitted = chart_size_for_display(WindowKind::Chart, requested, available);
         assert_eq!(fitted.width, px(640.));
         let height: f32 = fitted.height.into();
-        assert!((height - 640. * 17. / 27.).abs() < 0.001);
+        assert!((height - 640. * 391. / 540.).abs() < 0.001);
         let tiny = Bounds::new(point(px(-300.), px(40.)), size(px(320.), px(200.)));
-        // 主图保持 27:17 的最小尺寸；悬浮预览在小工作区等比缩小。
+        // 主图保持新比例的最小尺寸；悬浮预览在小工作区按旧比例缩小。
         for (kind, expected) in [
-            (WindowKind::Chart, gpui_kit::size(px(540.), px(340.))),
+            (WindowKind::Chart, gpui_kit::size(px(540.), px(391.))),
             (WindowKind::HoverChart, hover_size_for_display(tiny.size)),
         ] {
             let size = chart_size_for_display(kind, requested, tiny.size);

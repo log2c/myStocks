@@ -225,6 +225,22 @@ impl HttpClient {
         operation: &str,
         cancel: &CancellationToken,
     ) -> Result<Response> {
+        let response = self.send_response(builder, operation, cancel).await?;
+        if !response.status().is_success() {
+            return Err(Error::HttpStatus {
+                operation: operation.into(),
+                status: response.status().as_u16(),
+            });
+        }
+        Ok(response)
+    }
+
+    pub(crate) async fn send_response(
+        &self,
+        builder: RequestBuilder,
+        operation: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Response> {
         if cancel.is_cancelled() {
             return Err(Error::Canceled);
         }
@@ -254,14 +270,7 @@ impl HttpClient {
                 "HTTP 传输失败"
             ),
         }
-        let response = response?;
-        if !response.status().is_success() {
-            return Err(Error::HttpStatus {
-                operation: operation.into(),
-                status: response.status().as_u16(),
-            });
-        }
-        Ok(response)
+        response
     }
 
     pub async fn bytes(

@@ -186,8 +186,16 @@ impl Services {
         Ok(result.path)
     }
 
-    pub(super) async fn install_downloaded_update(&self, archive: PathBuf) -> ServiceResult<()> {
+    pub(super) async fn install_downloaded_update(
+        &self,
+        archive: PathBuf,
+        progress: tokio::sync::mpsc::UnboundedSender<UpdateInstallProgress>,
+    ) -> ServiceResult<()> {
         self.ensure_running()?;
+        let _ = progress.send(UpdateInstallProgress {
+            stage: UpdateInstallStage::Preparing,
+            ..Default::default()
+        });
         let executable = std::env::current_exe()
             .map_err(|error| ServiceError::new(format!("无法定位当前应用：{error}")))?;
         let target = mystocks_platform::system::current_application_bundle(&executable)
@@ -196,10 +204,30 @@ impl Services {
             .parent()
             .ok_or_else(|| ServiceError::new("当前应用目录无效"))?
             .to_path_buf();
+        let _ = progress.send(UpdateInstallProgress {
+            stage: UpdateInstallStage::Extracting,
+            ..Default::default()
+        });
+        let stage_progress = progress.clone();
         let staged = Self::blocking(move || {
-            updater::stage_update_archive(&archive, &parent).map_err(mapping::infrastructure_error)
+            updater::stage_update_archive_with_progress(
+                &archive,
+                &parent,
+                move |completed, total| {
+                    let _ = stage_progress.send(UpdateInstallProgress {
+                        stage: UpdateInstallStage::Extracting,
+                        completed_bytes: completed,
+                        total_bytes: Some(total),
+                    });
+                },
+            )
+            .map_err(mapping::infrastructure_error)
         })
         .await?;
+        let _ = progress.send(UpdateInstallProgress {
+            stage: UpdateInstallStage::PreparingRestart,
+            ..Default::default()
+        });
         let launch_args: Vec<_> = std::env::args_os().skip(1).collect();
         let staging_dir = staged.staging_dir.clone();
         let request = match mystocks_platform::system::prepare_update_restart(
@@ -214,6 +242,10 @@ impl Services {
                 return Err(ServiceError::new(error.to_string()));
             }
         };
+        let _ = progress.send(UpdateInstallProgress {
+            stage: UpdateInstallStage::StartingHelper,
+            ..Default::default()
+        });
         match mystocks_platform::system::spawn_update_restart(&request) {
             Ok(_) => Ok(()),
             Err(error) => {

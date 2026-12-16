@@ -119,14 +119,14 @@ impl Rect {
     }
 }
 
-pub const CHART_WINDOW_RATIO: (f32, f32) = (27., 17.);
-pub const CHART_WINDOW_MIN_SIZE: (f32, f32) = (540., 340.);
-pub const CHART_WINDOW_DEFAULT_SIZE: (f32, f32) = (810., 510.);
-/// 悬浮预览使用主图表的最小尺寸，不单独持久化或复用普通图表几何。
+pub const CHART_WINDOW_RATIO: (f32, f32) = (540., 391.);
+pub const CHART_WINDOW_MIN_SIZE: (f32, f32) = (540., 391.);
+pub const CHART_WINDOW_DEFAULT_SIZE: (f32, f32) = (810., 586.5);
+/// The hover preview keeps the original compact chart proportions.
 pub const HOVER_CHART_SIZE: (f32, f32) = (540., 340.);
 
 /// Content size in logical pixels. Preserve a valid width, derive height from
-/// 27:17, then enforce the minimum. Invalid sizes use the default. Use the same
+/// the chart ratio, then enforce the minimum. Invalid sizes use the default. Use the same
 /// policy for configuration migration, GPUI restore, and saved window bounds.
 pub fn normalize_chart_window_size(width: f64, height: f64) -> (f64, f64) {
     if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
@@ -144,7 +144,7 @@ pub fn normalize_chart_window_size(width: f64, height: f64) -> (f64, f64) {
 /// logical pixel of ratio error); width-based normalization remains idempotent.
 pub fn normalize_chart_window_rect(rect: Rect) -> Rect {
     if rect.is_empty() {
-        return Rect::new(120, 120, 810, 510);
+        return Rect::new(120, 120, 810, 587);
     }
     let (width, height) =
         normalize_chart_window_size(f64::from(rect.width), f64::from(rect.height));

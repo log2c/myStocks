@@ -665,35 +665,33 @@ impl TdxClient {
                     let mut items: Vec<_> = state
                         .items
                         .iter()
-                        .filter(|item| {
-                            item.name.to_uppercase().contains(&keyword)
-                                || item.symbol.code.to_uppercase().contains(&keyword)
-                                || item.symbol.canonical().to_uppercase().contains(&keyword)
-                        })
+                        .filter(|item| catalog_search_matches(item, &keyword))
                         .cloned()
                         .collect();
-                    let score = |item: &CatalogEntry| {
-                        let name = item.name.to_uppercase();
-                        let code = item.symbol.code.to_uppercase();
-                        if code == keyword || name == keyword {
-                            0
-                        } else if code.starts_with(&keyword) || name.starts_with(&keyword) {
-                            1
+                    if catalog_search_ready(&state, !items.is_empty()) {
+                        let score = |item: &CatalogEntry| {
+                            let name = item.name.to_uppercase();
+                            let code = item.symbol.code.to_uppercase();
+                            if code == keyword || name == keyword {
+                                0
+                            } else if code.starts_with(&keyword) || name.starts_with(&keyword) {
+                                1
+                            } else {
+                                2
+                            }
+                        };
+                        items.sort_by(|a, b| score(a).cmp(&score(b)).then(a.symbol.cmp(&b.symbol)));
+                        items.truncate(if (1..=100).contains(&count) {
+                            count
                         } else {
-                            2
-                        }
-                    };
-                    items.sort_by(|a, b| score(a).cmp(&score(b)).then(a.symbol.cmp(&b.symbol)));
-                    items.truncate(if (1..=100).contains(&count) {
-                        count
-                    } else {
-                        30
-                    });
-                    return Ok(SearchResult {
-                        items,
-                        warnings: state.warnings.clone(),
-                        loading_extended: state.loading_extended,
-                    });
+                            30
+                        });
+                        return Ok(SearchResult {
+                            items,
+                            warnings: state.warnings.clone(),
+                            loading_extended: state.loading_extended,
+                        });
+                    }
                 }
             }
             drop(state);
@@ -723,6 +721,43 @@ fn validate_member_query(board: &Symbol, query: &BoardMembersRequest) -> Result<
     }
     Ok(())
 }
+fn catalog_search_matches(item: &CatalogEntry, keyword: &str) -> bool {
+    item.name.to_uppercase().contains(keyword)
+        || item.symbol.code.to_uppercase().contains(keyword)
+        || item.symbol.canonical().to_uppercase().contains(keyword)
+}
+
+fn catalog_search_ready(state: &CatalogState, has_matches: bool) -> bool {
+    has_matches || !state.loading_extended
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CatalogState, catalog_search_matches, catalog_search_ready};
+    use crate::dto::{CatalogEntry, CatalogKind, Symbol};
+
+    #[test]
+    fn search_matches_chinese_security_names_and_waits_for_extended_catalog_on_miss() {
+        let entry = CatalogEntry {
+            symbol: Symbol::main(0, "300432").unwrap(),
+            name: "富临精工".into(),
+            kind: CatalogKind::Security,
+        };
+        assert!(catalog_search_matches(&entry, "富临精工"));
+        assert!(catalog_search_matches(&entry, "300432"));
+        assert!(!catalog_search_matches(&entry, "贵州茅台"));
+
+        let mut state = CatalogState {
+            loading_extended: true,
+            ..CatalogState::default()
+        };
+        assert!(!catalog_search_ready(&state, false));
+        assert!(catalog_search_ready(&state, true));
+        state.loading_extended = false;
+        assert!(catalog_search_ready(&state, false));
+    }
+}
+
 fn dedup_entries(items: &mut Vec<CatalogEntry>) {
     let mut seen = HashSet::new();
     items.retain(|item| seen.insert(item.symbol.clone()));

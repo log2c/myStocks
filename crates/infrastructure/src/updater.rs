@@ -315,6 +315,7 @@ fn asset_score(
 ) -> Option<u16> {
     let name = asset.name.to_ascii_lowercase();
     if asset.browser_download_url.is_empty()
+        || !name.ends_with(".zip")
         || name.contains("checksum")
         || name.contains("sha256")
         || name.contains("symbols")
@@ -359,24 +360,7 @@ fn asset_score(
     } else {
         80
     };
-    let extension = if name.ends_with(".dmg")
-        || name.ends_with(".exe")
-        || name.ends_with(".msi")
-        || name.ends_with(".appimage")
-    {
-        20
-    } else if name.ends_with(".zip")
-        || name.ends_with(".tar.gz")
-        || name.ends_with(".tar.xz")
-        || name.ends_with(".pkg")
-    {
-        10
-    } else if name.ends_with(".deb") || name.ends_with(".rpm") {
-        5
-    } else {
-        return None;
-    };
-    Some(score + extension)
+    Some(score + 10)
 }
 
 #[derive(Clone, Debug)]
@@ -452,7 +436,20 @@ pub fn stage_update_archive(
     archive: impl AsRef<Path>,
     staging_parent: impl AsRef<Path>,
 ) -> Result<StagedUpdate> {
-    stage_update_archive_for(archive, staging_parent, DesktopPlatform::current())
+    stage_update_archive_with_progress(archive, staging_parent, |_, _| {})
+}
+
+pub fn stage_update_archive_with_progress(
+    archive: impl AsRef<Path>,
+    staging_parent: impl AsRef<Path>,
+    progress: impl FnMut(u64, u64) + Send + 'static,
+) -> Result<StagedUpdate> {
+    stage_update_archive_for_with_progress(
+        archive,
+        staging_parent,
+        DesktopPlatform::current(),
+        progress,
+    )
 }
 
 /// Platform-explicit form of [`stage_update_archive`], useful for packaging
@@ -461,6 +458,15 @@ pub fn stage_update_archive_for(
     archive: impl AsRef<Path>,
     staging_parent: impl AsRef<Path>,
     platform: DesktopPlatform,
+) -> Result<StagedUpdate> {
+    stage_update_archive_for_with_progress(archive, staging_parent, platform, |_, _| {})
+}
+
+pub fn stage_update_archive_for_with_progress(
+    archive: impl AsRef<Path>,
+    staging_parent: impl AsRef<Path>,
+    platform: DesktopPlatform,
+    mut progress: impl FnMut(u64, u64),
 ) -> Result<StagedUpdate> {
     let archive = archive.as_ref();
     let parent = staging_parent.as_ref();
@@ -550,6 +556,9 @@ pub fn stage_update_archive_for(
         .map_err(|error| Error::io("创建更新 staging 目录", parent, error))?;
     let staging_path = staging.path().to_path_buf();
     let bundle_path = staging_path.join(root);
+    let mut completed_bytes = 0u64;
+    let mut reported_bytes = 0u64;
+    progress(0, total_bytes);
     for index in 0..zip.len() {
         let mut entry = zip
             .by_index(index)
@@ -592,6 +601,15 @@ pub fn stage_update_archive_for(
             }
             std::io::Write::write_all(&mut output, &buffer[..read])
                 .map_err(|error| Error::io("写入更新文件", &destination, error))?;
+            completed_bytes = completed_bytes
+                .checked_add(read as u64)
+                .ok_or_else(|| Error::payload("更新包解压", "文件总大小溢出"))?;
+            if completed_bytes.saturating_sub(reported_bytes) >= 256 * 1024
+                || completed_bytes == total_bytes
+            {
+                progress(completed_bytes, total_bytes);
+                reported_bytes = completed_bytes;
+            }
         }
         if copied != expected_size {
             return Err(Error::payload("更新包解压", "文件长度与 ZIP 声明不一致"));
@@ -1035,9 +1053,13 @@ mod tests {
         let release = ReleaseInfo {
             assets: [
                 "MyStocks-windows-release-v0.0.7.zip",
-                "MyStocks-macos-release-v0.0.7.zip",
+                "MyStocks-windows-release-v0.0.7.exe",
+                "MyStocks-windows-release-v0.0.7.msi",
+                "MyStocks-macos-release-arm64.zip",
+                "MyStocks-macos-release-x86_64.zip",
                 "MyStocks-macos-arm64.dmg",
                 "MyStocks-macos-x86_64.dmg",
+                "MyStocks-macos-arm64.pkg",
                 "MyStocks-macos-arm64.sha256",
             ]
             .into_iter()
@@ -1051,17 +1073,24 @@ mod tests {
         };
         assert_eq!(
             release
+                .asset_for(DesktopPlatform::Windows, Architecture::X86_64)
+                .unwrap()
+                .name,
+            "MyStocks-windows-release-v0.0.7.zip"
+        );
+        assert_eq!(
+            release
                 .asset_for(DesktopPlatform::MacOs, Architecture::Arm64)
                 .unwrap()
                 .name,
-            "MyStocks-macos-arm64.dmg"
+            "MyStocks-macos-release-arm64.zip"
         );
         assert_eq!(
             release
                 .asset_for(DesktopPlatform::MacOs, Architecture::X86_64)
                 .unwrap()
                 .name,
-            "MyStocks-macos-x86_64.dmg"
+            "MyStocks-macos-release-x86_64.zip"
         );
         assert!(
             release
@@ -1085,8 +1114,26 @@ mod tests {
         std::io::Write::write_all(&mut writer, b"license").unwrap();
         writer.finish().unwrap();
 
-        let staged =
-            stage_update_archive_for(&archive_path, root.path(), DesktopPlatform::Windows).unwrap();
+        let mut progress_updates = Vec::new();
+        let staged = stage_update_archive_for_with_progress(
+            &archive_path,
+            root.path(),
+            DesktopPlatform::Windows,
+            |completed, total| progress_updates.push((completed, total)),
+        )
+        .unwrap();
+        assert_eq!(progress_updates.first(), Some(&(0, 13)));
+        assert_eq!(progress_updates.last(), Some(&(13, 13)));
+        assert!(
+            progress_updates
+                .windows(2)
+                .all(|pair| pair[0].0 <= pair[1].0)
+        );
+        assert!(
+            progress_updates
+                .iter()
+                .all(|(completed, total)| total == &13 && completed <= total)
+        );
         assert_eq!(
             std::fs::read(staged.bundle_path().join("MyStocks.exe")).unwrap(),
             b"binary"

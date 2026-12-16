@@ -453,7 +453,12 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     })
                     .collect();
                 scenario.settings.available_indexes = scenario.settings.watchlist.clone();
-                scenario.settings.search_results = scenario.settings.watchlist[..30].to_vec();
+                scenario.settings.search_results = scenario.settings.watchlist[..29].to_vec();
+                scenario.settings.search_results.push(WatchEntry {
+                    code: "300432".into(),
+                    name: "富临精工".into(),
+                    cost: None,
+                });
                 scenario.settings.groups = (0..40)
                     .map(|index| GroupView {
                         name: format!("滚动分组 {index:02}"),
@@ -1035,6 +1040,22 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     }
                     assert!(window.find(("search-add", 29usize)).visible());
                     window.click(("search-add", 29usize), cx);
+                    assert!(matches!(commands.try_recv().ok(),
+                        Some(UiCommand::MutateWatchlist(WatchMutation::Replace(entries)))
+                            if entries.len() == 49
+                                && entries.last().is_some_and(|entry| entry.code == "300432" && entry.name == "富临精工")
+                    ));
+                    view.update(cx, |view, cx| {
+                        let mut next = (*view.snapshot).clone();
+                        next.settings.watchlist.push(WatchEntry {
+                            code: "300432".into(),
+                            name: "富临精工".into(),
+                            cost: None,
+                        });
+                        view.set_snapshot(Arc::new(next), cx);
+                    });
+                    window.render_frame(cx);
+                    assert_eq!(window.find(("search-add", 29usize)).disabled(), Some(true));
                     window.scroll("settings-watchlist-results", down(), cx);
                     assert!(window.find(("watch-remove", 47usize)).visible());
                     assert_eq!(window.find("watch-save").bounds().origin.y, save_top);

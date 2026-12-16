@@ -40,7 +40,7 @@ fn defaults_and_persisted_column_ids_match_old_app() {
 
 #[test]
 fn chart_geometry_defaults_for_legacy_configs_and_normalizes_invalid_sizes() {
-    let default = Rect::new(120, 120, 810, 510);
+    let default = Rect::new(120, 120, 810, 587);
     let legacy: Config = serde_json::from_value(serde_json::json!({"appearance": {}})).unwrap();
     assert_eq!(legacy.appearance.chart_window_rect, default);
     for (width, height) in [(0, 580), (860, -1)] {
@@ -49,13 +49,13 @@ fn chart_geometry_defaults_for_legacy_configs_and_normalizes_invalid_sizes() {
         config.normalize();
         assert_eq!(config.appearance.chart_window_rect, default);
     }
-    for (width, height) in [(100, 580), (400, 50), (539, 339), (540, 340)] {
+    for (width, height) in [(100, 580), (400, 50), (539, 390), (540, 391)] {
         let mut config = Config::default();
         config.appearance.chart_window_rect = Rect::new(-900, -400, width, height);
         config.normalize();
         assert_eq!(
             config.appearance.chart_window_rect,
-            Rect::new(-900, -400, 540, 340)
+            Rect::new(-900, -400, 540, 391)
         );
     }
     let mut config = Config::default();
@@ -63,15 +63,20 @@ fn chart_geometry_defaults_for_legacy_configs_and_normalizes_invalid_sizes() {
     config.normalize();
     assert_eq!(
         config.appearance.chart_window_rect,
-        Rect::new(-900, -400, 920, 579)
+        Rect::new(-900, -400, 920, 666)
     );
     let once = config.appearance.chart_window_rect;
     config.normalize();
     assert_eq!(config.appearance.chart_window_rect, once);
-    assert_eq!(normalize_chart_window_size(810., 999.), (810., 510.));
+    assert_eq!(normalize_chart_window_size(810., 999.).0, 810.);
+    assert!((normalize_chart_window_size(810., 999.).1 - 586.5).abs() < 0.001);
     for invalid in [0., -1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(normalize_chart_window_size(invalid, 340.), (810., 510.));
-        assert_eq!(normalize_chart_window_size(540., invalid), (810., 510.));
+        let default = normalize_chart_window_size(invalid, 391.);
+        assert_eq!(default.0, 810.);
+        assert!((default.1 - 586.5).abs() < 0.001);
+        let invalid_height = normalize_chart_window_size(540., invalid);
+        assert_eq!(invalid_height.0, 810.);
+        assert!((invalid_height.1 - 586.5).abs() < 0.001);
     }
 }
 

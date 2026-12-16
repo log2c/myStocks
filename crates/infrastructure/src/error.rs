@@ -27,6 +27,12 @@ pub enum Error {
     },
     #[error("HTTP {operation} 返回状态 {status}")]
     HttpStatus { operation: String, status: u16 },
+    #[error("HTTP {operation} 返回状态 {status}（GitHub：{reason}）")]
+    HttpStatusReason {
+        operation: String,
+        status: u16,
+        reason: &'static str,
+    },
     #[error("{operation} 返回格式不正确：{reason}")]
     Payload { operation: String, reason: String },
     #[error("响应超过允许的 {limit} 字节（{operation}）")]

@@ -478,11 +478,13 @@ impl Services {
             }
         }
         let lookup = self
-            .client(Duration::from_secs(if rows.is_empty() { 35 } else { 3 }))
+            .client(Duration::from_secs(if rows.is_empty() { 125 } else { 3 }))
             .search(query, 50)
             .await;
+        let mut incomplete_search = false;
         match lookup {
             Ok(result) => {
+                incomplete_search = !result.warnings.is_empty();
                 for warning in result.warnings {
                     tracing::debug!(message=%warning, "security search source failed");
                 }
@@ -505,6 +507,11 @@ impl Services {
             Err(_) => {}
         }
         self.ensure_generation(generation)?;
+        if rows.is_empty() && incomplete_search {
+            return Err(ServiceError::new(
+                "证券目录部分数据源不可用，未能确认搜索结果，请稍后重试。",
+            ));
+        }
         rows.truncate(50);
         Ok(rows)
     }

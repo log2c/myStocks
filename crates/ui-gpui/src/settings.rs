@@ -1871,6 +1871,7 @@ impl AppView {
             original.clone()
         };
         let search = self.snapshot.settings.search_results.clone();
+        let search_query = self.search.read(cx).value().trim().to_string();
         let filter = self.watchlist_filter.read(cx).value().to_string();
         let filter = filter.trim().to_lowercase();
         let entries: Vec<_> = entries
@@ -1949,11 +1950,27 @@ impl AppView {
             );
         let mut content = div().v_flex().gap_2();
         if self.snapshot.settings.search_loading {
-            content = content.child("正在搜索…");
+            content = content.child("正在搜索证券目录，首次加载可能需要一些时间…");
+        } else if let Some(error) = &self.snapshot.settings.search_error {
+            content = content.child(
+                div()
+                    .text_color(rgb(UP))
+                    .child(format!("搜索失败：{error}")),
+            );
+        } else if !search_query.is_empty() && search.is_empty() {
+            content = content.child("没有找到匹配的股票，请检查名称或代码后重试。");
+        }
+        if !search.is_empty() {
+            content = content.child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child("添加会先加入待保存的自选草稿；点击“保存自选”后生效。"),
+            );
         }
         for (index, entry) in search.iter().take(30).enumerate() {
+            let already_added = original.iter().any(|item| item.code == entry.code);
             let mut added = original.clone();
-            if !added.iter().any(|item| item.code == entry.code) {
+            if !already_added {
                 added.push(entry.clone());
             }
             let symbol = mystocks_domain::SecurityId::parse(&entry.code)
@@ -1968,12 +1985,15 @@ impl AppView {
                     .rounded_md()
                     .bg(rgb(PANEL))
                     .child(div().flex_1().child(format!("{}  {}", entry.name, symbol)))
-                    .child(action_button(
-                        ("search-add", index),
-                        "添加",
-                        &self.bridge,
-                        UiCommand::MutateWatchlist(WatchMutation::Replace(added)),
-                    )),
+                    .child(
+                        action_button(
+                            ("search-add", index),
+                            if already_added { "已添加" } else { "添加" },
+                            &self.bridge,
+                            UiCommand::MutateWatchlist(WatchMutation::Replace(added)),
+                        )
+                        .disabled(already_added),
+                    ),
             );
         }
         for (index, entry) in entries.iter().enumerate() {

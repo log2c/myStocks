@@ -934,11 +934,35 @@ fn limit_pool_column(
                                 .gap_2()
                                 .child(
                                     div()
+                                        .h_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
-                                        .text_sm()
-                                        .child(market_text(&row.name)),
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .truncate()
+                                                .text_sm()
+                                                .child(market_text(&row.name)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(10.))
+                                                .text_color(rgb(if row.reopened {
+                                                    color
+                                                } else {
+                                                    MUTED
+                                                }))
+                                                .whitespace_nowrap()
+                                                .child(if row.streak.is_empty() {
+                                                    "—".into()
+                                                } else {
+                                                    row.streak.clone()
+                                                }),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -957,31 +981,29 @@ fn limit_pool_column(
                                 .gap_2()
                                 .text_xs()
                                 .text_color(rgb(MUTED))
-                                .child(row.code.clone())
-                                .child(format!("现价 {}", number(row.price, 2))),
-                        )
-                        .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .text_size(px(10.))
-                                .text_color(rgb(MUTED))
-                                .child(format!(
-                                    "成交额 {}",
-                                    row.turnover
-                                        .map(compact_amount)
-                                        .unwrap_or_else(|| "—".into())
-                                ))
                                 .child(
                                     div()
-                                        .text_color(rgb(if row.reopened { color } else { MUTED }))
-                                        .child(if row.streak.is_empty() {
-                                            "—".into()
-                                        } else {
-                                            row.streak.clone()
-                                        }),
+                                        .h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().flex_shrink_0().child(market_code(&row.code)))
+                                        .child(
+                                            div().min_w_0().truncate().whitespace_nowrap().child(
+                                                format!(
+                                                    "成交额 {}",
+                                                    row.turnover
+                                                        .map(compact_amount)
+                                                        .unwrap_or_else(|| "—".into())
+                                                ),
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(format!("现价 {}", number(row.price, 2))),
                                 ),
                         )
                         .on_click(move |_, _, _| {
@@ -1330,7 +1352,7 @@ fn market_code(value: &str) -> String {
 mod tests {
     use super::{
         LIMIT_DOWN, LIMIT_UP, MARKET_INDEX_COUNT, MarketColumn, MarketSummary, RankedRow,
-        estimate_full_day_turnover, sort_market_rows,
+        estimate_full_day_turnover, market_code, sort_market_rows,
     };
 
     #[test]
@@ -1339,6 +1361,13 @@ mod tests {
         assert_ne!(LIMIT_UP, super::UP);
         assert_ne!(LIMIT_DOWN, super::DOWN);
         assert_eq!(MARKET_INDEX_COUNT, 14);
+    }
+
+    #[test]
+    fn limit_pool_codes_show_only_the_security_symbol() {
+        assert_eq!(market_code("tdx:main:0:300432"), "300432");
+        assert_eq!(market_code("tdx:ex:27:HSI"), "HSI");
+        assert_eq!(market_code("600519"), "600519");
     }
 
     #[test]

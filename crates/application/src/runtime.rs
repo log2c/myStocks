@@ -190,6 +190,7 @@ enum Event {
     Update(u64, ServiceResult<Option<UpdateRelease>>),
     DownloadProgress(u64, DownloadProgress),
     Downloaded(u64, ServiceResult<PathBuf>),
+    UpdateInstallProgress(u64, UpdateInstallProgress),
     UpdateInstalled(u64, ServiceResult<()>),
     ExportedDiagnostics(ServiceResult<PathBuf>),
     Operation(&'static str, ServiceResult<()>),
@@ -243,7 +244,7 @@ impl Event {
             Self::UpdateInstalled(_, result) => log_service_failure("install_update", result),
             Self::ExportedDiagnostics(result) => log_service_failure("export_diagnostics", result),
             Self::Operation(operation, result) => log_service_failure(operation, result),
-            Self::DownloadProgress(..) => {}
+            Self::DownloadProgress(..) | Self::UpdateInstallProgress(..) => {}
         }
     }
 }
@@ -614,6 +615,8 @@ impl Runtime {
         self.file_epoch = self.file_epoch.wrapping_add(1);
         self.search_generation = self.search_generation.wrapping_add(1);
         self.state.settings.search_loading = false;
+        self.state.settings.search_error = None;
+        self.state.settings.search_results.clear();
         self.constituent_generation = self.constituent_generation.wrapping_add(1);
         self.state.constituents.loading = false;
         self.cancel_chart(false);
@@ -1880,8 +1883,11 @@ impl Runtime {
         if query.trim().is_empty() || self.offline {
             self.state.settings.search_results.clear();
             self.state.settings.search_loading = false;
+            self.state.settings.search_error = None;
             return;
         }
+        self.state.settings.search_results.clear();
+        self.state.settings.search_error = None;
         self.state.settings.search_loading = true;
         let services = self.services.clone();
         let events = self.events.clone();
@@ -2641,6 +2647,7 @@ impl Runtime {
         let cancel = self.download_cancel.clone();
         self.state.update.downloading = true;
         self.state.update.installing = false;
+        self.state.update.install_progress = None;
         self.state.update.downloaded = 0;
         self.state.update.total = None;
         self.state.update.speed_bytes_per_second = 0;
@@ -2919,8 +2926,14 @@ impl Runtime {
             Event::Search(generation, result) if generation == self.search_generation => {
                 self.state.settings.search_loading = false;
                 match result {
-                    Ok(rows) => self.state.settings.search_results = rows,
-                    Err(error) => self.state.settings.status = error.message,
+                    Ok(rows) => {
+                        self.state.settings.search_results = rows;
+                        self.state.settings.search_error = None;
+                    }
+                    Err(error) => {
+                        self.state.settings.search_results.clear();
+                        self.state.settings.search_error = Some(error.message);
+                    }
                 }
             }
             Event::Probe(generation, result, restore) if generation == self.probe_generation => {
@@ -3265,22 +3278,55 @@ impl Runtime {
                     Ok(path) => {
                         self.state.update.path = Some(path.to_string_lossy().into());
                         self.state.update.installing = true;
+                        self.state.update.install_progress = Some(UpdateInstallProgress {
+                            stage: UpdateInstallStage::Preparing,
+                            ..Default::default()
+                        });
                         let services = self.services.clone();
                         let events = self.events.clone();
+                        let (progress, mut progress_receiver) = mpsc::unbounded_channel();
+                        let install_future =
+                            async move { services.install_update(path, progress).await };
+                        let mut installation = tokio::spawn(install_future);
                         tokio::spawn(async move {
-                            let result = services.install_update(path).await;
-                            let _ = events
-                                .send(Event::UpdateInstalled(generation, result))
-                                .await;
+                            let mut progress_open = true;
+                            loop {
+                                tokio::select! {
+                                    result = &mut installation => {
+                                        let result = match result {
+                                            Ok(result) => result,
+                                            Err(error) => Err(ServiceError::new(format!("更新安装任务异常退出：{error}"))),
+                                        };
+                                        let _ = events.send(Event::UpdateInstalled(generation, result)).await;
+                                        break;
+                                    }
+                                    progress = progress_receiver.recv(), if progress_open => {
+                                        match progress {
+                                            Some(progress) => {
+                                                if events.send(Event::UpdateInstallProgress(generation, progress)).await.is_err() {
+                                                    break;
+                                                }
+                                            }
+                                            None => progress_open = false,
+                                        }
+                                    }
+                                }
+                            }
                         });
                     }
                     Err(error) => self.state.update.error = Some(error.message),
                 }
             }
+            Event::UpdateInstallProgress(generation, progress)
+                if generation == self.download_generation && self.state.update.installing =>
+            {
+                self.state.update.install_progress = Some(progress);
+            }
             Event::UpdateInstalled(generation, result)
                 if generation == self.download_generation =>
             {
                 self.state.update.installing = false;
+                self.state.update.install_progress = None;
                 match result {
                     Ok(()) => {
                         self.state.visibility.update = false;

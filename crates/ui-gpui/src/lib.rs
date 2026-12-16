@@ -693,7 +693,7 @@ impl AppView {
             );
         if busy {
             let status = if update.installing {
-                "下载完成，正在安装并重启…".to_owned()
+                format_update_install_status(update.install_progress)
             } else {
                 let downloaded = format_megabytes(update.downloaded);
                 let total = update
@@ -707,8 +707,24 @@ impl AppView {
                 )
             };
             body = body.child(div().px_5().py_3().gap_2().v_flex().child(status).when(
-                update.downloading,
+                update.downloading
+                    || update.install_progress.is_some_and(|progress| {
+                        progress.stage == UpdateInstallStage::Extracting
+                            && progress.total_bytes.is_some_and(|total| total > 0)
+                    }),
                 |this| {
+                    let percentage = if update.downloading {
+                        percentage
+                    } else {
+                        update
+                            .install_progress
+                            .and_then(|progress| {
+                                progress.total_bytes.map(|total| {
+                                    (progress.completed_bytes as f32 / total as f32).clamp(0., 1.)
+                                })
+                            })
+                            .unwrap_or(0.)
+                    };
                     this.child(
                         div()
                             .h(px(5.))
@@ -775,6 +791,24 @@ impl AppView {
             }
         }
         body.child(actions)
+    }
+}
+
+fn format_update_install_status(progress: Option<UpdateInstallProgress>) -> String {
+    let Some(progress) = progress else {
+        return "下载完成，正在准备安装…".into();
+    };
+    match progress.stage {
+        UpdateInstallStage::Preparing => "正在准备安装目录…".into(),
+        UpdateInstallStage::Extracting => {
+            let Some(total) = progress.total_bytes.filter(|total| *total > 0) else {
+                return "正在解压更新包…".into();
+            };
+            let percent = (progress.completed_bytes as f64 * 100. / total as f64).clamp(0., 100.);
+            format!("正在解压更新包… {:.0}%", percent)
+        }
+        UpdateInstallStage::PreparingRestart => "正在准备替换应用…".into(),
+        UpdateInstallStage::StartingHelper => "正在启动安装并重启…".into(),
     }
 }
 
@@ -869,8 +903,8 @@ impl Render for AppView {
 #[cfg(test)]
 mod geometry_tests {
     use super::{
-        WindowKind, format_megabytes, format_speed, format_update_percentage,
-        persistent_window_rect,
+        UpdateInstallProgress, UpdateInstallStage, WindowKind, format_megabytes, format_speed,
+        format_update_install_status, format_update_percentage, persistent_window_rect,
     };
     use gpui_kit::{Bounds, point, px, size};
 
@@ -883,6 +917,21 @@ mod geometry_tests {
         assert_eq!(format_update_percentage(5, Some(4)), "100.0%");
         assert_eq!(format_update_percentage(1, None), "--");
         assert_eq!(format_update_percentage(1, Some(0)), "--");
+        assert_eq!(
+            format_update_install_status(Some(UpdateInstallProgress {
+                stage: UpdateInstallStage::Extracting,
+                completed_bytes: 1,
+                total_bytes: Some(4),
+            })),
+            "正在解压更新包… 25%"
+        );
+        assert_eq!(
+            format_update_install_status(Some(UpdateInstallProgress {
+                stage: UpdateInstallStage::StartingHelper,
+                ..Default::default()
+            })),
+            "正在启动安装并重启…"
+        );
     }
 
     #[test]
@@ -907,7 +956,7 @@ mod geometry_tests {
                     x: -120.,
                     y: 75.,
                     width: 945.,
-                    height: 595.,
+                    height: 684.25,
                 },
                 String::new(),
             ))
@@ -930,6 +979,11 @@ mod geometry_tests {
         };
         let bounds = Bounds::new(point(px(220.), px(125.)), size(px(945.), px(595.)));
         for kind in [WindowKind::Floating, WindowKind::Chart] {
+            let expected_height = if kind == WindowKind::Chart {
+                684.25
+            } else {
+                595.
+            };
             assert_eq!(
                 persistent_window_rect(kind, bounds, Some(&display)),
                 Some((
@@ -937,7 +991,7 @@ mod geometry_tests {
                         x: 120.,
                         y: 75.,
                         width: 945.,
-                        height: 595.,
+                        height: expected_height,
                     },
                     "display-a".into(),
                 ))

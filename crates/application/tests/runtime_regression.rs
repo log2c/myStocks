@@ -33,7 +33,9 @@ struct MockState {
     path_opens: Mutex<VecDeque<oneshot::Receiver<ServiceResult<()>>>>,
     update_release: Mutex<Option<UpdateRelease>>,
     download_gate: Mutex<Option<oneshot::Receiver<()>>>,
+    install_gate: Mutex<Option<oneshot::Receiver<()>>>,
     install_error: Mutex<Option<String>>,
+    install_panic: Mutex<bool>,
     remote: Mutex<RemoteData>,
     remote_watch: Mutex<Option<Watchlist>>,
     modified: Mutex<u64>,
@@ -93,7 +95,9 @@ impl Mock {
             path_opens: Mutex::new(VecDeque::new()),
             update_release: Mutex::new(None),
             download_gate: Mutex::new(None),
+            install_gate: Mutex::new(None),
             install_error: Mutex::new(None),
+            install_panic: Mutex::new(false),
             remote: Mutex::new(RemoteData {
                 content: "remote".into(),
                 updated_at: "remote-v2".into(),
@@ -133,8 +137,16 @@ impl Mock {
         *self.0.download_gate.lock().unwrap() = Some(receiver);
         sender
     }
+    fn hold_install(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        *self.0.install_gate.lock().unwrap() = Some(receiver);
+        sender
+    }
     fn fail_install(&self, message: &str) {
         *self.0.install_error.lock().unwrap() = Some(message.into());
+    }
+    fn panic_install(&self) {
+        *self.0.install_panic.lock().unwrap() = true;
     }
     fn hold_save(&self) -> Reply<()> {
         let (tx, rx) = oneshot::channel();
@@ -381,8 +393,24 @@ impl AppServices for Mock {
         }
         Ok(PathBuf::from("/tmp/mock-update"))
     }
-    async fn install_update(&self, path: PathBuf) -> ServiceResult<()> {
+    async fn install_update(
+        &self,
+        path: PathBuf,
+        progress: mpsc::UnboundedSender<UpdateInstallProgress>,
+    ) -> ServiceResult<()> {
         self.0.calls.lock().unwrap().push(Call::InstallUpdate(path));
+        let _ = progress.send(UpdateInstallProgress {
+            stage: UpdateInstallStage::Extracting,
+            completed_bytes: 1,
+            total_bytes: Some(2),
+        });
+        let gate = self.0.install_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
+        if std::mem::take(&mut *self.0.install_panic.lock().unwrap()) {
+            panic!("mock install panic");
+        }
         if let Some(error) = self.0.install_error.lock().unwrap().take() {
             return Err(ServiceError::new(error));
         }
@@ -2578,7 +2606,7 @@ async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_r
         x: -320.,
         y: 240.,
         width: 945.,
-        height: 595.,
+        height: 684.,
     };
     bridge
         .send_async(UiCommand::SaveWindowRect {
@@ -2605,7 +2633,7 @@ async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_r
         mock.config().appearance.chart_window_rect.x == -320
             && snapshot.chart_rect == Some(rect)
             && setting(snapshot, "appearance.chart_window_rect")
-                == json!({"x":-320,"y":240,"width":945,"height":595})
+                == json!({"x":-320,"y":240,"width":945,"height":684})
     })
     .await;
     let saved: Vec<_> = mock
@@ -2678,7 +2706,7 @@ async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
         x: 380.,
         y: 260.,
         width: 972.,
-        height: 612.,
+        height: 704.,
     };
     bridge
         .send_async(UiCommand::SaveWindowRect {
@@ -2704,7 +2732,7 @@ async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
     assert_eq!(snapshot.chart_rect, Some(rect));
     assert_eq!(
         setting(&snapshot, "appearance.chart_window_rect"),
-        json!({"x":380,"y":260,"width":972,"height":612})
+        json!({"x":380,"y":260,"width":972,"height":704})
     );
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.55));
     let notice = notice_sequence(&bridge);
@@ -2719,7 +2747,7 @@ async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
     let config = mock.config();
     assert_eq!(
         config.appearance.chart_window_rect,
-        mystocks_domain::Rect::new(380, 260, 972, 612)
+        mystocks_domain::Rect::new(380, 260, 972, 704)
     );
     assert_eq!(
         mock.count(|call| matches!(call, Call::Configure(_))),
@@ -2747,7 +2775,7 @@ async fn invalid_chart_geometry_and_hover_geometry_are_ignored() {
         x: 120.,
         y: 120.,
         width: 810.,
-        height: 510.,
+        height: 587.,
     };
     assert_eq!(bridge.snapshot().chart_rect, Some(default));
     let configured = mock.count(|call| matches!(call, Call::Configure(_)));
@@ -5243,6 +5271,40 @@ async fn manual_update_download_reports_speed_then_installs_and_quits() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn update_install_progress_is_visible_and_install_panic_clears_busy_state() {
+    let mock = Mock::new();
+    mock.set_update_release();
+    let (bridge, task) = ready(&mock, true).await;
+    bridge.send_async(UiCommand::CheckUpdates).await.unwrap();
+    wait_for(&bridge, |snapshot| snapshot.update.available).await;
+    let install_gate = mock.hold_install();
+    mock.panic_install();
+    bridge
+        .send_async(UiCommand::DownloadUpdate { accelerated: false })
+        .await
+        .unwrap();
+    let progress = wait_for(&bridge, |snapshot| {
+        snapshot
+            .update
+            .install_progress
+            .is_some_and(|progress| progress.stage == UpdateInstallStage::Extracting)
+    })
+    .await;
+    assert!(progress.update.installing);
+    assert_eq!(progress.update.install_progress.unwrap().completed_bytes, 1);
+    install_gate.send(()).unwrap();
+    let failed = wait_for(&bridge, |snapshot| !snapshot.update.installing).await;
+    assert!(
+        failed
+            .update
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("异常退出"))
+    );
+    stop(bridge, task).await;
 }
 
 #[tokio::test]

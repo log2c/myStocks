@@ -434,6 +434,8 @@ pub struct SettingsView {
     pub groups: Vec<GroupView>,
     pub search_results: Vec<WatchEntry>,
     pub search_loading: bool,
+    #[serde(default)]
+    pub search_error: Option<String>,
     pub dirty: bool,
     pub status: String,
     /// 正在进行的测速方向；两者都为 false 表示空闲。界面据此禁用按钮并
@@ -473,6 +475,23 @@ pub enum StartupState {
     Offline,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateInstallStage {
+    #[default]
+    Preparing,
+    Extracting,
+    PreparingRestart,
+    StartingHelper,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInstallProgress {
+    pub stage: UpdateInstallStage,
+    pub completed_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UpdateView {
     pub checking: bool,
@@ -484,6 +503,8 @@ pub struct UpdateView {
     pub speed_bytes_per_second: u64,
     pub downloading: bool,
     pub installing: bool,
+    #[serde(default)]
+    pub install_progress: Option<UpdateInstallProgress>,
     pub error: Option<String>,
     pub path: Option<String>,
 }

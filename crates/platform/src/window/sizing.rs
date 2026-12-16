@@ -88,15 +88,23 @@ mod tests {
 
     #[test]
     fn chart_normalization_and_minimum_are_stable() {
-        let chart = SizeConstraints::new(540., 340., 27., 17.).unwrap();
-        assert_eq!(chart.normalize(810., 510.), (810., 510.));
-        assert_eq!(chart.normalize(100., 10.), (540., 340.));
-        assert_eq!(chart.from_height(510.), (810., 510.));
+        let chart = SizeConstraints::new(540., 391., 540., 391.).unwrap();
+        let normalized = chart.normalize(810., 586.5);
+        assert!((normalized.0 - 810.).abs() < 1e-6);
+        assert!((normalized.1 - 586.5).abs() < 1e-4);
+        let minimum = chart.normalize(100., 10.);
+        assert!((minimum.0 - 540.).abs() < 1e-3);
+        assert!((minimum.1 - 391.).abs() < 1e-6);
+        let from_height = chart.from_height(586.5);
+        assert!((from_height.0 - 810.).abs() < 1e-3);
+        assert!((from_height.1 - 586.5).abs() < 1e-4);
         let normalized = chart.normalize(920., 640.);
         assert_eq!(normalized.0, 920.);
-        assert!((normalized.1 - 920. * 17. / 27.).abs() < 1e-9);
+        assert!((normalized.1 - 920. * 391. / 540.).abs() < 1e-9);
         assert_eq!(chart.normalize(normalized.0, normalized.1), normalized);
-        assert_eq!(chart.normalize(f64::NAN, 340.), (540., 340.));
+        let invalid = chart.normalize(f64::NAN, 391.);
+        assert!((invalid.0 - 540.).abs() < 1e-3);
+        assert!((invalid.1 - 391.).abs() < 1e-6);
     }
 
     #[test]
@@ -104,15 +112,17 @@ mod tests {
         let settings = SizeConstraints::new(816., 578., 24., 17.).unwrap();
         assert_eq!(settings.minimum_size(), (816., 578.));
         assert_eq!(settings.normalize(840., 595.), (840., 595.));
-        let raised = SizeConstraints::new(400., 340., 27., 17.).unwrap();
-        assert_eq!(raised.minimum_size(), (540., 340.));
+        let raised = SizeConstraints::new(400., 391., 540., 391.).unwrap();
+        let minimum = raised.minimum_size();
+        assert!((minimum.0 - 540.).abs() < 1e-3);
+        assert!((minimum.1 - 391.).abs() < 1e-6);
     }
 
     #[test]
     fn invalid_minima_and_ratios_are_rejected() {
         for invalid in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for field in 0..4 {
-                let mut values = [540., 340., 27., 17.];
+                let mut values = [540., 391., 540., 391.];
                 values[field] = invalid;
                 assert!(SizeConstraints::new(values[0], values[1], values[2], values[3]).is_err());
             }

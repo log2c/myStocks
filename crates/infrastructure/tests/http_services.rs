@@ -678,6 +678,94 @@ async fn gist_conflict_and_http_failure_do_not_expose_remote_body() {
         Err(Error::SyncConflict)
     ));
     assert_eq!(server.finish().await.len(), 1);
+    let mut reply = Reply::json(
+        json!({"message":"Validation Failed","errors":[{"message":"fixture-token private remote content"}]}),
+    );
+    reply.status = 400;
+    let server = MockServer::start(vec![reply]).await;
+    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
+    let error = client
+        .upload(
+            &credentials,
+            "ver: 1\nstocks: []",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("400"));
+    assert!(error.to_string().contains("参数校验失败"));
+    assert!(!error.to_string().contains("fixture-token"));
+    assert!(!error.to_string().contains("private remote content"));
+    server.finish().await;
+
+    let mut reply = Reply::json(json!({"message":"fixture-token private remote content"}));
+    reply.status = 400;
+    let server = MockServer::start(vec![reply]).await;
+    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
+    let error = client
+        .upload(
+            &credentials,
+            "ver: 1\nstocks: []",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("400"));
+    assert!(!error.to_string().contains("fixture-token"));
+    assert!(!error.to_string().contains("private remote content"));
+    server.finish().await;
+
+    let mut reply = Reply::bytes(b"{}");
+    reply.status = 400;
+    reply.content_length = Some(16 * 1024);
+    let server = MockServer::start(vec![reply]).await;
+    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
+    let error = client
+        .upload(
+            &credentials,
+            "ver: 1\nstocks: []",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("400"));
+    assert!(!error.to_string().contains("{}"));
+    server.finish().await;
+
+    let mut reply = Reply::json(json!({"message":"fixture-token private remote content"}));
+    reply.status = 400;
+    let server = MockServer::start(vec![reply]).await;
+    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
+    let error = client
+        .upload(
+            &credentials,
+            "ver: 1\nstocks: []",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("400"));
+    assert!(!error.to_string().contains("fixture-token"));
+    assert!(!error.to_string().contains("private remote content"));
+    server.finish().await;
+
+    let mut reply = Reply::bytes(b"{}");
+    reply.status = 400;
+    reply.content_length = Some(16 * 1024);
+    let server = MockServer::start(vec![reply]).await;
+    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
+    let error = client
+        .upload(
+            &credentials,
+            "ver: 1\nstocks: []",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("400"));
+    assert!(!error.to_string().contains("{}"));
+    server.finish().await;
+
     let mut reply = Reply::json(json!({"message":"fixture-token private remote content"}));
     reply.status = 403;
     let server = MockServer::start(vec![reply]).await;

@@ -344,7 +344,7 @@ impl Default for AppearanceConfig {
             tray_icon_path: String::new(),
             window_rect: Rect::new(120, 120, 760, 280),
             market_breadth_window_rect: Rect::default(),
-            chart_window_rect: Rect::new(120, 120, 810, 510),
+            chart_window_rect: Rect::new(120, 120, 810, 587),
             window_rect_display: String::new(),
             market_breadth_window_rect_display: String::new(),
             chart_window_rect_display: String::new(),

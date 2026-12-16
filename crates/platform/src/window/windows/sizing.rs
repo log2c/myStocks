@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn every_sizing_edge_preserves_opposite_anchor_and_client_ratio_at_high_dpi() {
-        let constraints = SizeConstraints::new(540., 340., 27., 17.).unwrap();
+        let constraints = SizeConstraints::new(540., 391., 540., 391.).unwrap();
         let metrics = Metrics {
             frame_width: 24,
             frame_height: 58,
@@ -356,7 +356,7 @@ mod tests {
             assert!(constrain_rect(&mut rect, edge, constraints, metrics));
             let width = rect.right - rect.left - metrics.frame_width;
             let height = rect.bottom - rect.top - metrics.frame_height;
-            assert_eq!((width, height), (810, 510));
+            assert_eq!((width, height), (810, 587));
             if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
                 assert_eq!(rect.right, 200);
             } else {
@@ -405,7 +405,7 @@ mod tests {
             // SAFETY: test-created live HWND; Window validates ownership again.
             let window = unsafe { Window::new(hwnd) }.unwrap();
             window
-                .set_size_constraints(SizeConstraints::new(540., 340., 27., 17.).unwrap())
+                .set_size_constraints(SizeConstraints::new(540., 391., 540., 391.).unwrap())
                 .unwrap();
             let mut first = 0;
             // SAFETY: live owner-thread HWND and valid output pointer.

@@ -956,7 +956,7 @@ mod tests {
         use mystocks_domain::Rect;
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(dir.path().join("settings.ini"));
-        let default = Rect::new(120, 120, 810, 510);
+        let default = Rect::new(120, 120, 810, 587);
         assert_eq!(
             store.load_config().unwrap().appearance.chart_window_rect,
             default
@@ -970,7 +970,7 @@ mod tests {
             .unwrap();
         let mut config = store.load_config().unwrap();
         assert_eq!(config.appearance.chart_window_rect, default);
-        let saved = Rect::new(-320, 240, 945, 595);
+        let saved = Rect::new(-320, 240, 945, 684);
         config.appearance.chart_window_rect = saved;
         store.save(&config).unwrap();
         let document = store.load_document().unwrap();

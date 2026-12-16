@@ -2,7 +2,7 @@
 
 use crate::ui::{
     Candle, ChartPeriod, ConstituentView, KlineAdjustment, MarketView, RankedRow, TimelinePoint,
-    WatchEntry,
+    UpdateInstallProgress, WatchEntry,
 };
 use async_trait::async_trait;
 use mystocks_domain::{Config, QuotePatch, WatchItem, Watchlist};
@@ -121,7 +121,11 @@ pub trait AppServices: Send + Sync + 'static {
         cancel: CancellationToken,
     ) -> ServiceResult<PathBuf>;
     /// 安装已完成下载的更新并安排应用重启；不支持时由调用方保留手动打开入口。
-    async fn install_update(&self, _path: PathBuf) -> ServiceResult<()> {
+    async fn install_update(
+        &self,
+        _path: PathBuf,
+        _progress: mpsc::UnboundedSender<UpdateInstallProgress>,
+    ) -> ServiceResult<()> {
         Err(ServiceError::new("自动安装更新不受支持 (unsupported)"))
     }
     /// 导出本地诊断信息，返回已完成导出的文件夹；默认实现不支持此功能。

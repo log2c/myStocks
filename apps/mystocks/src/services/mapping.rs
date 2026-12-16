@@ -51,7 +51,7 @@ pub(super) fn infrastructure_error(error: mystocks_infrastructure::Error) -> Ser
     let retryable = matches!(
         error,
         Error::Network { .. }
-            | Error::HttpStatus {
+            | Error::HttpStatusReason {
                 status: 408 | 429 | 500..=599,
                 ..
             }
