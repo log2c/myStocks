@@ -111,7 +111,6 @@ struct AppView {
     watchlist_filter: Entity<InputState>,
     new_group: Entity<InputState>,
     market_tab: usize,
-    limit_pool_tab: usize,
     /// 点击刷新后开始旋转的时刻；None 表示没有进行中的手动刷新。
     refresh_spin: Option<Instant>,
     refresh_spin_loading_seen: bool,
@@ -245,7 +244,6 @@ impl AppView {
             watchlist_filter,
             new_group,
             market_tab: 0,
-            limit_pool_tab: 0,
             refresh_spin: None,
             refresh_spin_loading_seen: false,
             breadth_hover: None,

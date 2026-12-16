@@ -211,7 +211,12 @@ impl AppView {
         market: &MarketView,
         cx: &mut Context<Self>,
     ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
-        let tabs = ["趋势", "分布", "涨跌停池"];
+        let tabs = [
+            "趋势".to_string(),
+            "分布".to_string(),
+            format!("涨停池·{}", market.limit_up.len()),
+            format!("跌停池·{}", market.limit_down.len()),
+        ];
         let mut card = market_panel()
             .id("market-breadth")
             .test_support()
@@ -225,7 +230,7 @@ impl AppView {
                     .gap_2()
                     .children(tabs.iter().enumerate().map(|(index, label)| {
                         Button::new(("market-tab", index))
-                            .label(*label)
+                            .label(label.clone())
                             .small()
                             .when(self.market_tab == index, |button| button.primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -323,49 +328,23 @@ impl AppView {
                         .child(charts::distribution_canvas(market.distribution.clone())),
                 )
             }
-            _ => card.child(self.limit_pool_picker(market, cx)),
+            2 | 3 => {
+                let bridge = self.bridge.clone();
+                let (id, rows, color) = if self.market_tab == 2 {
+                    ("limit-up-scroll", &market.limit_up, LIMIT_UP)
+                } else {
+                    ("limit-down-scroll", &market.limit_down, LIMIT_DOWN)
+                };
+                card.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(limit_pool_column(id, rows, color, &bridge)),
+                )
+            }
+            _ => card.child(empty_state("暂无数据", "选择市场数据查看", cx)),
         };
         card
-    }
-    fn limit_pool_picker(&self, market: &MarketView, cx: &mut Context<Self>) -> Div {
-        let bridge = self.bridge.clone();
-        let pools = [&market.limit_up, &market.limit_down];
-        let titles = ["涨停池", "跌停池"];
-        let colors = [LIMIT_UP, LIMIT_DOWN];
-        let selected = self.limit_pool_tab.min(1);
-        let pool = pools[selected];
-        let id = if selected == 0 {
-            "limit-up-scroll"
-        } else {
-            "limit-down-scroll"
-        };
-        div()
-            .v_flex()
-            .flex_1()
-            .min_h_0()
-            .gap_2()
-            .child(
-                div()
-                    .h_flex()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .children((0..2).map(|index| {
-                        Button::new(("limit-pool-tab", index))
-                            .label(format!("{}·{}", titles[index], pools[index].len()))
-                            .small()
-                            .when(selected == index, |button| button.primary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.limit_pool_tab = index;
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .child(div().flex_1().min_h_0().child(limit_pool_column(
-                id,
-                pool,
-                colors[selected],
-                &bridge,
-            )))
     }
     /// 旧版右栏：行业 / 概念 / 小时人气 / 今日人气排行。
     fn ranking_card(

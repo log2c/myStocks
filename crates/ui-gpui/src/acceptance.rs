@@ -1624,12 +1624,11 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     window.render_frame(cx);
                     assert!(window.find("limit-up-scroll").visible());
                     window.click(("limit-up-scroll", 0usize), cx);
-                    window.click(("limit-pool-tab", 1usize), cx);
+                    window.click(("market-tab", 3usize), cx);
                     window.render_frame(cx);
                     assert!(window.find("limit-down-scroll").visible());
                     window.click(("limit-down-scroll", 0usize), cx);
-                    assert_eq!(view.read(cx).market_tab, 2);
-                    assert_eq!(view.read(cx).limit_pool_tab, 1);
+                    assert_eq!(view.read(cx).market_tab, 3);
                     assert_eq!(view.read(cx).sort_column, 2);
                     assert!(!view.read(cx).sort_desc);
                 })?;
