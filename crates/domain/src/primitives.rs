@@ -122,8 +122,8 @@ impl Rect {
 pub const CHART_WINDOW_RATIO: (f32, f32) = (540., 391.);
 pub const CHART_WINDOW_MIN_SIZE: (f32, f32) = (540., 391.);
 pub const CHART_WINDOW_DEFAULT_SIZE: (f32, f32) = (810., 586.5);
-/// The hover preview keeps the original compact chart proportions.
-pub const HOVER_CHART_SIZE: (f32, f32) = (540., 340.);
+/// The hover preview is 20% taller while keeping its original width.
+pub const HOVER_CHART_SIZE: (f32, f32) = (540., 408.);
 
 /// Content size in logical pixels. Preserve a valid width, derive height from
 /// the chart ratio, then enforce the minimum. Invalid sizes use the default. Use the same

@@ -1231,7 +1231,7 @@ fn settings_size_for_display(requested: Size<Pixels>, available: Size<Pixels>) -
     size(px(width as f32), px(height as f32))
 }
 
-const HOVER_CHART_RATIO: (f32, f32) = (27., 17.);
+const HOVER_CHART_RATIO: (f32, f32) = (27., 20.4);
 const HOVER_CHART_MIN_WIDTH: f32 = 360.;
 const HOVER_WINDOW_MARGIN: f32 = 16.;
 
@@ -1932,19 +1932,19 @@ mod display_geometry_tests {
     fn hover_size_fits_small_work_areas_while_preserving_ratio() {
         assert_eq!(
             hover_size_for_display(size(px(1920.), px(1040.))),
-            size(px(540.), px(340.))
+            size(px(540.), px(408.))
         );
         let fitted = hover_size_for_display(size(px(480.), px(300.)));
         let width: f32 = fitted.width.into();
         let height: f32 = fitted.height.into();
         assert!(width <= 464. && height <= 284.);
-        assert!((width / height - 27. / 17.).abs() < 0.001);
+        assert!((width / height - 27. / 20.4).abs() < 0.001);
         assert!(width < 540.);
         let minimum = hover_size_for_display(size(px(320.), px(200.)));
         let width: f32 = minimum.width.into();
         let height: f32 = minimum.height.into();
         assert!((width - 360.).abs() < 0.001);
-        assert!((height - 360. * 17. / 27.).abs() < 0.001);
+        assert!((height - 360. * 20.4 / 27.).abs() < 0.001);
     }
 
     #[test]
