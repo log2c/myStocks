@@ -365,7 +365,19 @@ impl AppView {
             // 详情开关后等待新的首列 hover；整窗阅读状态与计时独立保留。
             self.hover_at = None;
         }
-        if self.snapshot.floating_style.font_size != snapshot.floating_style.font_size
+        if self.snapshot.active_group != snapshot.active_group
+            || self
+                .snapshot
+                .columns
+                .iter()
+                .filter(|column| column.visible)
+                .map(|column| column.id)
+                .ne(snapshot
+                    .columns
+                    .iter()
+                    .filter(|column| column.visible)
+                    .map(|column| column.id))
+            || self.snapshot.floating_style.font_size != snapshot.floating_style.font_size
             || self.snapshot.floating_style.padding != snapshot.floating_style.padding
             || self.snapshot.floating_style.font_family != snapshot.floating_style.font_family
         {

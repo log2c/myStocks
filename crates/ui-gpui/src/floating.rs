@@ -89,6 +89,17 @@ fn floating_cell_color(style: &FloatingStyle, reading: bool, tone: Tone) -> u32 
     }
 }
 
+fn floating_column_widths(widths: &[f32], minimum_total: f32) -> Vec<f32> {
+    let mut widths = widths.to_vec();
+    let total = widths.iter().sum::<f32>();
+    if let Some(last) = widths.last_mut()
+        && total < minimum_total
+    {
+        *last += minimum_total - total;
+    }
+    widths
+}
+
 #[derive(Debug)]
 struct FloatingBreadthSegment {
     bounds: Range<f32>,
@@ -154,40 +165,46 @@ impl AppView {
             .filter(|column| column.visible)
             .cloned()
             .collect();
-        for column in &columns {
-            let header = if style.show_header {
-                column.title.chars().count() as f32 * style.font_size + 14.
-            } else {
-                0.
-            };
-            let width = snapshot
-                .rows
-                .iter()
-                .filter_map(|row| row.cells.get(column.id))
-                .map(|cell| {
-                    cell.text
-                        .chars()
-                        .map(|c| if c.is_ascii() { 0.61 } else { 1.0 })
-                        .sum::<f32>()
-                        * style.font_size
-                        + 14.
-                })
-                .fold(header.max(26.), f32::max);
-            let width = if column.max_width > 0. {
-                width.min(column.max_width)
-            } else {
-                width
-            };
+        let measured_widths = columns
+            .iter()
+            .map(|column| {
+                let header = if style.show_header {
+                    column.title.chars().count() as f32 * style.font_size + 14.
+                } else {
+                    0.
+                };
+                let width = snapshot
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.cells.get(column.id))
+                    .map(|cell| {
+                        cell.text
+                            .chars()
+                            .map(|c| if c.is_ascii() { 0.61 } else { 1.0 })
+                            .sum::<f32>()
+                            * style.font_size
+                            + 14.
+                    })
+                    .fold(header.max(26.), f32::max);
+                if column.max_width > 0. {
+                    width.min(column.max_width)
+                } else {
+                    width
+                }
+            })
+            .collect::<Vec<_>>();
+        for (column, width) in columns.iter().zip(measured_widths) {
             self.floating_widths
                 .entry(column.id)
                 .and_modify(|maximum| *maximum = maximum.max(width))
                 .or_insert(width);
         }
-        let total_width = columns
+        let natural_widths = columns
             .iter()
             .map(|column| self.floating_widths.get(&column.id).copied().unwrap_or(72.))
-            .sum::<f32>()
-            .max(200.);
+            .collect::<Vec<_>>();
+        let column_widths = floating_column_widths(&natural_widths, 200.);
+        let total_width = column_widths.iter().sum::<f32>().max(200.);
         let height = style.padding * 2.
             + snapshot.rows.len() as f32 * style.row_height
             + 28.
@@ -414,9 +431,9 @@ impl AppView {
                     .h_flex()
                     .h(px(style.row_height))
                     .items_center()
-                    .children(columns.iter().map(|column| {
+                    .children(columns.iter().enumerate().map(|(index, column)| {
                         div()
-                            .w(px(*self.floating_widths.get(&column.id).unwrap_or(&72.)))
+                            .w(px(column_widths[index]))
                             .px_1()
                             .overflow_hidden()
                             .child(column.title.clone())
@@ -457,14 +474,14 @@ impl AppView {
                             cx.stop_propagation();
                         }
                     });
-                for (position, column) in columns.iter().enumerate() {
+                for (position, (column, width)) in columns.iter().zip(&column_widths).enumerate() {
                     let Some(cell) = row.cells.get(column.id) else {
                         continue;
                     };
                     let color = floating_cell_color(style, this.reading, cell.tone);
                     let mut cell_div = div()
                         .id((SharedString::from(format!("cell-{row_index}")), column.id))
-                        .w(px(*this.floating_widths.get(&column.id).unwrap_or(&72.)))
+                        .w(px(*width))
                         .h_full()
                         .px_1()
                         .flex()
@@ -554,11 +571,24 @@ impl AppView {
 mod tests {
     use super::{
         effective_floating_foreground, effective_floating_opacity, floating_background,
-        floating_breadth_geometry, floating_cell_color, floating_pointer_entered,
-        floating_pointer_left, floating_reading_active,
+        floating_breadth_geometry, floating_cell_color, floating_column_widths,
+        floating_pointer_entered, floating_pointer_left, floating_reading_active,
     };
     use mystocks_application::ui::{FloatingStyle, Tone};
     use std::time::Duration;
+
+    #[test]
+    fn narrow_floating_columns_expand_last_column_to_fill_minimum_width() {
+        let widths = floating_column_widths(&[48., 52.], 200.);
+        assert_eq!(widths, [48., 152.]);
+        assert_eq!(widths.iter().sum::<f32>(), 200.);
+    }
+
+    #[test]
+    fn floating_column_widths_preserve_wide_layout_and_empty_columns() {
+        assert_eq!(floating_column_widths(&[80., 150.], 200.), [80., 150.]);
+        assert!(floating_column_widths(&[], 200.).is_empty());
+    }
 
     #[test]
     fn pointer_poll_repairs_enter_state_for_transparent_windows() {
