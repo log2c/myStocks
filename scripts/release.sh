@@ -83,10 +83,18 @@ case "${1:-}" in
     [[ -n "$REMOTE_COMMIT" ]] || die 'Remote tag is required before release creation'
     if [[ -z "$release_id" ]]; then
       flags=()
-      notes_file="docs/releases/${TAG#v}.md"
+      notes_file="CHANGELOG.md"
+      notes_excerpt="$temporary/release-notes.md"
       if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease --latest=false); fi
       if [[ -s "$notes_file" ]]; then
-        notes=(--notes-file "$notes_file")
+        awk -v heading="## $VERSION" '
+          $0 == heading { found=1; next }
+          found && /^## / { exit }
+          found { print }
+        ' "$notes_file" > "$notes_excerpt"
+      fi
+      if [[ -s "$notes_excerpt" ]]; then
+        notes=(--notes-file "$notes_excerpt")
       else
         notes=(--generate-notes)
       fi
