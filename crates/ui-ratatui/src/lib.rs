@@ -1311,8 +1311,33 @@ fn timeline_x(timestamp: i64, periods: &[mystocks_application::ui::ChartTradePer
     offset
 }
 
+fn dense_line(points: &[(f64, f64)], subdivisions: usize) -> Vec<(f64, f64)> {
+    if points.len() < 2 || subdivisions <= 1 {
+        return points.to_vec();
+    }
+    let mut dense = Vec::with_capacity((points.len() - 1) * subdivisions + 1);
+    dense.push(points[0]);
+    for pair in points.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        for step in 1..subdivisions {
+            let ratio = step as f64 / subdivisions as f64;
+            dense.push((x0 + (x1 - x0) * ratio, y0 + (y1 - y0) * ratio));
+        }
+        dense.push((x1, y1));
+    }
+    dense
+}
+
+fn timeline_axis_labels() -> Vec<Span<'static>> {
+    ["09:30", "10:30", "11:30 / 13:00", "14:00", "15:00"]
+        .into_iter()
+        .map(Span::from)
+        .collect()
+}
+
 fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application::ui::ChartView) {
-    let points: Vec<(f64, f64)> = chart
+    let raw_points: Vec<(f64, f64)> = chart
         .timeline
         .iter()
         .map(|point| {
@@ -1322,17 +1347,28 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application
             )
         })
         .collect();
-    let averages: Vec<(f64, f64)> = chart
+    let points = dense_line(&raw_points, 4);
+    let mut average_points = Vec::new();
+    for pair in chart.timeline.windows(2) {
+        if let (Some(a0), Some(a1)) = (pair[0].average, pair[1].average) {
+            let x0 = timeline_x(pair[0].timestamp, &chart.trade_periods);
+            let x1 = timeline_x(pair[1].timestamp, &chart.trade_periods);
+            average_points.extend(dense_line(&[(x0, a0), (x1, a1)], 4).into_iter().take(4));
+        }
+    }
+    if let Some(last) = chart
         .timeline
-        .iter()
-        .filter_map(|point| {
-            point
-                .average
-                .map(|value| (timeline_x(point.timestamp, &chart.trade_periods), value))
-        })
-        .collect();
+        .last()
+        .filter(|point| point.average.is_some())
+    {
+        average_points.push((
+            timeline_x(last.timestamp, &chart.trade_periods),
+            last.average.unwrap_or_default(),
+        ));
+    }
+    let averages = average_points;
     let end_x =
-        trade_axis_length(&chart.trade_periods).max(points.last().map(|p| p.0).unwrap_or(1.0));
+        trade_axis_length(&chart.trade_periods).max(raw_points.last().map(|p| p.0).unwrap_or(1.0));
     let (low, high) = chart
         .timeline_low
         .zip(chart.timeline_high)
@@ -1376,12 +1412,7 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application
             .style(Style::default().fg(Color::DarkGray))
             .data(&reference),
     ];
-    let labels: Vec<Span<'_>> = chart
-        .timeline
-        .first()
-        .zip(chart.timeline.last())
-        .map(|(first, last)| vec![first.label.as_str().into(), last.label.as_str().into()])
-        .unwrap_or_default();
+    let labels = timeline_axis_labels();
     let y_labels: Vec<Span<'_>> = vec![format!("{min_y:.2}").into(), format!("{max_y:.2}").into()];
     let chart_areas = Layout::default()
         .direction(Direction::Vertical)
@@ -1961,6 +1992,30 @@ mod tests {
         }
         assert_eq!(view.range(200), 140..200);
         assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn intraday_interpolation_refines_only_between_actual_samples() {
+        let actual = [(0.0, 10.0), (3.0, 13.0)];
+        let refined = dense_line(&actual, 4);
+        assert_eq!(refined.len(), 5);
+        assert_eq!(refined.first(), Some(&actual[0]));
+        assert_eq!(refined.last(), Some(&actual[1]));
+        assert_eq!(refined[1], (0.75, 10.75));
+        assert_eq!(refined[3], (2.25, 12.25));
+        assert_eq!(dense_line(&actual[..1], 4), vec![actual[0]]);
+    }
+
+    #[test]
+    fn intraday_axis_labels_cover_full_session_and_lunch_boundary() {
+        let labels: Vec<_> = timeline_axis_labels()
+            .into_iter()
+            .map(|span| span.content.to_string())
+            .collect();
+        assert_eq!(
+            labels,
+            ["09:30", "10:30", "11:30 / 13:00", "14:00", "15:00"]
+        );
     }
 
     #[test]
