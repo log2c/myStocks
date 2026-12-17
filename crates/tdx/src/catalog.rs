@@ -731,6 +731,11 @@ fn catalog_search_ready(state: &CatalogState, has_matches: bool) -> bool {
     has_matches || !state.loading_extended
 }
 
+fn dedup_entries(items: &mut Vec<CatalogEntry>) {
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(item.symbol.clone()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CatalogState, catalog_search_matches, catalog_search_ready};
@@ -756,9 +761,4 @@ mod tests {
         state.loading_extended = false;
         assert!(catalog_search_ready(&state, false));
     }
-}
-
-fn dedup_entries(items: &mut Vec<CatalogEntry>) {
-    let mut seen = HashSet::new();
-    items.retain(|item| seen.insert(item.symbol.clone()));
 }

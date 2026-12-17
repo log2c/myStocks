@@ -237,27 +237,27 @@ impl GistClient {
             if matches!(status, 409 | 412) {
                 return Err(Error::SyncConflict);
             }
-            if status == 400 {
-                if let Ok(bytes) = read_body(response, "Gist 上传", 8 * 1024, cancel).await {
-                    let reason = serde_json::from_slice::<Value>(&bytes)
-                        .ok()
-                        .and_then(|body| {
-                            body.get("message")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        })
-                        .and_then(|message| match message.as_str() {
-                            "Validation Failed" => Some("参数校验失败"),
-                            "Problems parsing JSON" => Some("请求格式无效"),
-                            _ => None,
-                        });
-                    if let Some(reason) = reason {
-                        return Err(Error::HttpStatusReason {
-                            operation: "Gist 上传".into(),
-                            status,
-                            reason,
-                        });
-                    }
+            if status == 400
+                && let Ok(bytes) = read_body(response, "Gist 上传", 8 * 1024, cancel).await
+            {
+                let reason = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|body| {
+                        body.get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .and_then(|message| match message.as_str() {
+                        "Validation Failed" => Some("参数校验失败"),
+                        "Problems parsing JSON" => Some("请求格式无效"),
+                        _ => None,
+                    });
+                if let Some(reason) = reason {
+                    return Err(Error::HttpStatusReason {
+                        operation: "Gist 上传".into(),
+                        status,
+                        reason,
+                    });
                 }
             }
             return Err(Error::HttpStatus {
