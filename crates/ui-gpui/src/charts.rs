@@ -198,20 +198,6 @@ impl AppView {
         let hover = self.kind == WindowKind::HoverChart;
         let viewport = window.bounds().size;
         let compact = chart_compact(self.kind, viewport.width.into(), viewport.height.into());
-        let latest_index = chart.candles.len().checked_sub(1);
-        let latest_price = if chart.period.is_timeline() {
-            chart.timeline.last().map(|point| point.price)
-        } else {
-            chart.candles.last().map(|bar| bar.close)
-        };
-        let reference = if chart.period.is_timeline() {
-            chart.pre_close
-        } else {
-            latest_index.and_then(|index| candle_reference(&chart, index))
-        };
-        let change = chart_change(latest_price, reference);
-        // 涨跌额与涨跌幅同基准，缺失时保持未知而不是伪造成 0。
-        let amount = chart_change_amount(latest_price, reference);
         let selected = (!chart.period.is_timeline())
             .then(|| {
                 self.chart_state
@@ -219,6 +205,19 @@ impl AppView {
                     .and_then(|position| nearest_candle(&chart, &self.chart_state, position))
             })
             .flatten();
+        let selected_timeline = chart
+            .period
+            .is_timeline()
+            .then(|| {
+                self.chart_state
+                    .hover
+                    .and_then(|position| nearest_timeline(&chart, &self.chart_state, position))
+            })
+            .flatten();
+        let (latest_price, reference) = chart_header_values(&chart, selected_timeline, selected);
+        let change = chart_change(latest_price, reference);
+        // 涨跌额与涨跌幅同基准，缺失时保持未知而不是伪造成 0。
+        let amount = chart_change_amount(latest_price, reference);
         let root = div()
             .v_flex()
             .size_full()
@@ -1252,6 +1251,60 @@ fn nearest_candle(chart: &ChartView, state: &ChartState, position: Point<Pixels>
         .filter(|index| *index < chart.candles.len())
 }
 
+fn nearest_timeline(
+    chart: &ChartView,
+    state: &ChartState,
+    position: Point<Pixels>,
+) -> Option<usize> {
+    if chart.timeline.is_empty() {
+        return None;
+    }
+    let width: f32 = state.bounds.size.width.into();
+    let x: f32 = (position.x - state.bounds.origin.x).into();
+    let plot_width = width - 2. * PLOT_SIDE;
+    if !plot_width.is_finite() || plot_width <= 0. || !x.is_finite() {
+        return None;
+    }
+    nearest_timeline_position(
+        &timeline_positions(chart),
+        ((x - PLOT_SIDE) / plot_width).clamp(0., 1.),
+    )
+}
+
+fn nearest_timeline_position(positions: &[f32], target: f32) -> Option<usize> {
+    positions
+        .iter()
+        .enumerate()
+        .min_by(|(_, left), (_, right)| {
+            (**left - target).abs().total_cmp(&(**right - target).abs())
+        })
+        .map(|(index, _)| index)
+}
+
+fn chart_header_values(
+    chart: &ChartView,
+    selected_timeline: Option<usize>,
+    selected_candle: Option<usize>,
+) -> (Option<f64>, Option<f64>) {
+    if chart.period.is_timeline() {
+        let price = selected_timeline
+            .and_then(|index| chart.timeline.get(index))
+            .map(|point| point.price)
+            .or_else(|| chart.timeline.last().map(|point| point.price));
+        (price, chart.pre_close)
+    } else {
+        let index = selected_candle.or_else(|| latest_index(chart));
+        (
+            index.and_then(|index| chart.candles.get(index).map(|bar| bar.close)),
+            index.and_then(|index| candle_reference(chart, index)),
+        )
+    }
+}
+
+fn latest_index(chart: &ChartView) -> Option<usize> {
+    chart.candles.len().checked_sub(1)
+}
+
 /// 纵轴范围：分时轴已由 `timeline_axis` 给出精确区间；蜡烛图只按当前可见
 /// 区域的最高/最低价上下各留 3%，不再因为持仓成本在区间外而拉长坐标轴。
 fn price_axis_range(period: ChartPeriod, low: f64, high: f64) -> (f64, f64) {
@@ -1577,12 +1630,7 @@ fn paint_chart(
         if let Some(position) = state.hover {
             let offset: f32 = (position.x - x0).into();
             let target = (offset / plot_width.max(1.)).clamp(0., 1.);
-            let index = positions
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| (**a - target).abs().total_cmp(&(**b - target).abs()))
-                .map(|(index, _)| index)
-                .unwrap_or(0);
+            let index = nearest_timeline_position(&positions, target).unwrap_or(0);
             if let Some(value) = chart.timeline.get(index) {
                 let cross_x = x(index);
                 line(
@@ -2569,12 +2617,76 @@ mod tests {
     use super::{
         Candle, ChartPeriod, ChartView, VOLUME_HEADROOM, axis_label, breadth_axis,
         breadth_count_label, candle_change_to_latest, candle_reference, change_amount,
-        chart_change, chart_change_amount, chart_identity, chart_period_labels,
-        five_day_separator_positions, ma_legend_rows, price_axis_range, timeline_axis,
-        timeline_data_range, timeline_price_extrema, timeline_volume_width,
+        chart_change, chart_change_amount, chart_header_values, chart_identity,
+        chart_period_labels, five_day_separator_positions, ma_legend_rows,
+        nearest_timeline_position, price_axis_range, timeline_axis, timeline_data_range,
+        timeline_price_extrema, timeline_volume_width,
     };
     use chrono::{TimeZone as _, Timelike as _};
     use mystocks_application::ui::{TimelinePoint, WindowKind};
+
+    #[test]
+    fn timeline_hover_uses_nearest_compressed_position() {
+        let positions = [0., 0.25, 0.5, 0.75, 1.];
+        assert_eq!(nearest_timeline_position(&positions, 0.37), Some(1));
+        assert_eq!(nearest_timeline_position(&positions, 0.63), Some(3));
+        assert_eq!(nearest_timeline_position(&positions, -1.), Some(0));
+        assert_eq!(nearest_timeline_position(&positions, 2.), Some(4));
+        assert_eq!(nearest_timeline_position(&[], 0.5), None);
+    }
+
+    #[test]
+    fn hovered_chart_header_values_use_selected_point_and_restore_latest() {
+        let mut chart = ChartView {
+            period: ChartPeriod::Timeline,
+            pre_close: Some(10.),
+            timeline: vec![
+                TimelinePoint {
+                    price: 10.5,
+                    ..Default::default()
+                },
+                TimelinePoint {
+                    price: 9.5,
+                    ..Default::default()
+                },
+            ],
+            ..ChartView::default()
+        };
+        assert_eq!(
+            chart_header_values(&chart, Some(0), None),
+            (Some(10.5), Some(10.))
+        );
+        assert_eq!(
+            chart_header_values(&chart, None, None),
+            (Some(9.5), Some(10.))
+        );
+        chart.period = ChartPeriod::FiveDay;
+        assert_eq!(
+            chart_header_values(&chart, Some(0), None),
+            (Some(10.5), Some(10.))
+        );
+        chart.period = ChartPeriod::Day;
+        chart.candles = vec![
+            Candle {
+                close: 100.,
+                pre_close: Some(98.),
+                ..Default::default()
+            },
+            Candle {
+                close: 110.,
+                pre_close: Some(105.),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            chart_header_values(&chart, None, Some(0)),
+            (Some(100.), Some(98.))
+        );
+        assert_eq!(
+            chart_header_values(&chart, None, None),
+            (Some(110.), Some(105.))
+        );
+    }
 
     #[test]
     fn five_day_separator_positions_skip_first_session_and_invalid_values() {
