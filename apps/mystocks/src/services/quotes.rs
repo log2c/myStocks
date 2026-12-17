@@ -477,23 +477,21 @@ impl Services {
                 Err(error) => tracing::debug!(%error, "exact identifier search failed"),
             }
         }
-        let lookup = self
-            .client(Duration::from_secs(if rows.is_empty() { 125 } else { 3 }))
-            .search(query, 50)
-            .await;
-        let mut incomplete_search = false;
+        let network = self.network()?;
+        let cancel = self.request_cancel();
+        let lookup =
+            mystocks_infrastructure::eastmoney::search(&network.http, query, &cancel).await;
         match lookup {
             Ok(result) => {
-                incomplete_search = !result.warnings.is_empty();
-                for warning in result.warnings {
-                    tracing::debug!(message=%warning, "security search source failed");
-                }
                 let mut seen: BTreeSet<_> = rows.iter().map(|row| row.code.clone()).collect();
-                for item in result.items {
-                    if mapping::security(&item.symbol).is_err() {
+                for item in result {
+                    let Ok(security) = SecurityId::parse(&item.code) else {
+                        continue;
+                    };
+                    if !security.is_supported() {
                         continue;
                     }
-                    let code = item.symbol.canonical();
+                    let code = security.canonical();
                     if seen.insert(code.clone()) {
                         rows.push(WatchEntry {
                             code,
@@ -503,15 +501,12 @@ impl Services {
                     }
                 }
             }
-            Err(error) if rows.is_empty() => return Err(mapping::tdx_error(error)),
+            Err(error) if rows.is_empty() => {
+                return Err(mapping::infrastructure_error(error));
+            }
             Err(_) => {}
         }
         self.ensure_generation(generation)?;
-        if rows.is_empty() && incomplete_search {
-            return Err(ServiceError::new(
-                "证券目录部分数据源不可用，未能确认搜索结果，请稍后重试。",
-            ));
-        }
         rows.truncate(50);
         Ok(rows)
     }

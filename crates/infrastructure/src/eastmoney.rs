@@ -47,6 +47,121 @@ impl Default for EastMoneyEndpoints {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EastMoneySearchItem {
+    pub code: String,
+    pub name: String,
+}
+
+/// 股票搜索使用 Qt 旧版的东方财富 Info/Search 接口。
+pub async fn search(
+    http: &HttpClient,
+    keyword: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<EastMoneySearchItem>> {
+    let endpoint = Url::parse("https://searchapi.eastmoney.com/api/Info/Search")
+        .expect("static EastMoney search URL is valid");
+    search_with_endpoint(http, &endpoint, keyword, cancel).await
+}
+
+/// 可替换为本地 fixture 地址；请求仍使用生产端同一组参数和解析逻辑。
+pub async fn search_with_endpoint(
+    http: &HttpClient,
+    endpoint: &Url,
+    keyword: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<EastMoneySearchItem>> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() {
+        return Ok(Vec::new());
+    }
+    let matcher = format!("MultiMatch/Name,Code,PinYin/{keyword}/true");
+    let request = http
+        .get(endpoint.clone())
+        .query(&[
+            ("type", "14"),
+            ("and14", matcher.as_str()),
+            ("pageIndex14", "1"),
+            ("pageSize14", "20"),
+        ])
+        .header("Referer", "https://quote.eastmoney.com/")
+        .header("Accept", "application/json, text/plain, */*");
+    let payload = http
+        .json::<Value>(request, "EastMoney 股票搜索", cancel)
+        .await?;
+    parse_search_payload(&payload)
+}
+
+fn parse_search_payload(payload: &Value) -> Result<Vec<EastMoneySearchItem>> {
+    let root = payload
+        .as_object()
+        .ok_or_else(|| Error::payload("EastMoney 股票搜索", "根节点必须为对象"))?;
+    let Some(data) = root.get("Data") else {
+        return Err(Error::payload("EastMoney 股票搜索", "Data 缺失"));
+    };
+    if data.is_null() {
+        return Ok(Vec::new());
+    }
+    let rows = data
+        .as_array()
+        .ok_or_else(|| Error::payload("EastMoney 股票搜索", "Data 必须为数组或 null"))?;
+    let mut items = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let Some(row) = row.as_object() else {
+            continue;
+        };
+        let code = row
+            .get("QuoteID")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                let symbol = row
+                    .get("Code")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())?;
+                let market = row
+                    .get("MktNum")
+                    .map(|value| match value {
+                        Value::String(value) => value.trim().to_owned(),
+                        Value::Number(value) => value
+                            .as_i64()
+                            .map(|value| value.to_string())
+                            .or_else(|| {
+                                value
+                                    .as_f64()
+                                    .filter(|value| value.is_finite())
+                                    .map(|value| (value as i64).to_string())
+                            })
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    })
+                    .filter(|market| !market.is_empty());
+                Some(
+                    market.map_or_else(|| symbol.to_owned(), |market| format!("{market}.{symbol}")),
+                )
+            });
+        let Some(code) = code else {
+            continue;
+        };
+        if !seen.insert(code.to_ascii_uppercase()) {
+            continue;
+        }
+        let name = row
+            .get("Name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&code)
+            .to_owned();
+        items.push(EastMoneySearchItem { code, name });
+    }
+    Ok(items)
+}
+
 /// 板块成分：`board` 为榜单返回的 BK 代码（如 `BK0475`）。字段含价格、涨跌幅、
 /// 总市值与年初至今涨幅，字段缺失时保持 None，不补造数据。
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +518,49 @@ mod tests {
 
     fn fixture(row: Value) -> Value {
         json!({"rc": 0, "data": {"diff": [row]}})
+    }
+
+    #[test]
+    fn parses_search_codes_and_deduplicates_results() {
+        let payload = json!({"Data": [
+            {"QuoteID": "1.600000", "Code": "600000", "Name": " 浦发银行 "},
+            {"Code": "000001", "MktNum": 0, "Name": "平安银行"},
+            {"Code": "600000", "MktNum": "1", "Name": "重复结果"},
+            {"Code": "000002", "MktNum": "0"},
+            {"Code": "430047", "MktNum": 2.0, "Name": "北交所"},
+            {"Name": "缺少代码"}
+        ]});
+        assert_eq!(
+            parse_search_payload(&payload).unwrap(),
+            vec![
+                EastMoneySearchItem {
+                    code: "1.600000".into(),
+                    name: "浦发银行".into(),
+                },
+                EastMoneySearchItem {
+                    code: "0.000001".into(),
+                    name: "平安银行".into(),
+                },
+                EastMoneySearchItem {
+                    code: "0.000002".into(),
+                    name: "0.000002".into(),
+                },
+                EastMoneySearchItem {
+                    code: "2.430047".into(),
+                    name: "北交所".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_search_data_is_valid_and_invalid_shape_is_rejected() {
+        assert!(
+            parse_search_payload(&json!({"Data": null}))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_search_payload(&json!({"Data": {}})).is_err());
     }
 
     #[test]

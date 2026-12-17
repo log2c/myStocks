@@ -3,7 +3,9 @@ use chrono::NaiveDate;
 use mystocks_domain::{Config, LimitDirection, NetworkConfig};
 use mystocks_infrastructure::{
     Error,
-    eastmoney::{EastMoneyBoardKind, EastMoneyBoardSort, EastMoneyEndpoints, boards},
+    eastmoney::{
+        EastMoneyBoardKind, EastMoneyBoardSort, EastMoneyEndpoints, boards, search_with_endpoint,
+    },
     gist::{GistClient, GistCredentials},
     http::HttpClient,
     ths::{HotPeriod, ThsClient, ThsEndpoints},
@@ -602,6 +604,35 @@ async fn canceled_and_truncated_downloads_preserve_destination_and_clean_parts()
             .all(|entry| entry.unwrap().file_name() == "asset.zip")
     );
     server.finish().await;
+}
+
+#[tokio::test]
+async fn eastmoney_stock_search_uses_legacy_query_and_parses_suggestions() {
+    let server = MockServer::start(vec![Reply::json(json!({"Data": [
+        {"QuoteID": "1.600000", "Code": "600000", "Name": "浦发银行"},
+        {"Code": "000001", "MktNum": 0, "Name": "平安银行"}
+    ]}))])
+    .await;
+    let endpoint = server.url("api/Info/Search");
+    let result = search_with_endpoint(&http(), &endpoint, "浦发 银行", &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0].code, "1.600000");
+    assert_eq!(result[0].name, "浦发银行");
+    assert_eq!(result[1].code, "0.000001");
+    let captured = server.finish().await;
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].method, "GET");
+    let request_url = Url::parse(&format!("http://localhost{}", captured[0].target)).unwrap();
+    let query: BTreeMap<_, _> = request_url.query_pairs().into_owned().collect();
+    assert_eq!(query.get("type").map(String::as_str), Some("14"));
+    assert_eq!(
+        query.get("and14").map(String::as_str),
+        Some("MultiMatch/Name,Code,PinYin/浦发 银行/true")
+    );
+    assert_eq!(query.get("pageIndex14").map(String::as_str), Some("1"));
+    assert_eq!(query.get("pageSize14").map(String::as_str), Some("20"));
 }
 
 #[tokio::test]
