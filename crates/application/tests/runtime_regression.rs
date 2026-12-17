@@ -3986,7 +3986,7 @@ async fn startup_waits_at_least_2500ms_and_still_handles_commands() {
 }
 
 #[tokio::test]
-async fn initial_remote_pull_records_baseline_and_does_not_mark_file_for_upload() {
+async fn initial_remote_change_opens_sync_settings_for_user_choice() {
     let mock = Mock::new();
     {
         let mut disk = mock.0.disk.lock().unwrap();
@@ -4004,41 +4004,28 @@ async fn initial_remote_pull_records_baseline_and_does_not_mark_file_for_upload(
     let (bridge, task) = Application::new(
         Arc::new(mock.clone()),
         ApplicationOptions {
-            show_settings: true,
+            show_settings: false,
             ..ApplicationOptions::default()
         },
     )
     .start();
     let snapshot = wait_for(&bridge, |snapshot| {
-        snapshot
-            .rows
-            .first()
-            .is_some_and(|row| row.code == "tdx:main:0:000001")
-            && mock.config().sync.gist_remote_updated_at == "remote-v2"
+        snapshot.visibility.settings && snapshot.settings.status.contains("远端自选已变化")
     })
     .await;
-    assert!(snapshot.visibility.settings);
+    assert!(!snapshot.rows.iter().any(|row| row.name == "Remote Bank"));
+    assert_eq!(mock.config().sync.gist_remote_updated_at, "old-v1");
     assert_eq!(
         saves(&mock),
-        1,
-        "the optimistic in-memory baseline still needs a disk write"
-    );
-    assert!(
-        snapshot.settings.notice.is_none(),
-        "sync baseline writes do not produce settings toasts"
-    );
-    assert_eq!(
-        setting(&snapshot, "sync.gist_remote_updated_at"),
-        json!("remote-v2")
+        0,
+        "inspection must not adopt the remote baseline"
     );
     assert!(
         mock.calls()
             .iter()
             .any(|call| matches!(call, Call::RemoteFetch(id) if id == "saved-gist"))
     );
-    tokio::time::sleep(Duration::from_millis(2200)).await;
     assert_eq!(mock.count(|call| matches!(call, Call::RemoteUpload(_))), 0);
-    assert_eq!(mock.count(|call| matches!(call, Call::Load)), 2);
     stop(bridge, task).await;
 }
 

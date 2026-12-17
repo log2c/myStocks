@@ -249,6 +249,19 @@ impl Event {
     }
 }
 
+fn remote_timestamp_differs(known: &str, remote: &str) -> bool {
+    if known == remote {
+        return false;
+    }
+    match (
+        DateTime::parse_from_rfc3339(known),
+        DateTime::parse_from_rfc3339(remote),
+    ) {
+        (Ok(known), Ok(remote)) => known != remote,
+        _ => true,
+    }
+}
+
 fn log_service_failure<T>(operation: &'static str, result: &ServiceResult<T>) {
     if let Err(error) = result {
         tracing::warn!(
@@ -3127,28 +3140,22 @@ impl Runtime {
                 }
                 match result {
                     Ok(RemoteOutcome::Fetched(remote)) => {
-                        let differs = remote.updated_at != context.sync.gist_remote_updated_at;
+                        let differs = remote_timestamp_differs(
+                            &context.sync.gist_remote_updated_at,
+                            &remote.updated_at,
+                        );
                         self.remote = Some((
                             context.sync.gist_id.clone(),
                             context.sync.gist_token.clone(),
                             remote.clone(),
                         ));
                         let initial = matches!(action, RemoteAction::Inspect { initial: true });
-                        let unchanged = local_revision == self.local_watch_revision
-                            && !self.sync_pending
-                            && self.watch_save.is_none()
-                            && self.watch_queue.is_empty()
-                            && self.draft_watchlist == self.watchlist;
                         let same_credentials = self.config.sync.gist_id == context.sync.gist_id
                             && self.config.sync.gist_token == context.sync.gist_token;
-                        if initial
-                            && differs
-                            && unchanged
-                            && same_credentials
-                            && self.config_queue.is_empty()
-                            && self.config_save.is_none()
-                        {
-                            self.begin_remote(RemoteAction::Download(Some(remote)), *context);
+                        if initial && differs && same_credentials {
+                            self.state.visibility.settings = true;
+                            self.state.settings.status =
+                                "远端自选已变化。请选择使用远端、上传本地或忽略。".into();
                         } else if differs {
                             self.state.settings.status =
                                 "远端自选已变化。请选择使用远端、上传本地或忽略。".into();
