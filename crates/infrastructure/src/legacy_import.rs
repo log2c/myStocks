@@ -31,7 +31,7 @@ impl LegacyImportReport {
             text.push_str(&format!("；备份：{}", backup.display()));
         }
         for warning in &self.warnings {
-            text.push_str("；");
+            text.push('；');
             text.push_str(warning);
         }
         text
