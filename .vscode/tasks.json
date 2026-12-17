@@ -26,7 +26,7 @@
         "kind": "build",
         "isDefault": true
       },
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": ["$codelldb-rustc"]
     },
     {
       "label": "Rust: Build (release)",
@@ -41,7 +41,7 @@
         "--locked"
       ],
       "group": "build",
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": ["$codelldb-rustc"]
     },
     {
       "label": "Rust: Build (release with symbols)",
@@ -63,7 +63,7 @@
         }
       },
       "group": "build",
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": ["$codelldb-rustc"]
     },
     {
       "label": "Rust: Check",
@@ -73,7 +73,7 @@
         "run", "1.100.0", "cargo", "check",
         "--workspace", "--all-targets", "--locked"
       ],
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": ["$codelldb-rustc"]
     },
     {
       "label": "Rust: Test",
@@ -87,7 +87,7 @@
         "kind": "test",
         "isDefault": true
       },
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": ["$codelldb-rustc"]
     },
     {
       "label": "Rust: Clippy",
@@ -98,7 +98,7 @@
         "--workspace", "--all-targets", "--locked",
         "--", "-D", "warnings"
       ],
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": ["$codelldb-rustc"]
     },
     {
       "label": "Rust: Format check",
@@ -127,7 +127,7 @@
           "RUST_BACKTRACE": "1"
         }
       },
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": ["$codelldb-rustc"]
     }
   ]
 }
