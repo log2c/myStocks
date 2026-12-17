@@ -94,6 +94,10 @@ pub trait AppServices: Send + Sync + 'static {
     async fn prepare(&self, extended: bool) -> ServiceResult<String>;
     async fn save_config(&self, config: &Config, indexes: &[WatchItem]) -> ServiceResult<()>;
     async fn save_watchlist(&self, watchlist: &Watchlist) -> ServiceResult<()>;
+    /// Explicitly merge an old data.yaml file; returns a user-visible summary and warnings.
+    async fn import_legacy_watchlist(&self, _path: &str) -> ServiceResult<String> {
+        Err(ServiceError::new("旧自选导入不受支持 (unsupported)"))
+    }
     async fn quotes(&self, items: &[WatchItem], force: bool) -> ServiceResult<QuoteBatch>;
     async fn chart(
         &self,

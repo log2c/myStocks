@@ -22,7 +22,7 @@ fn main() -> Result<()> {
         .collect();
     if arguments.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "myStocks {}\n\n用法：mystocks [--data-dir PATH] [--offline] [--no-cloud-sync] [--settings] [--market] [--check]\n\n默认在终端显示自选行情与分时图\n--settings 使用原生设置窗口（独立启动）\n--data-dir 使用隔离配置与自选目录，不访问已有配置\n--offline 离线打开界面\n--no-cloud-sync 禁用自动 Gist 同步与自动更新检查\n--check 仅验证配置及行情链路，不打开界面",
+            "myStocks {}\n\n用法：mystocks [--data-dir PATH] [--offline] [--no-cloud-sync] [--settings] [--market] [--check] [--import-legacy PATH]\n\n默认在终端显示自选行情与分时图\n--settings 使用原生设置窗口（独立启动）\n--data-dir 使用隔离配置与自选目录，不访问已有配置\n--offline 离线打开界面\n--no-cloud-sync 禁用自动 Gist 同步与自动更新检查\n--check 仅验证配置及行情链路，不打开界面\n--import-legacy PATH 显式合并旧 data.yaml 到 watchlist.yaml 后退出，保留源文件及已有自选",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -39,6 +39,26 @@ fn main() -> Result<()> {
         })
         .transpose()?;
     let paths = services::Services::resolve_paths(data_dir.clone())?;
+    // Import is a local one-shot operation: no service/config bootstrap, TUI or network.
+    if let Some(index) = raw_arguments
+        .iter()
+        .position(|arg| arg == "--import-legacy")
+    {
+        let source = raw_arguments
+            .get(index + 1)
+            .filter(|value| !value.to_string_lossy().starts_with("--"))
+            .map(PathBuf::from)
+            .context("--import-legacy 需要旧 data.yaml 路径")?;
+        let parent = paths.data_file.parent().context("自选数据路径缺少父目录")?;
+        std::fs::create_dir_all(parent).context("无法创建实例目录")?;
+        let _instance =
+            mystocks_platform::instance::SingleInstance::acquire(parent.join("myStocks.lock"))
+                .context("myStocks 已在运行，或无法创建实例锁")?;
+        let report =
+            mystocks_infrastructure::DataStore::new(paths.data_file).import_legacy(source)?;
+        println!("{}", report.summary());
+        return Ok(());
+    }
     let diagnostics = StartupDiagnostics::install(&paths.log_dir)?;
     let options = ApplicationOptions {
         offline: arguments.iter().any(|arg| arg == "--offline"),

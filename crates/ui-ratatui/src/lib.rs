@@ -195,6 +195,18 @@ fn handle_key(
                             });
                         }
                     }
+                    Page::Diagnostics => {
+                        let path = buffer.trim().trim_matches('"');
+                        if path.is_empty() {
+                            return false;
+                        }
+                        if bridge
+                            .send(UiCommand::ImportLegacyWatchlist { path: path.into() })
+                            .is_err()
+                        {
+                            return false;
+                        }
+                    }
                     Page::Watchlist => {
                         let _ = bridge.send(UiCommand::Search(buffer.clone()));
                     }
@@ -443,6 +455,10 @@ fn handle_key(
             let _ = bridge.send(UiCommand::Sync(
                 mystocks_application::ui::SyncChoice::Ignore,
             ));
+            false
+        }
+        KeyCode::Char('i') if *page == Page::Diagnostics => {
+            *editing = Some(String::new());
             false
         }
         KeyCode::Char('e') if *page == Page::Diagnostics => {
@@ -713,7 +729,7 @@ fn draw(
         Page::Alerts => draw_alerts(frame, area, snapshot, selected),
         Page::Sync => draw_sync(frame, area, snapshot),
         Page::Update => draw_update(frame, area, snapshot),
-        Page::Diagnostics => draw_diagnostics(frame, area, snapshot),
+        Page::Diagnostics => draw_diagnostics(frame, area, snapshot, editing),
     }
 }
 
@@ -1015,17 +1031,41 @@ fn draw_sync(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot) {
     );
 }
 
-fn draw_diagnostics(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot) {
+fn draw_diagnostics(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    editing: Option<&str>,
+) {
+    let notice = snapshot
+        .settings
+        .notice
+        .as_ref()
+        .map(|notice| notice.message.as_str())
+        .unwrap_or_default();
     let lines = vec![
+        Line::from("导入旧版 data.yaml (i) · 合并到当前自选，源文件保持不变"),
+        Line::from(
+            editing
+                .map(|path| format!("文件路径: {path}_  [Enter 导入 / Esc 取消]"))
+                .unwrap_or_default(),
+        ),
         Line::from("导出诊断信息 (e)"),
         Line::from("打开日志目录 (l)"),
         Line::from("打开数据目录 (d)"),
         Line::from(snapshot.settings.status.as_str()),
+        Line::from(notice),
         Line::from(snapshot.error.as_deref().unwrap_or("")),
         Line::from("Esc 返回"),
     ];
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().title("诊断与目录").borders(Borders::ALL)),
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .title("导入、诊断与目录")
+                    .borders(Borders::ALL),
+            )
+            .wrap(ratatui::widgets::Wrap { trim: false }),
         area,
     );
 }
@@ -1706,6 +1746,47 @@ mod tests {
             .position(|line| line.contains("1:科技"))
             .unwrap();
         assert!(group_line > table_line);
+    }
+
+    #[test]
+    fn diagnostics_import_submits_path_and_supports_cancel() {
+        let snapshot = AppSnapshot::default();
+        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 4);
+        let mut page = Page::Diagnostics;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut view = CandleViewport::default();
+        for key in [KeyCode::Char('i'), KeyCode::Esc] {
+            handle_key(
+                key,
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                &mut page,
+                &mut selected,
+                &mut section,
+                &mut editing,
+                &mut view,
+            );
+        }
+        assert!(commands.try_recv().is_err());
+        editing = Some("\"C:\\old files\\data.yaml\"".into());
+        handle_key(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut view,
+        );
+        assert!(
+            matches!(commands.try_recv(), Ok(UiCommand::ImportLegacyWatchlist { path }) if path == "C:\\old files\\data.yaml")
+        );
+        assert!(editing.is_none());
     }
 
     #[test]

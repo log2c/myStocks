@@ -206,6 +206,20 @@ impl Services {
         .await
     }
 
+    pub(super) async fn import_local_legacy_watchlist(&self, path: &str) -> ServiceResult<String> {
+        self.ensure_running()?;
+        let _gate = self.inner.files_gate.lock().await;
+        let store = self.inner.data_store.clone();
+        let path = PathBuf::from(path);
+        Self::blocking(move || {
+            store
+                .import_legacy(path)
+                .map(|report| report.summary())
+                .map_err(mapping::infrastructure_error)
+        })
+        .await
+    }
+
     pub(super) async fn local_watchlist_text(&self) -> ServiceResult<String> {
         self.ensure_running()?;
         let store = self.inner.data_store.clone();

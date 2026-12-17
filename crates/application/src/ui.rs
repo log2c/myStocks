@@ -711,6 +711,10 @@ pub enum UiCommand {
     },
     SaveSettings,
     ExportDiagnostics,
+    /// Explicit compatibility boundary; imports without modifying the source file.
+    ImportLegacyWatchlist {
+        path: String,
+    },
     CloseSettings,
     CancelSettings,
     ProbeServers {

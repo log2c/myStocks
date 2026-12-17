@@ -9,6 +9,7 @@ pub mod eastmoney;
 pub mod error;
 pub mod gist;
 pub mod http;
+mod legacy_import;
 mod log_files;
 pub mod logging;
 pub mod paths;
@@ -24,6 +25,7 @@ pub use eastmoney::{
 };
 pub use error::{Error, Result};
 pub use http::HttpClient;
+pub use legacy_import::LegacyImportReport;
 pub use paths::{AppPaths, DesktopPlatform, PathContext};
 pub use storage::{DataLoad, DataStore};
 pub use ths::ThsClient;

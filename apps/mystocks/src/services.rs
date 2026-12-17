@@ -491,6 +491,9 @@ impl AppServices for Services {
     async fn save_watchlist(&self, watchlist: &Watchlist) -> ServiceResult<()> {
         self.persist_watchlist(watchlist).await
     }
+    async fn import_legacy_watchlist(&self, path: &str) -> ServiceResult<String> {
+        self.import_local_legacy_watchlist(path).await
+    }
     async fn quotes(&self, items: &[WatchItem], force: bool) -> ServiceResult<QuoteBatch> {
         self.fetch_quotes(items, force).await
     }

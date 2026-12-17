@@ -197,6 +197,7 @@ enum Event {
     UpdateInstallProgress(u64, UpdateInstallProgress),
     UpdateInstalled(u64, ServiceResult<()>),
     ExportedDiagnostics(ServiceResult<PathBuf>),
+    ImportedLegacyWatchlist(ServiceResult<String>),
     Operation(&'static str, ServiceResult<()>),
 }
 
@@ -247,6 +248,9 @@ impl Event {
             Self::Downloaded(_, result) => log_service_failure("download_update", result),
             Self::UpdateInstalled(_, result) => log_service_failure("install_update", result),
             Self::ExportedDiagnostics(result) => log_service_failure("export_diagnostics", result),
+            Self::ImportedLegacyWatchlist(result) => {
+                log_service_failure("import_legacy_watchlist", result)
+            }
             Self::Operation(operation, result) => log_service_failure(operation, result),
             Self::DownloadProgress(..) | Self::UpdateInstallProgress(..) => {}
         }
@@ -368,6 +372,7 @@ struct Runtime {
     invalid_settings: BTreeMap<String, (serde_json::Value, String)>,
     notice_sequence: u64,
     diagnostics_export_pending: bool,
+    legacy_import_pending: bool,
     geometry_revision: u64,
     update_release: Option<UpdateRelease>,
     dirty: bool,
@@ -471,6 +476,7 @@ impl Runtime {
             invalid_settings: BTreeMap::new(),
             notice_sequence: 0,
             diagnostics_export_pending: false,
+            legacy_import_pending: false,
             geometry_revision: 0,
             update_release: None,
             dirty: true,
@@ -651,6 +657,7 @@ impl Runtime {
             || self.watch_save.is_some()
             || !self.watch_queue.is_empty()
             || self.remote_applying
+            || self.legacy_import_pending
     }
     fn begin_load(&mut self) {
         if self.writes_pending() {
@@ -818,6 +825,13 @@ impl Runtime {
     }
 
     async fn command(&mut self, command: UiCommand) {
+        // Keep writes from using the pre-import snapshot until the reload completes.
+        if self.legacy_import_pending
+            && !matches!(&command, UiCommand::Quit | UiCommand::DismissError)
+        {
+            self.settings_notice("正在导入旧自选，请稍后重试操作".into(), true);
+            return;
+        }
         let (command, setting_receipt) = match command {
             UiCommand::SetSettingWithReceipt {
                 key,
@@ -1018,6 +1032,7 @@ impl Runtime {
             UiCommand::ClearAlertEvents => self.alerts.clear_events(),
             UiCommand::SaveSettings => self.save_settings(),
             UiCommand::ExportDiagnostics => self.export_diagnostics(),
+            UiCommand::ImportLegacyWatchlist { path } => self.import_legacy_watchlist(path),
             UiCommand::CloseSettings => {
                 self.closing_settings = true;
                 self.save_settings();
@@ -1168,6 +1183,27 @@ impl Runtime {
             self.schedule_settings_save();
         }
         Ok(())
+    }
+    fn import_legacy_watchlist(&mut self, path: String) {
+        if self.writes_pending()
+            || self.reload_pending
+            || self.remote_pending
+            || self.probe_pending
+            || self.settings_save_at.is_some()
+            || self.configuring
+        {
+            self.settings_notice("请等待当前保存、加载或同步完成后再导入旧自选".into(), true);
+            return;
+        }
+        self.legacy_import_pending = true;
+        self.invalidate_reads();
+        self.settings_notice("正在导入旧自选…".into(), false);
+        let services = self.services.clone();
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let result = services.import_legacy_watchlist(&path).await;
+            let _ = events.send(Event::ImportedLegacyWatchlist(result)).await;
+        });
     }
     fn export_diagnostics(&mut self) {
         if self.diagnostics_export_pending {
@@ -3348,6 +3384,19 @@ impl Runtime {
                         self.state.quit = true;
                     }
                     Err(error) => self.state.update.error = Some(error.message),
+                }
+            }
+            Event::ImportedLegacyWatchlist(result) => {
+                self.legacy_import_pending = false;
+                match result {
+                    Ok(summary) => {
+                        self.local_watch_revision = self.local_watch_revision.wrapping_add(1);
+                        self.begin_load();
+                        self.settings_notice(summary, false);
+                    }
+                    Err(error) => {
+                        self.settings_notice(format!("旧自选导入失败：{}", error.message), true)
+                    }
                 }
             }
             Event::ExportedDiagnostics(result) => {

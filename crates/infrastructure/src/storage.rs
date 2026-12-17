@@ -3,6 +3,7 @@
 use crate::{
     Error, Result,
     atomic_file::{FileTransaction, WriteReport, read_optional},
+    legacy_import::{LegacyImportReport, merge_legacy, parse_legacy},
 };
 use mystocks_domain::{StockGroup, WatchItem, Watchlist};
 use serde::{Deserialize, Serialize};
@@ -174,6 +175,59 @@ impl DataStore {
             next.group_all_position = position;
             next.preserve_unsupported_from(previous);
             next
+        })
+    }
+    /// Explicit old data.yaml import. Validate the entire source, then merge under the target lock.
+    /// Existing securities (including empty names/costs), ordering and group position win.
+    pub fn import_legacy(&self, source: impl AsRef<Path>) -> Result<LegacyImportReport> {
+        let source = source.as_ref();
+        let source_path =
+            std::fs::canonicalize(source).map_err(|e| Error::io("定位旧自选文件", source, e))?;
+        // Neither the target nor its transaction sidecars may overwrite the source path.
+        for target in [
+            self.path.clone(),
+            crate::atomic_file::backup_path(&self.path),
+            crate::atomic_file::sibling_with_suffix(&self.path, ".lock"),
+        ] {
+            if std::fs::canonicalize(&target).is_ok_and(|path| path == source_path) {
+                return Err(Error::Yaml(
+                    "旧文件不能与目标文件、备份或事务锁为同一路径".into(),
+                ));
+            }
+        }
+        let bytes = std::fs::read(source).map_err(|e| Error::io("读取旧自选文件", source, e))?;
+        let legacy = parse_legacy(&bytes)?;
+        let tx = FileTransaction::begin(&self.path)?;
+        let previous = match tx.original() {
+            Some(bytes) => parse_watchlist(bytes).map_err(|e| self.corrupt(e))?.0,
+            None => Watchlist::default(),
+        };
+        let next = merge_legacy(&previous, &legacy.watchlist, tx.original().is_some());
+        let stocks_added = next.stocks.len() - previous.stocks.len();
+        let stocks_existing = legacy.watchlist.stocks.len() - stocks_added;
+        let groups_added = next.groups.len() - previous.groups.len();
+        let memberships_added = next
+            .groups
+            .iter()
+            .map(|group| group.stock_codes.len())
+            .sum::<usize>()
+            - previous
+                .groups
+                .iter()
+                .map(|group| group.stock_codes.len())
+                .sum::<usize>();
+        let text = serialize_watchlist(&next)?;
+        // Verify that the emitted document can be consumed by the strict current reader.
+        parse_watchlist(text.as_bytes())?;
+        let write = tx.commit(text.as_bytes())?;
+        Ok(LegacyImportReport {
+            write,
+            stocks_added,
+            stocks_existing,
+            groups_added,
+            memberships_added,
+            migrations: legacy.migrations,
+            warnings: legacy.warnings,
         })
     }
     pub fn load_text(&self) -> Result<String> {
