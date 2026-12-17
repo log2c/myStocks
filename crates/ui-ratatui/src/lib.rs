@@ -40,6 +40,42 @@ pub enum Page {
     Chart,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CandleViewport {
+    start: usize,
+    count: usize,
+}
+
+impl Default for CandleViewport {
+    fn default() -> Self {
+        Self {
+            start: usize::MAX,
+            count: 60,
+        }
+    }
+}
+
+impl CandleViewport {
+    fn range(self, total: usize) -> std::ops::Range<usize> {
+        let count = self.count.max(1).min(total);
+        let start = self.start.min(total.saturating_sub(count));
+        start..start + count
+    }
+
+    fn zoom(&mut self, total: usize, zoom_in: bool) {
+        let old = self.range(total);
+        let next = if zoom_in {
+            self.count.saturating_mul(4) / 5
+        } else {
+            self.count.saturating_mul(5).div_ceil(4)
+        };
+        self.count = next.clamp(5, total.max(5));
+        if self.start != usize::MAX {
+            self.start = old.end.saturating_sub(self.count);
+        }
+    }
+}
+
 struct TerminalSession;
 
 impl TerminalSession {
@@ -69,6 +105,10 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
     let mut selected = 0usize;
     let mut section = 0usize;
     let mut editing: Option<String> = None;
+    let mut candle_view = CandleViewport {
+        start: usize::MAX,
+        count: 60,
+    };
 
     loop {
         terminal.draw(|frame| {
@@ -79,6 +119,7 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                 selected,
                 section,
                 editing.as_deref(),
+                candle_view,
             )
         })?;
         if event::poll(Duration::from_millis(100))? {
@@ -94,6 +135,7 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                             &mut selected,
                             &mut section,
                             &mut editing,
+                            &mut candle_view,
                         ) =>
                 {
                     break;
@@ -102,8 +144,16 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
             }
         }
         if bridge.has_changed() {
-            snapshot = bridge.take_snapshot();
-            selected = selected.min(snapshot.rows.len().saturating_sub(1));
+            let next = bridge.take_snapshot();
+            if next.chart.code != snapshot.chart.code || next.chart.period != snapshot.chart.period
+            {
+                candle_view = CandleViewport {
+                    count: next.chart.style.default_count.max(5),
+                    ..CandleViewport::default()
+                };
+            }
+            snapshot = next;
+            selected = selected.min(page_item_count(&snapshot, page, section).saturating_sub(1));
             let section_count = snapshot.settings.sections.len();
             section = section.min(section_count.saturating_sub(1));
         }
@@ -124,6 +174,7 @@ fn handle_key(
     selected: &mut usize,
     section: &mut usize,
     editing: &mut Option<String>,
+    candle_view: &mut CandleViewport,
 ) -> bool {
     if let Some(buffer) = editing.as_mut() {
         match key {
@@ -215,6 +266,24 @@ fn handle_key(
             if let Some(group) = snapshot.groups.get(index) {
                 let _ = bridge.send(UiCommand::SelectGroup(group.name.clone()));
             }
+            false
+        }
+        KeyCode::Char('+') | KeyCode::Char('=')
+            if *page == Page::Chart && !snapshot.chart.period.is_timeline() =>
+        {
+            candle_view.zoom(snapshot.chart.candles.len(), true);
+            false
+        }
+        KeyCode::Char('-') if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
+            candle_view.zoom(snapshot.chart.candles.len(), false);
+            false
+        }
+        KeyCode::Left if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
+            pan_candles(candle_view, snapshot.chart.candles.len(), -1);
+            false
+        }
+        KeyCode::Right if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
+            pan_candles(candle_view, snapshot.chart.candles.len(), 1);
             false
         }
         KeyCode::Char('t') if *page == Page::Chart => set_period(bridge, ChartPeriod::Timeline),
@@ -468,6 +537,22 @@ fn switch_page(bridge: &UiBridge, current: Page, next: Page, selected: &mut usiz
     }
 }
 
+fn pan_candles(view: &mut CandleViewport, total: usize, direction: isize) {
+    if total == 0 {
+        view.start = 0;
+        return;
+    }
+    let count = view.count.max(1).min(total);
+    let current = view.range(total).start;
+    let step = (count / 4).max(1) as isize;
+    let next = (current as isize + direction * step).clamp(0, total.saturating_sub(count) as isize);
+    view.start = if next as usize == total.saturating_sub(count) {
+        usize::MAX
+    } else {
+        next as usize
+    };
+}
+
 fn set_period(bridge: &UiBridge, period: ChartPeriod) -> bool {
     let _ = bridge.send(UiCommand::SetChartPeriod {
         period,
@@ -614,11 +699,12 @@ fn draw(
     selected: usize,
     section: usize,
     editing: Option<&str>,
+    candle_view: CandleViewport,
 ) {
     let area = frame.area();
     match page {
         Page::Quotes => draw_quotes(frame, area, snapshot, selected),
-        Page::Chart => draw_chart(frame, area, snapshot),
+        Page::Chart => draw_chart(frame, area, snapshot, candle_view),
         Page::Settings => draw_settings(frame, area, snapshot, selected, section, editing),
         Page::Market => draw_market(frame, area, snapshot, selected),
         Page::Watchlist => draw_watchlist(frame, area, snapshot, selected),
@@ -1093,7 +1179,12 @@ fn column_style(
     }
 }
 
-fn draw_chart(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot) {
+fn draw_chart(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    candle_view: CandleViewport,
+) {
     let chart = &snapshot.chart;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1141,10 +1232,10 @@ fn draw_chart(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot) {
     } else if chart.candles.is_empty() {
         frame.render_widget(Paragraph::new("暂无 K 线数据"), chunks[1]);
     } else {
-        draw_candles(frame, chunks[1], chart);
+        draw_candles(frame, chunks[1], chart, candle_view);
     }
     frame.render_widget(
-        Paragraph::new("t 分时  5 五日  d 日K  w 周K  m 月K  Esc/q 返回行情  Ctrl-C 退出"),
+        Paragraph::new("t 分时 5 五日 d 日K w 周K m 月K  + 放大 - 缩小 ←/→ 平移 Esc 返回"),
         chunks[2],
     );
 }
@@ -1301,7 +1392,12 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application
     );
 }
 
-fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application::ui::ChartView) {
+fn draw_candles(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    chart: &mystocks_application::ui::ChartView,
+    candle_view: CandleViewport,
+) {
     let valid: Vec<_> = chart
         .candles
         .iter()
@@ -1317,16 +1413,18 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application:
         frame.render_widget(Paragraph::new("暂无有效 OHLC 数据"), area);
         return;
     }
-    let low = valid
+    let range = candle_view.range(valid.len());
+    let visible = &valid[range.clone()];
+    let low = visible
         .iter()
         .map(|candle| candle.low)
         .fold(f64::INFINITY, f64::min);
-    let high = valid
+    let high = visible
         .iter()
         .map(|candle| candle.high)
         .fold(f64::NEG_INFINITY, f64::max);
     let (min_y, max_y) = padded_range(low, high);
-    let volume_max = valid
+    let volume_max = visible
         .iter()
         .map(|candle| candle.volume.max(0.0))
         .fold(0.0_f64, f64::max)
@@ -1335,7 +1433,7 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application:
         .direction(Direction::Vertical)
         .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
         .split(area);
-    let candles: Vec<_> = valid
+    let candles: Vec<_> = visible
         .iter()
         .enumerate()
         .map(|(index, candle)| {
@@ -1364,10 +1462,20 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application:
             (wick, body)
         })
         .collect();
-    let last_index = valid.len().saturating_sub(1) as f64;
+    let last_index = visible.len().saturating_sub(1) as f64;
     frame.render_widget(
         Canvas::default()
-            .block(Block::default().title("OHLC").borders(Borders::ALL))
+            .block(
+                Block::default()
+                    .title(format!(
+                        "OHLC  {} — {}  ({}/{})",
+                        visible[0].label,
+                        visible[visible.len() - 1].label,
+                        visible.len(),
+                        valid.len()
+                    ))
+                    .borders(Borders::ALL),
+            )
             .x_bounds([-0.5, last_index + 0.5])
             .y_bounds([min_y, max_y])
             .paint(|context| {
@@ -1378,7 +1486,7 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application:
             }),
         areas[0],
     );
-    let volumes: Vec<_> = valid
+    let volumes: Vec<_> = visible
         .iter()
         .enumerate()
         .map(|(index, candle)| {
@@ -1465,7 +1573,17 @@ mod tests {
         ];
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
-            .draw(|frame| draw(frame, &snapshot, Page::Chart, 0, 0, None))
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &snapshot,
+                    Page::Chart,
+                    0,
+                    0,
+                    None,
+                    CandleViewport::default(),
+                )
+            })
             .unwrap();
     }
 
@@ -1492,6 +1610,7 @@ mod tests {
             &mut selected,
             &mut section,
             &mut editing,
+            &mut CandleViewport::default(),
         ));
         assert_eq!(page, Page::Chart);
         assert!(matches!(
@@ -1548,7 +1667,17 @@ mod tests {
         };
         let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
         terminal
-            .draw(|frame| draw(frame, &snapshot, Page::Quotes, 0, 0, None))
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &snapshot,
+                    Page::Quotes,
+                    0,
+                    0,
+                    None,
+                    CandleViewport::default(),
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         let lines: Vec<String> = (0..buffer.area.height)
@@ -1609,6 +1738,7 @@ mod tests {
             &mut selected,
             &mut section,
             &mut editing,
+            &mut CandleViewport::default(),
         );
         assert!(matches!(commands.try_recv(), Ok(UiCommand::SelectGroup(name)) if name == "科技"));
     }
@@ -1630,6 +1760,7 @@ mod tests {
             &mut selected,
             &mut section,
             &mut editing,
+            &mut CandleViewport::default(),
         );
         assert!(matches!(
             commands.try_recv(),
@@ -1682,8 +1813,73 @@ mod tests {
         ];
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
-            .draw(|frame| draw(frame, &snapshot, Page::Chart, 0, 0, None))
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &snapshot,
+                    Page::Chart,
+                    0,
+                    0,
+                    None,
+                    CandleViewport::default(),
+                )
+            })
             .unwrap();
+    }
+
+    #[test]
+    fn candle_zoom_pan_clamps_and_preserves_right_edge() {
+        let mut view = CandleViewport::default();
+        assert_eq!(view.range(200), 140..200);
+        view.zoom(200, true);
+        assert_eq!(view.range(200), 152..200);
+        pan_candles(&mut view, 200, -1);
+        assert_eq!(view.range(200), 140..188);
+        view.zoom(200, false);
+        assert_eq!(view.range(200), 128..188);
+        for _ in 0..200 {
+            pan_candles(&mut view, 200, -1);
+        }
+        assert_eq!(view.range(200).start, 0);
+        for _ in 0..200 {
+            pan_candles(&mut view, 200, 1);
+        }
+        assert_eq!(view.range(200).end, 200);
+        assert_eq!(view.range(0), 0..0);
+        assert_eq!(view.range(2), 0..2);
+    }
+
+    #[test]
+    fn candle_keys_zoom_and_pan_without_application_commands() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart.period = ChartPeriod::Day;
+        snapshot.chart.candles = vec![mystocks_application::ui::Candle::default(); 200];
+        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 4);
+        let mut page = Page::Chart;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut view = CandleViewport::default();
+        for key in [
+            KeyCode::Char('+'),
+            KeyCode::Left,
+            KeyCode::Char('-'),
+            KeyCode::Right,
+        ] {
+            assert!(!handle_key(
+                key,
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                &mut page,
+                &mut selected,
+                &mut section,
+                &mut editing,
+                &mut view
+            ));
+        }
+        assert_eq!(view.range(200), 140..200);
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]
@@ -1697,7 +1893,17 @@ mod tests {
         let backend = TestBackend::new(60, 12);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| draw(frame, &AppSnapshot::default(), Page::Quotes, 0, 0, None))
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &AppSnapshot::default(),
+                    Page::Quotes,
+                    0,
+                    0,
+                    None,
+                    CandleViewport::default(),
+                )
+            })
             .unwrap();
     }
 }
