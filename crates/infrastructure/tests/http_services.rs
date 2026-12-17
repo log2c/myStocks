@@ -640,15 +640,15 @@ async fn gist_get_patch_revision_and_truncated_raw_never_sends_token_to_raw() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let base = Url::parse(&format!("http://{address}/")).unwrap();
-    let raw = base.join("raw/data.yaml").unwrap().to_string();
+    let raw = base.join("raw/watchlist.yaml").unwrap().to_string();
     let captures = Arc::new(Mutex::new(Vec::new()));
     let captured = captures.clone();
     let task = tokio::spawn(async move {
         for reply in [
             Reply::json(
-                json!({"updated_at":"2026-12-08T01:02:03Z","files":{"DATA.YAML":{"truncated":true,"raw_url":raw}}}),
+                json!({"updated_at":"2026-12-08T01:02:03Z","files":{"WATCHLIST.YAML":{"truncated":true,"raw_url":raw}}}),
             ),
-            Reply::bytes(b"ver: 1\nstocks:\n  - code: sh600519\n"),
+            Reply::bytes(b"version: 1\nstocks:\n  - security: 'tdx:main:1:600519'\n"),
             Reply::json(json!({"updated_at":"2026-12-08T02:03:04Z"})),
         ] {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -684,7 +684,7 @@ async fn gist_get_patch_revision_and_truncated_raw_never_sends_token_to_raw() {
     let body: Value = serde_json::from_slice(&calls[2].body).unwrap();
     assert_eq!(body.as_object().unwrap().len(), 1);
     assert!(
-        body["files"]["data.yaml"]["content"]
+        body["files"]["watchlist.yaml"]["content"]
             .as_str()
             .unwrap()
             .contains("tdx:main:1:600519")
@@ -693,14 +693,14 @@ async fn gist_get_patch_revision_and_truncated_raw_never_sends_token_to_raw() {
 
 #[tokio::test]
 async fn gist_conflict_and_http_failure_do_not_expose_remote_body() {
-    let server=MockServer::start(vec![Reply::json(json!({"updated_at":"2026-12-08T02:00:00Z","files":{"data.yaml":{"content":"ver: 1\nstocks: []\n"}}}))]).await;
+    let server=MockServer::start(vec![Reply::json(json!({"updated_at":"2026-12-08T02:00:00Z","files":{"watchlist.yaml":{"content":"version: 1\nstocks: []\n"}}}))]).await;
     let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
     let credentials = GistCredentials::new("fixture-id", "fixture-token").unwrap();
     assert!(matches!(
         client
             .upload_if_unchanged(
                 &credentials,
-                "ver: 1\nstocks: []",
+                "version: 1\nstocks: []",
                 Some("2026-12-08T01:00:00Z"),
                 None,
                 &CancellationToken::new()
@@ -718,7 +718,7 @@ async fn gist_conflict_and_http_failure_do_not_expose_remote_body() {
     let error = client
         .upload(
             &credentials,
-            "ver: 1\nstocks: []",
+            "version: 1\nstocks: []",
             &CancellationToken::new(),
         )
         .await
@@ -736,7 +736,7 @@ async fn gist_conflict_and_http_failure_do_not_expose_remote_body() {
     let error = client
         .upload(
             &credentials,
-            "ver: 1\nstocks: []",
+            "version: 1\nstocks: []",
             &CancellationToken::new(),
         )
         .await
@@ -754,7 +754,7 @@ async fn gist_conflict_and_http_failure_do_not_expose_remote_body() {
     let error = client
         .upload(
             &credentials,
-            "ver: 1\nstocks: []",
+            "version: 1\nstocks: []",
             &CancellationToken::new(),
         )
         .await
@@ -770,7 +770,7 @@ async fn gist_conflict_and_http_failure_do_not_expose_remote_body() {
     let error = client
         .upload(
             &credentials,
-            "ver: 1\nstocks: []",
+            "version: 1\nstocks: []",
             &CancellationToken::new(),
         )
         .await
@@ -788,7 +788,7 @@ async fn gist_conflict_and_http_failure_do_not_expose_remote_body() {
     let error = client
         .upload(
             &credentials,
-            "ver: 1\nstocks: []",
+            "version: 1\nstocks: []",
             &CancellationToken::new(),
         )
         .await

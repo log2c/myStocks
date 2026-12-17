@@ -276,6 +276,14 @@ pub(crate) fn chart_style(config: &Config) -> ChartStyle {
 }
 
 pub(crate) fn columns(config: &Config) -> Vec<ColumnView> {
+    columns_for(config, false)
+}
+
+pub(crate) fn terminal_columns(config: &Config) -> Vec<ColumnView> {
+    columns_for(config, true)
+}
+
+fn columns_for(config: &Config, terminal: bool) -> Vec<ColumnView> {
     let english = resolved_language(&config.appearance.language) == "en_US";
     let titles = if english {
         [
@@ -304,26 +312,48 @@ pub(crate) fn columns(config: &Config) -> Vec<ColumnView> {
             "涨速",
         ]
     };
-    mystocks_domain::normalized_column_order(&config.appearance.column_order)
+    let order = if terminal {
+        &config.appearance.terminal_column_order
+    } else {
+        &config.appearance.column_order
+    };
+    mystocks_domain::normalized_column_order(order)
         .iter()
         .filter_map(|id| {
             let idu = usize::try_from(*id).ok()?;
+            let (visible, width) = if terminal {
+                (
+                    config.appearance.terminal_visible_columns.contains(id),
+                    config
+                        .appearance
+                        .terminal_column_widths
+                        .get(id)
+                        .copied()
+                        .unwrap_or(0),
+                )
+            } else {
+                (
+                    config
+                        .appearance
+                        .visible_columns
+                        .get(id)
+                        .copied()
+                        .unwrap_or(false),
+                    config
+                        .appearance
+                        .column_max_widths
+                        .get(id)
+                        .copied()
+                        .unwrap_or(0),
+                )
+            };
+            let tone_enabled = terminal && config.appearance.terminal_tone_columns.contains(id);
             Some(ColumnView {
                 id: idu,
                 title: titles.get(idu)?.to_string(),
-                visible: config
-                    .appearance
-                    .visible_columns
-                    .get(id)
-                    .copied()
-                    .unwrap_or(false),
-                max_width: config
-                    .appearance
-                    .column_max_widths
-                    .get(id)
-                    .copied()
-                    .unwrap_or(0)
-                    .max(0) as f32,
+                visible,
+                max_width: width.max(0) as f32,
+                tone_enabled,
             })
         })
         .collect()
@@ -404,6 +434,53 @@ pub(crate) fn available_indexes() -> Vec<WatchEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_columns_default_to_name_price_and_change_with_character_widths() {
+        let config = Config::default();
+        let visible: Vec<_> = terminal_columns(&config)
+            .into_iter()
+            .filter(|column| column.visible)
+            .collect();
+        assert_eq!(
+            visible.iter().map(|column| column.id).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert_eq!(
+            visible
+                .iter()
+                .map(|column| column.max_width as u16)
+                .collect::<Vec<_>>(),
+            [16, 12, 12]
+        );
+        assert_eq!(
+            columns(&config)
+                .iter()
+                .filter(|column| column.visible)
+                .map(|column| column.id)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 9]
+        );
+        let tone_columns: Vec<_> = terminal_columns(&config)
+            .into_iter()
+            .filter(|column| column.tone_enabled)
+            .map(|column| column.id)
+            .collect();
+        assert_eq!(tone_columns, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn terminal_tone_setting_does_not_affect_floating_columns() {
+        let mut config = Config::default();
+        config.appearance.terminal_tone_columns = vec![2, 3];
+        let terminal: Vec<_> = terminal_columns(&config)
+            .into_iter()
+            .filter(|column| column.tone_enabled)
+            .map(|column| column.id)
+            .collect();
+        assert_eq!(terminal, [2, 3]);
+        assert!(columns(&config).iter().all(|column| !column.tone_enabled));
+    }
 
     #[test]
     fn quote_row_sanitizes_placeholder_names_and_keeps_canonical_identity() {

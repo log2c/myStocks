@@ -34,6 +34,18 @@ fn defaults_and_persisted_column_ids_match_old_app() {
             QuoteColumn::RiseSpeed
         ]
     );
+    assert_eq!(cfg.appearance.terminal_visible_columns, vec![1, 2, 3]);
+    assert_eq!(cfg.appearance.terminal_column_widths[&1], 16);
+    assert_eq!(
+        cfg.appearance.terminal_tone_columns,
+        (0..10).collect::<Vec<_>>()
+    );
+    let legacy: Config = serde_json::from_value(serde_json::json!({"appearance": {}})).unwrap();
+    assert_eq!(legacy.appearance.terminal_visible_columns, vec![1, 2, 3]);
+    assert_eq!(
+        legacy.appearance.terminal_tone_columns,
+        (0..10).collect::<Vec<_>>()
+    );
     assert_eq!(cfg.appearance.window_rect, Rect::new(120, 120, 760, 280));
     assert_eq!(cfg.appearance.grid_color, Color::rgba(255, 255, 255, 80));
 }
@@ -182,6 +194,12 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     cfg.appearance.floating_window_padding_px = -1.0;
     cfg.appearance.column_order = vec![9, 9, -5, 11];
     cfg.appearance.column_max_widths.insert(0, -10);
+    cfg.appearance.terminal_visible_columns = vec![3, 3, -1, 99];
+    cfg.appearance.terminal_column_order = vec![3, 3, 99, 1];
+    cfg.appearance.terminal_column_widths.insert(3, 90);
+    cfg.appearance.terminal_column_widths.insert(77, 12);
+    cfg.appearance.terminal_column_widths.insert(2, 2);
+    cfg.appearance.terminal_tone_columns = vec![3, 3, -1, 99, 2];
     cfg.chart.daily_kline_days = 900;
     cfg.chart.timeline_chart_hover_delay_ms = 20000;
     cfg.chart.daily_kline_ma_periods = vec![250, 10, 10, 99, 60];
@@ -205,6 +223,16 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
         vec![9, 0, 1, 2, 3, 4, 5, 6, 7, 8]
     );
     assert_eq!(cfg.appearance.column_max_widths[&0], 0);
+    assert_eq!(cfg.appearance.terminal_visible_columns, vec![3]);
+    assert_eq!(cfg.appearance.terminal_column_order[..3], [3, 1, 0]);
+    assert_eq!(
+        cfg.appearance.terminal_column_widths,
+        [(1, 16), (3, 60)].into()
+    );
+    assert_eq!(cfg.appearance.terminal_tone_columns, vec![3, 2]);
+    cfg.appearance.terminal_visible_columns.clear();
+    cfg.normalize();
+    assert_eq!(cfg.appearance.terminal_visible_columns, vec![1, 2, 3]);
     assert_eq!(cfg.chart.daily_kline_days, 800);
     assert_eq!(cfg.chart.timeline_chart_hover_delay_ms, 10000);
     assert_eq!(cfg.chart.daily_kline_ma_periods, vec![10, 60, 250]);
@@ -214,6 +242,9 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     assert_eq!(cfg.watch.hot_rank_flip_secs, 0.5);
     assert_eq!(cfg.watch.hot_sector_count, 1);
     assert_eq!(cfg.interaction.hover_reading_delay_secs, 60.0);
+    cfg.appearance.terminal_tone_columns.clear();
+    cfg.normalize();
+    assert!(cfg.appearance.terminal_tone_columns.is_empty());
     cfg.chart.daily_kline_ma_periods.clear();
     cfg.chart.daily_kline_days = 0;
     cfg.chart.timeline_chart_hover_delay_ms = -1;

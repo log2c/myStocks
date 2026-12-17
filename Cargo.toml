@@ -6,7 +6,7 @@ members = [
     "crates/tdx",
     "crates/infrastructure",
     "crates/platform",
-    "crates/ui-gpui",
+    "crates/ui-ratatui",
     "apps/mystocks",
 ]
 default-members = ["apps/mystocks"]
@@ -25,7 +25,7 @@ mystocks-application = { path = "crates/application" }
 mystocks-tdx = { path = "crates/tdx" }
 mystocks-infrastructure = { path = "crates/infrastructure" }
 mystocks-platform = { path = "crates/platform" }
-mystocks-ui-gpui = { path = "crates/ui-gpui" }
+mystocks-ui-ratatui = { path = "crates/ui-ratatui" }
 # 通达信协议库。Cargo.lock 锁定 rust-rewrite 上的具体提交，只有 `cargo update -p tdx`
 # 才会移动；升级步骤见 docs/rust-development.md。
 tdx = { git = "https://github.com/log2c/tdx.git", branch = "rust-rewrite", default-features = false, features = ["client"] }
@@ -39,14 +39,13 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
+toml = "0.8"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "io-util", "fs", "net"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 tempfile = "3"
-# 当前桌面发布目标为 macOS / Windows，不启用 X11 后端。
-gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 
 [profile.dev]
 # 保留行号与函数名（panic 回溯、断点可用），但不生成完整变量/类型信息，显著缩小 PDB 与增量产物。

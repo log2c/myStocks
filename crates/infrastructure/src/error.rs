@@ -12,7 +12,7 @@ pub enum Error {
     },
     #[error("无效的 INI（第 {line} 行）：{reason}")]
     Ini { line: usize, reason: String },
-    #[error("无效的 data.yaml：{0}")]
+    #[error("无效的 watchlist.yaml：{0}")]
     Yaml(String),
     #[error("现有文件损坏，已保持原样：{path}（{reason}）")]
     CorruptFile { path: PathBuf, reason: String },

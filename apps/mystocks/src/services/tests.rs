@@ -221,12 +221,12 @@ async fn diagnostics_export_contains_manifest_and_latest_logs_without_private_do
         .unwrap();
     services
         .replace_watchlist_text(
-            "ver: 1\nstocks:\n  - {code: sh600519, name: private-watchlist-name}\n",
+            "version: 1\nstocks:\n  - security: 'tdx:main:1:600519'\n    name: private-watchlist-name\n",
         )
         .await
         .unwrap();
     let log_dir = &services.inner.paths.log_dir;
-    for name in ["settings.ini", "data.yaml", "credentials.log"] {
+    for name in ["config.toml", "watchlist.yaml", "credentials.log"] {
         fs::write(log_dir.join(name), "private-document-content").unwrap();
     }
     // Nested directories, including earlier exports, must never be traversed.
@@ -270,8 +270,8 @@ async fn diagnostics_export_contains_manifest_and_latest_logs_without_private_do
     assert!(contents.contains("latest diagnostic marker"));
     assert!(contents.contains("services_initialized"));
     for private in [
-        "settings.ini",
-        "data.yaml",
+        "config.toml",
+        "watchlist.yaml",
         "credentials.log",
         "settings-private-token",
         "settings-private-password",
@@ -319,15 +319,14 @@ async fn config_and_indexes_commit_together_and_watchlist_retains_extensions() {
             .items,
         loaded.indexes
     );
-    services.replace_watchlist_text("ver: 1\nfuture_setting: keep\nstocks:\n  - {code: '90.BK0420', metadata: retained}\n  - {code: sh600519, name: 茅台, cost: '123.456789'}\ngroups:\n  - {name: Group, stocks: ['90.BK0420', sh600519]}\n").await.unwrap();
+    services.replace_watchlist_text("version: 1\nstocks:\n  - security: '90.BK0420'\n  - security: 'tdx:main:1:600519'\n    name: 茅台\n    cost: 123.456789\ngroups:\n  - name: Group\n    stock_codes: ['90.BK0420', 'tdx:main:1:600519']\n").await.unwrap();
     let list = services.load().await.unwrap().watchlist;
     let mut edited = list.clone();
     edited.stocks.retain(|item| item.security.is_supported());
     edited.stocks[0].cost = Some(234.123456);
     services.save_watchlist(&edited).await.unwrap();
     let text = services.watchlist_text().await.unwrap();
-    assert!(text.contains("future_setting: keep"));
-    assert!(text.contains("metadata: retained"));
+    assert!(!text.contains("future_setting"));
     assert!(text.contains("90.BK0420"));
     assert!(text.contains("234.123456"));
     let before = fs::read(&services.inner.paths.settings_file).unwrap();

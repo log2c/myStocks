@@ -27,8 +27,8 @@ pub(crate) struct StartupDiagnostics {
 impl StartupDiagnostics {
     pub fn install(directory: &Path) -> Result<Self> {
         fs::create_dir_all(directory).context("无法创建诊断日志目录")?;
-        let logger =
-            FileLogger::new(directory, &LogConfig::default()).context("无法初始化普通日志")?;
+        let logger = FileLogger::with_stderr(directory, &LogConfig::default(), false)
+            .context("无法初始化普通日志")?;
         if let Err(error) = logger.install_global() {
             let _ = logger.log(LogLevel::Warn, &error.to_string());
         }

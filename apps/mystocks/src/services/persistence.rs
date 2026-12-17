@@ -60,16 +60,6 @@ impl Services {
             if indexes.migrated {
                 notices.push("已规范化指数代码".into());
             }
-            let unsupported = watchlist
-                .stocks
-                .iter()
-                .filter(|item| !item.security.is_supported())
-                .count();
-            if unsupported > 0 {
-                notices.push(format!(
-                    "保留 {unsupported} 项旧来源证券；需要有效映射后才能查询"
-                ));
-            }
             logger.set_config(&config.log);
             let _ = logger.log(
                 LogLevel::Info,

@@ -54,6 +54,8 @@ pub struct ColumnView {
     pub title: String,
     pub visible: bool,
     pub max_width: f32,
+    #[serde(default)]
+    pub tone_enabled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -535,6 +537,10 @@ pub struct AppSnapshot {
     pub groups: Vec<GroupView>,
     pub rows: Vec<QuoteRow>,
     pub columns: Vec<ColumnView>,
+    #[serde(default)]
+    pub terminal_columns: Vec<ColumnView>,
+    #[serde(default)]
+    pub terminal_tone_columns: Vec<i32>,
     pub floating_style: FloatingStyle,
     pub committed_settings: Vec<SettingsSection>,
     pub floating_rect: Option<WindowRect>,

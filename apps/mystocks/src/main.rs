@@ -1,5 +1,4 @@
-//! myStocks 原生桌面入口；仅在这里把业务端口与具体基础设施组装在一起。
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+//! myStocks 原生入口；仅在这里把业务端口与具体基础设施组装在一起。
 
 mod services;
 mod startup_diagnostics;
@@ -23,7 +22,7 @@ fn main() -> Result<()> {
         .collect();
     if arguments.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "myStocks {}\n\n用法：mystocks [--data-dir PATH] [--offline] [--no-cloud-sync] [--settings] [--market] [--check]\n\n--data-dir 使用隔离配置与自选目录，不访问已有配置\n--offline 离线打开界面\n--no-cloud-sync 禁用自动 Gist 同步与自动更新检查\n--check 仅验证配置及行情链路，不打开界面",
+            "myStocks {}\n\n用法：mystocks [--data-dir PATH] [--offline] [--no-cloud-sync] [--settings] [--market] [--check]\n\n默认在终端显示自选行情与分时图\n--settings 使用原生设置窗口（独立启动）\n--data-dir 使用隔离配置与自选目录，不访问已有配置\n--offline 离线打开界面\n--no-cloud-sync 禁用自动 Gist 同步与自动更新检查\n--check 仅验证配置及行情链路，不打开界面",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -170,9 +169,17 @@ fn run(
         if check {
             runtime.block_on(services.check(options.offline))
         } else {
+            let launch_page = if options.show_settings {
+                mystocks_ui_ratatui::Page::Settings
+            } else if options.show_market {
+                mystocks_ui_ratatui::Page::Market
+            } else {
+                mystocks_ui_ratatui::Page::Quotes
+            };
             let (bridge, mut task) = Application::new(services, options).start();
             let command_bridge = bridge.clone();
-            let ui_result = mystocks_ui_gpui::run(bridge);
+            let ui_result =
+                mystocks_ui_ratatui::run(bridge, launch_page).map_err(anyhow::Error::from);
             let _ = command_bridge.send(mystocks_application::ui::UiCommand::Quit);
             let shutdown_result = runtime.block_on(async {
                 match tokio::time::timeout(Duration::from_secs(3), &mut task).await {

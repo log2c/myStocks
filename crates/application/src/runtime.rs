@@ -46,6 +46,10 @@ impl Application {
         let initial = Arc::new(AppSnapshot {
             startup: StartupState::Preparing,
             language: "zh_CN".into(),
+            visibility: Visibility {
+                settings: self.options.show_settings,
+                ..Visibility::default()
+            },
             ..AppSnapshot::default()
         });
         let (snapshots, snapshot_receiver) = watch::channel(initial);
@@ -523,6 +527,8 @@ impl Runtime {
             &self.state.active_group,
         );
         self.state.columns = presentation::columns(&self.config);
+        self.state.terminal_columns = presentation::terminal_columns(&self.config);
+        self.state.terminal_tone_columns = self.config.appearance.terminal_tone_columns.clone();
         self.state.floating_style = presentation::floating_style(&self.config);
         self.state.committed_settings = settings::sections(&self.config);
         self.state.floating_rect = presentation::rect(self.config.appearance.window_rect);
@@ -2714,8 +2720,10 @@ impl Runtime {
                             .first()
                             .map(|group| group.name.clone())
                             .unwrap_or_else(|| "所有".into());
-                        self.state.visibility.floating =
-                            self.config.appearance.startup_show_floating_window;
+                        self.state.visibility.floating = startup_floating_visibility(
+                            self.options.show_settings,
+                            self.config.appearance.startup_show_floating_window,
+                        );
                         self.state.visibility.market = self.options.show_market;
                         self.state.visibility.settings = self.options.show_settings;
                     } else {
@@ -3456,6 +3464,19 @@ fn merge_config_edits(base: &Config, edited: &Config, current: &Config) -> Confi
     let mut merged: Config = serde_json::from_value(current).unwrap_or(fallback);
     merged.alert_rules = rules;
     merged
+}
+
+fn startup_floating_visibility(show_settings: bool, startup_show_floating: bool) -> bool {
+    !show_settings && startup_show_floating
+}
+
+#[cfg(test)]
+#[test]
+fn settings_only_startup_suppresses_configured_floating_visibility() {
+    assert!(!startup_floating_visibility(true, true));
+    assert!(!startup_floating_visibility(true, false));
+    assert!(startup_floating_visibility(false, true));
+    assert!(!startup_floating_visibility(false, false));
 }
 
 #[cfg(test)]

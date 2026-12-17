@@ -1,7 +1,7 @@
 //! 设置表单的声明式描述，供不同 UI 复用相同字段、校验和保存流程。
 
 use crate::ui::{FieldKind, SettingField, SettingsSection};
-use mystocks_domain::Config;
+use mystocks_domain::{Config, QuoteColumn};
 use serde_json::{Value, json};
 
 pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
@@ -12,6 +12,7 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
         ("network", "网络与代理"),
         ("tdx", "通达信节点"),
         ("appearance", "悬浮窗外观"),
+        ("terminal", "终端显示"),
         ("interaction", "交互与快捷键"),
         ("chart", "分时与 K 线"),
         ("watch", "自选与分组行为"),
@@ -22,14 +23,17 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
     definitions
         .iter()
         .map(|(id, title)| {
+            let source_id = if *id == "terminal" { "appearance" } else { id };
+            let terminal_section = *id == "terminal";
             let fields = value
-                .get(*id)
+                .get(source_id)
                 .and_then(Value::as_object)
                 .map(|object| {
                     object
                         .iter()
+                        .filter(|(leaf, _)| is_terminal_field(leaf) == terminal_section)
                         .map(|(leaf, current)| {
-                            let key = format!("{id}.{leaf}");
+                            let key = format!("{source_id}.{leaf}");
                             let choices = choices(leaf).map(|options| {
                                 options
                                     .into_iter()
@@ -54,6 +58,18 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
                                 FieldKind::Secret
                             } else if let Some(options) = choices {
                                 FieldKind::Choice { options }
+                            } else if leaf == "terminal_visible_columns"
+                                || leaf == "terminal_tone_columns"
+                            {
+                                FieldKind::MultiChoice {
+                                    options: QuoteColumn::ALL
+                                        .map(|column| {
+                                            let value = column.id().to_string();
+                                            let label = column_label(column, english);
+                                            (value, label.to_owned())
+                                        })
+                                        .to_vec(),
+                                }
                             } else if leaf == "daily_kline_ma_periods" {
                                 FieldKind::MultiChoice {
                                     options: [5, 10, 20, 30, 60, 120, 250]
@@ -162,6 +178,41 @@ fn parse_color(text: &str) -> Result<Value, String> {
     Ok(json!({"r":(rgba>>24) as u8,"g":(rgba>>16) as u8,"b":(rgba>>8) as u8,"a":rgba as u8}))
 }
 
+fn is_terminal_field(field: &str) -> bool {
+    matches!(
+        field,
+        "terminal_visible_columns"
+            | "terminal_column_order"
+            | "terminal_column_widths"
+            | "terminal_tone_columns"
+    )
+}
+
+fn column_label(column: QuoteColumn, english: bool) -> &'static str {
+    match (column, english) {
+        (QuoteColumn::Code, false) => "代码",
+        (QuoteColumn::Name, false) => "股票名称",
+        (QuoteColumn::Price, false) => "价格",
+        (QuoteColumn::Pct, false) => "涨跌幅",
+        (QuoteColumn::Change, false) => "涨跌额",
+        (QuoteColumn::Indicator, false) => "指标",
+        (QuoteColumn::Cost, false) => "成本",
+        (QuoteColumn::CostPct, false) => "成本收益",
+        (QuoteColumn::BreakevenGain, false) => "回本涨幅",
+        (QuoteColumn::RiseSpeed, false) => "涨速",
+        (QuoteColumn::Code, true) => "Code",
+        (QuoteColumn::Name, true) => "Stock name",
+        (QuoteColumn::Price, true) => "Price",
+        (QuoteColumn::Pct, true) => "Change %",
+        (QuoteColumn::Change, true) => "Change",
+        (QuoteColumn::Indicator, true) => "Signal",
+        (QuoteColumn::Cost, true) => "Cost",
+        (QuoteColumn::CostPct, true) => "Return %",
+        (QuoteColumn::BreakevenGain, true) => "Breakeven %",
+        (QuoteColumn::RiseSpeed, true) => "Speed %",
+    }
+}
+
 fn choices(field: &str) -> Option<Vec<(String, String)>> {
     let options: &[(&str, &str)] = match field {
         "language" => &[
@@ -247,6 +298,10 @@ fn help(field: &str) -> &'static str {
         }
         "auto_check_updates" => "启动后自动检查更新；发现新版本会下载、安装并重启应用。",
         "visible_columns" => "JSON 对象的键为稳定列 ID 0–9，值为是否显示。",
+        "terminal_visible_columns" => "选择终端行情表中显示的列；默认显示股票名称、价格、涨跌幅。",
+        "terminal_column_order" => "按稳定列 ID 输入 JSON 数组，决定终端行情表的列顺序。",
+        "terminal_column_widths" => "终端列宽 JSON；缺省宽度按内容适配。",
+        "terminal_tone_columns" => "选择按涨跌颜色显示的列；未选择的列使用终端默认文字色。",
         "column_order" => "按稳定列 ID 输入 JSON 数组，调整悬浮窗列顺序。",
         "column_max_widths" => "JSON 对象的键为列 ID，值 0 表示内容自适应。",
         "window_rect" | "market_breadth_window_rect" | "chart_window_rect" => {
@@ -314,13 +369,17 @@ fn label(field: &str) -> &str {
         "bg_color" => "背景颜色",
         "text_color" => "文字颜色",
         "cost_line_color" => "成本线颜色",
-        "up_color" => "上涨颜色",
-        "down_color" => "下跌颜色",
+        "up_color" => "上涨颜色（终端及悬浮窗）",
+        "down_color" => "下跌颜色（终端及悬浮窗）",
         "flat_color" => "平盘颜色",
         "visible_columns" => "显示列",
         "column_order" => "列顺序",
         "column_max_widths" => "列最大宽度",
         "column_widths" => "保存的列宽",
+        "terminal_visible_columns" => "终端显示列",
+        "terminal_column_order" => "终端列顺序",
+        "terminal_column_widths" => "终端列宽（JSON）",
+        "terminal_tone_columns" => "终端涨跌颜色列",
         "floating_window_padding_px" => "内边距",
         "tray_icon_path" => "托盘图标",
         "window_rect" => "悬浮窗位置",
@@ -385,7 +444,8 @@ fn english_section(id: &str) -> &str {
         "refresh" => "Refresh and trading hours",
         "network" => "Network and proxy",
         "tdx" => "TDX servers",
-        "appearance" => "Floating window",
+        "appearance" => "Floating window appearance",
+        "terminal" => "Terminal display",
         "interaction" => "Interaction and shortcuts",
         "chart" => "Timeline and candles",
         "watch" => "Watchlist and groups",
@@ -401,6 +461,10 @@ fn english_label(field: &str) -> String {
         "quote_snapshot_secs" => "Full snapshot interval (seconds)".into(),
         "daily_kline_ma_periods" => "Moving average periods".into(),
         "daily_kline_days" => "Visible candle count".into(),
+        "terminal_visible_columns" => "Terminal visible columns".into(),
+        "terminal_column_order" => "Terminal column order (JSON)".into(),
+        "terminal_column_widths" => "Terminal column widths (JSON)".into(),
+        "terminal_tone_columns" => "Columns using change colors".into(),
         "timeline_chart_adjustment" => "K-line adjustment".into(),
         "timeline_chart_price_line_width" => "Timeline price line width (px)".into(),
         "timeline_chart_avg_line_width" => "Average line width (px)".into(),
@@ -523,6 +587,79 @@ mod tests {
         set_value(&mut config, "network.network_interface", json!("en0")).unwrap();
         assert_eq!(config.network.network_interface, "en0");
         assert_eq!(config.network.proxy_type, "none");
+    }
+
+    #[test]
+    fn terminal_settings_are_in_a_sibling_section() {
+        let sections = sections(&Config::default());
+        let appearance = sections
+            .iter()
+            .find(|section| section.id == "appearance")
+            .unwrap();
+        let terminal = sections
+            .iter()
+            .find(|section| section.id == "terminal")
+            .unwrap();
+        assert!(
+            appearance
+                .fields
+                .iter()
+                .all(|field| !is_terminal_field(field.key.rsplit('.').next().unwrap_or_default()))
+        );
+        assert_eq!(terminal.title, "终端显示");
+        assert!(
+            terminal
+                .fields
+                .iter()
+                .all(|field| field.key.starts_with("appearance.terminal_"))
+        );
+    }
+
+    #[test]
+    fn terminal_columns_are_configurable_and_width_map_is_validated() {
+        let mut config = Config::default();
+        let fields: Vec<_> = sections(&config)
+            .into_iter()
+            .flat_map(|section| section.fields)
+            .collect();
+        let visible = fields
+            .iter()
+            .find(|field| field.key == "appearance.terminal_visible_columns")
+            .unwrap();
+        assert_eq!(visible.value, json!([1, 2, 3]));
+        assert!(matches!(visible.kind, FieldKind::MultiChoice { .. }));
+        set_value(
+            &mut config,
+            "appearance.terminal_visible_columns",
+            json!([1, 2, 3, 9]),
+        )
+        .unwrap();
+        set_value(
+            &mut config,
+            "appearance.terminal_column_widths",
+            json!("{\"1\":18,\"2\":12,\"3\":11}"),
+        )
+        .unwrap();
+        assert_eq!(config.appearance.terminal_visible_columns, vec![1, 2, 3, 9]);
+        assert_eq!(config.appearance.terminal_column_widths[&1], 18);
+        set_value(
+            &mut config,
+            "appearance.terminal_tone_columns",
+            json!([2, 3]),
+        )
+        .unwrap();
+        assert_eq!(config.appearance.terminal_tone_columns, vec![2, 3]);
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.key == "appearance.terminal_tone_columns")
+        );
+        assert!(
+            sections(&Config::default())
+                .into_iter()
+                .flat_map(|section| section.fields)
+                .any(|field| field.key == "appearance.terminal_column_order")
+        );
     }
 
     #[test]

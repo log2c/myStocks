@@ -30,9 +30,10 @@ cargo test -p mystocks-tdx --locked
 ```sh
 cargo build -p mystocks --locked
 cargo run -p mystocks --locked
+cargo run -p mystocks --locked -- --settings
 ```
 
-隔离目录不会读取真实 settings.ini/data.yaml，并禁用自动云同步与自动更新检查：
+隔离目录不会读取真实 config.toml/watchlist.yaml，并禁用自动云同步与自动更新检查：
 
 ```sh
 cargo run -p mystocks --locked -- --data-dir /tmp/mystocks-dev --offline --settings
@@ -41,6 +42,10 @@ cargo run -p mystocks --locked -- --data-dir /tmp/mystocks-dev --check
 ```
 
 `--check --offline` 只验证配置和自选；在线 `--check` 验证真实行情链路，不打开窗口。失败返回非零退出码。调试时不要把真实凭证复制到示例或日志。
+
+`--settings` 只打开原生设置窗口，不自动打开悬浮行情窗；设置页中的“终端显示”与“悬浮窗外观”是同级页面。普通启动仍遵循配置中的悬浮窗启动选项。
+
+默认 TUI 快捷键：`1`–`9`/`0` 切换底部分组，方向键或 `j`/`k` 选择股票，Enter 打开图表；图表页用 `t`/`5`/`d`/`w`/`m` 切换分时/五日/日K/周K/月K，Esc 返回，`r` 刷新，`q` 退出。终端显示设置可逐列配置默认文字色或涨跌颜色。
 
 ```sh
 cargo fmt --all -- --check

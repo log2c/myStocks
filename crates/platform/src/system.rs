@@ -1,15 +1,12 @@
 //! 系统 URL/目录打开和通知。所有操作均显式返回 OS 错误，不启动 shell。
-use crate::{Error, Result, threading::MainThread};
+use crate::{Error, Result};
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, TryRecvError},
 };
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(windows)]
-pub(crate) mod windows;
+#[cfg(target_os = "windows")]
+mod windows;
 
 /// Hidden arguments consumed by the application entry point's update helper.
 /// They are passed as separate process arguments; no shell command is built.
@@ -355,15 +352,11 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
     }
 
     let executable = {
-        #[cfg(target_os = "macos")]
-        {
-            macos::bundle_executable(&target)
-        }
         #[cfg(windows)]
         {
             windows::bundle_executable(&target)
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(windows))]
         {
             let _ = &target;
             return Err(Error::unsupported("application bundle updates"));
@@ -434,178 +427,57 @@ fn wait_for_parent(pid: u32) -> Result<()> {
     {
         windows::wait_for_process_exit(pid)
     }
-    #[cfg(target_os = "macos")]
-    {
-        macos::wait_for_process_exit(pid)
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(windows))]
     {
         let _ = pid;
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NotificationLevel {
-    #[default]
-    Information,
-    Warning,
-    Error,
-}
-#[derive(Debug, Clone)]
-pub struct Notification {
-    pub title: String,
-    pub body: String,
-    pub level: NotificationLevel,
-}
-impl Notification {
-    pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            body: body.into(),
-            level: NotificationLevel::Information,
-        }
-    }
-    pub(crate) fn validate(&self) -> Result<()> {
-        if self.title.trim().is_empty() {
-            return Err(Error::invalid("notification", "title is required"));
-        }
-        if self.title.contains('\0') || self.body.contains('\0') {
-            return Err(Error::invalid("notification", "NUL is not allowed"));
-        }
-        Ok(())
-    }
-}
-
-/// 异步通知提交结果，成功表示系统接受请求，不代表用户已阅读或显示了 banner。
-/// 必须轮询至收到一个结果，否则异步权限/提交错误无法报告给 UI。
-#[must_use = "poll the notification ticket to observe asynchronous submission errors"]
-pub struct NotificationTicket {
-    receiver: Receiver<Result<()>>,
-    finished: bool,
-}
-impl NotificationTicket {
-    pub fn try_recv(&mut self) -> Option<Result<()>> {
-        if self.finished {
-            return None;
-        }
-        match self.receiver.try_recv() {
-            Ok(result) => {
-                self.finished = true;
-                Some(result)
-            }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.finished = true;
-                Some(Err(Error::native(
-                    "submit system notification",
-                    "completion channel closed before a result",
-                )))
-            }
-        }
-    }
-    pub fn is_finished(&self) -> bool {
-        self.finished
-    }
-    pub(crate) fn from_receiver(receiver: Receiver<Result<()>>) -> Self {
-        Self {
-            receiver,
-            finished: false,
-        }
-    }
-    #[cfg(windows)]
-    pub(crate) fn completed(result: Result<()>) -> Self {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        if let Err(error) = sender.send(result) {
-            tracing::error!(%error, "notification completion channel disconnected");
-        }
-        Self::from_receiver(receiver)
-    }
-}
-
-/// 打开 http/https/mailto 等显式 URL，拒绝 file:// 与脚本 scheme；文件请用 open_path。
-pub fn open_url(thread: &MainThread, url: &str) -> Result<()> {
-    thread.check("open system URL")?;
-    validate_url(url)?;
-    #[cfg(target_os = "macos")]
-    {
-        macos::open_url(url)
-    }
-    #[cfg(windows)]
-    {
-        windows::open_url(url)
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    Err(Error::unsupported("system URL opener"))
-}
-
-pub fn open_path(thread: &MainThread, path: impl AsRef<Path>) -> Result<()> {
-    thread.check("open system path")?;
-    let path = path
-        .as_ref()
-        .canonicalize()
-        .map_err(|e| Error::io("resolve system path", e))?;
-    #[cfg(target_os = "macos")]
-    {
-        macos::open_path(&path)
-    }
-    #[cfg(windows)]
-    {
-        windows::open_path(&path)
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        let _ = path;
-        Err(Error::unsupported("system path opener"))
-    }
-}
-
-/// 与旧版一致先创建目录，目录创建或打开失败均返回 Err。
-pub fn open_directory(thread: &MainThread, path: impl AsRef<Path>) -> Result<()> {
-    thread.check("open system directory")?;
-    let path = path.as_ref();
-    if path.as_os_str().is_empty() {
-        return Err(Error::invalid("directory", "empty path"));
-    }
-    std::fs::create_dir_all(path)
-        .map_err(|e| Error::io("create directory for system opener", e))?;
-    open_path(thread, path)
-}
-
-/// 不依赖 UI 线程的系统 URL 启动器，可从 Tokio spawn_blocking 调用。
-/// 此函数等待系统启动器返回；不会通过 shell 解释 URL。
+/// Open a validated external URL without invoking a shell.
 pub fn open_url_background(url: &str) -> Result<()> {
     validate_url(url)?;
-    #[cfg(target_os = "macos")]
-    {
-        macos::open_background(std::ffi::OsStr::new(url))
-    }
     #[cfg(windows)]
     {
         windows::open_url(url)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    Err(Error::unsupported("background system URL opener"))
+    #[cfg(target_os = "macos")]
+    {
+        open_with_program("open", url.as_ref())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        open_with_program("xdg-open", url.as_ref())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Err(Error::unsupported("system URL opener"))
+    }
 }
 
-/// 可从任意线程调用；路径必须存在，系统启动失败返回 Err。
+/// Open an existing path using the platform's configured opener.
 pub fn open_path_background(path: impl AsRef<Path>) -> Result<()> {
     let path = path
         .as_ref()
         .canonicalize()
         .map_err(|e| Error::io("resolve system path", e))?;
-    #[cfg(target_os = "macos")]
-    {
-        macos::open_background(path.as_os_str())
-    }
     #[cfg(windows)]
     {
         windows::open_path(&path)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        open_with_program(program, path.as_os_str())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = path;
-        Err(Error::unsupported("background system path opener"))
+        Err(Error::unsupported("system path opener"))
     }
 }
 
@@ -614,42 +486,26 @@ pub fn open_directory_background(path: impl AsRef<Path>) -> Result<()> {
     if path.as_os_str().is_empty() {
         return Err(Error::invalid("directory", "empty path"));
     }
-    std::fs::create_dir_all(path)
-        .map_err(|e| Error::io("create directory for system opener", e))?;
+    std::fs::create_dir_all(path).map_err(|e| Error::io("create directory", e))?;
     open_path_background(path)
 }
 
-/// macOS 使用 UserNotifications；必须是带 bundle identifier 的 .app。
-/// Windows 使用 Tray::notify（与已有托盘绑定，避免瞬时托盘消失导致通知失效）。
-pub fn notify(thread: &MainThread, notification: &Notification) -> Result<NotificationTicket> {
-    thread.check("submit system notification")?;
-    notification.validate()?;
-    #[cfg(target_os = "macos")]
-    {
-        macos::notify(notification)
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn open_with_program(program: &str, target: &OsStr) -> Result<()> {
+    let output = Command::new(program)
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| Error::io("start system opener", error))?;
+    if !output.status.success() {
+        return Err(Error::native(
+            "system opener",
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
     }
-    #[cfg(windows)]
-    {
-        Err(Error::unsupported(
-            "standalone Windows notification; use Tray::notify",
-        ))
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        Err(Error::unsupported("system notification"))
-    }
-}
-
-/// macOS 仅在 UI 明确发起授权流程时调用；notify 自身不弹出授权框。
-/// Windows balloon 无此独立授权接口，返回 Unsupported。
-pub fn request_notification_permission(thread: &MainThread) -> Result<NotificationTicket> {
-    thread.check("request notification permission")?;
-    #[cfg(target_os = "macos")]
-    {
-        macos::request_permission()
-    }
-    #[cfg(not(target_os = "macos"))]
-    Err(Error::unsupported("notification authorization request"))
+    Ok(())
 }
 
 fn validate_url(url: &str) -> Result<()> {
@@ -827,19 +683,6 @@ mod tests {
                 ))
                 .exists()
         );
-    }
-
-    #[test]
-    fn asynchronous_errors_are_observable_once() {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let mut ticket = NotificationTicket::from_receiver(receiver);
-        assert!(ticket.try_recv().is_none());
-        sender
-            .send(Err(Error::native("mock notification", "permission denied")))
-            .unwrap();
-        assert!(ticket.try_recv().unwrap().is_err());
-        assert!(ticket.is_finished());
-        assert!(ticket.try_recv().is_none());
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]

@@ -1,4 +1,4 @@
-//! Gist 手动/自动同步共用的纯服务。只同步经过验证的 data.yaml，绝不安排自动上传。
+//! Gist 手动/自动同步共用的纯服务。只同步经过验证的 watchlist.yaml，绝不安排自动上传。
 
 use crate::{
     Error, Result,
@@ -142,11 +142,11 @@ impl GistClient {
             .ok_or_else(|| Error::payload("Gist 获取", "缺少文件列表"))?;
         let matches: Vec<&Value> = files
             .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("data.yaml"))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("watchlist.yaml"))
             .map(|(_, value)| value)
             .collect();
         if matches.len() != 1 {
-            return Err(Error::payload("Gist 获取", "未找到唯一的 data.yaml"));
+            return Err(Error::payload("Gist 获取", "未找到唯一的 watchlist.yaml"));
         }
         let file = matches[0];
         let truncated = file
@@ -179,7 +179,7 @@ impl GistClient {
                 .to_owned()
         };
         if content.trim().is_empty() {
-            return Err(Error::payload("Gist 获取", "data.yaml 内容为空"));
+            return Err(Error::payload("Gist 获取", "watchlist.yaml 内容为空"));
         }
         let content = DataStore::canonicalize_text(&content)?;
         Ok(GistSnapshot {
@@ -221,7 +221,7 @@ impl GistClient {
         }
         let mut request = self
             .authorized(Method::PATCH, self.url(credentials)?, credentials)
-            .json(&json!({"files":{"data.yaml":{"content":content}}}));
+            .json(&json!({"files":{"watchlist.yaml":{"content":content}}}));
         if let Some(etag) = etag {
             let mut header =
                 HeaderValue::from_str(&etag).map_err(|_| Error::Config("Gist ETag 无效".into()))?;
@@ -375,8 +375,10 @@ mod tests {
         assert!(
             client
                 .validate_raw_url(
-                    &Url::parse("https://gist.githubusercontent.com/user/id/raw/version/data.yaml")
-                        .unwrap()
+                    &Url::parse(
+                        "https://gist.githubusercontent.com/user/id/raw/version/watchlist.yaml"
+                    )
+                    .unwrap()
                 )
                 .is_ok()
         );

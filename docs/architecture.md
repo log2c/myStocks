@@ -13,7 +13,7 @@ apps/mystocks ──组装──> application <──实现端口── infrastr
 - `domain`：纯值和规则，不读取文件、网络、系统时钟或 UI。证券身份、交易时段、价格合并、配置规范化、盈亏、指标和图表视图均可离线测试。
 - `application`：定义 `ports::AppServices` 和 `ui::UiBridge`，拥有启动、离线、刷新、保存、同步和更新的状态机。依赖领域层，与 GPUI 和具体数据源无关。
 - `tdx`：基于 vendored tdx 协议库的行情适配、连接池策略、证券目录、独立 0x0547 推送及 TDX 聚合。只输出明确类型的 DTO，不知道界面窗口。
-- `infrastructure`：Qt INI/YAML 兼容、HTTP/THS、Gist、更新下载和日志。对用户数据的修改只能通过显式写入方法触发。
+- `infrastructure`：typed TOML/YAML persistence, HTTP/THS, Gist, 更新下载和日志。对用户数据的修改只能通过显式写入方法触发。
 - `platform`：系统托盘、快捷键、物理修饰键、单实例、网卡绑定、窗口层级/穿透和系统打开。原生句柄不跨主线程。
 - `ui-gpui`：GPUI Kit 组件、窗口、图表坐标和输入，发送命令并展示快照。领域函数负责金融计算，UI 负责字形与绘制。
 - `apps/mystocks`：实现端口并组装服务、后台运行时和 UI，提供诊断入口。
@@ -43,7 +43,7 @@ Tokio 多线程运行时持有网络、文件和应用状态机。GPUI 在平台
 
 ## 持久化与兼容
 
-自选沿用 `~/.myStocks/data.yaml`。Qt 设置沿用平台 CacheLocation/原生 QSettings 路径，读取 cfg 优先、general/General 回退，并保留 ui/log/watch/sync 分组。Qt 颜色、矩形、列表和转义由专用兼容模块解析。
+配置使用平台配置路径中的 `config.toml`，自选存于 `~/.myStocks/watchlist.yaml`。两者均由 Serde 直接映射为领域类型，旧 INI/YAML 形态不兼容、不自动迁移。
 
 写入采用锁定的读改写事务、备份及原子替换。无法解析的旧文档不会被覆盖。自选保存保留停用来源，配置和常用指数使用同一次事务。
 

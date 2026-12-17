@@ -9,15 +9,11 @@ pub enum Error {
         capability: &'static str,
         platform: &'static str,
     },
-    #[error("{operation} must run on the application's main/UI thread")]
-    WrongThread { operation: &'static str },
     #[error("invalid {field}: {message}")]
     InvalidInput {
         field: &'static str,
         message: String,
     },
-    #[error("invalid native window: {0}")]
-    InvalidWindow(String),
     #[error("network interface {0:?} does not exist")]
     InterfaceNotFound(String),
     #[error("network interface {0:?} is not operational")]
@@ -43,6 +39,7 @@ pub enum Error {
 }
 
 impl Error {
+    #[allow(dead_code)]
     pub(crate) fn unsupported(capability: &'static str) -> Self {
         Self::Unsupported {
             capability,

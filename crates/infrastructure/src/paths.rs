@@ -121,7 +121,7 @@ impl AppPaths {
                 let data = context.app_data_location.clone().unwrap_or_else(|| {
                     context.append_names(root.join("Library/Application Support"))
                 });
-                let settings = cache.join("settings.ini");
+                let settings = cache.join("config.toml");
                 (cache, data, settings)
             }
             DesktopPlatform::Windows => {
@@ -149,7 +149,7 @@ impl AppPaths {
                     .app_data_location
                     .clone()
                     .unwrap_or_else(|| context.append_names(roaming));
-                let settings = cache.join("settings.ini");
+                let settings = cache.join("config.toml");
                 (cache, data, settings)
             }
             DesktopPlatform::Linux => {
@@ -188,11 +188,7 @@ impl AppPaths {
                 } else {
                     config_base.join(&context.organization)
                 };
-                (
-                    cache,
-                    data,
-                    config.join(format!("{}.conf", context.application)),
-                )
+                (cache, data, config.join("config.toml"))
             }
         };
         let data_dir = if context.qt_test_mode {
@@ -220,7 +216,7 @@ impl AppPaths {
             .unwrap_or_else(|| home.join("Downloads"));
         Ok(Self {
             settings_file,
-            data_file: data_dir.join("data.yaml"),
+            data_file: data_dir.join("watchlist.yaml"),
             cache_dir,
             log_dir: if context.qt_test_mode {
                 data_dir.join("logs")
@@ -235,8 +231,8 @@ impl AppPaths {
     pub fn isolated(root: impl AsRef<Path>) -> Self {
         let root = root.as_ref();
         Self {
-            settings_file: root.join("config/settings.ini"),
-            data_file: root.join("data/data.yaml"),
+            settings_file: root.join("config/config.toml"),
+            data_file: root.join("data/watchlist.yaml"),
             cache_dir: root.join("cache"),
             log_dir: root.join("logs"),
             downloads_dir: root.join("downloads"),
@@ -309,18 +305,18 @@ mod tests {
                     "Caches",
                     "myStocks",
                     "myStocks",
-                    "settings.ini"
+                    "config.toml"
                 ]
             )
         );
         assert_eq!(
             mac.data_file,
-            joined(&root, &["home", ".myStocks", "data.yaml"])
+            joined(&root, &["home", ".myStocks", "watchlist.yaml"])
         );
         let linux = AppPaths::resolve(&context(DesktopPlatform::Linux)).unwrap();
         assert_eq!(
             linux.settings_file,
-            joined(&root, &["home", ".config", "myStocks", "myStocks.conf"])
+            joined(&root, &["home", ".config", "myStocks", "config.toml"])
         );
         let mut windows = context(DesktopPlatform::Windows);
         windows.environment.insert(
@@ -331,7 +327,7 @@ mod tests {
             AppPaths::resolve(&windows).unwrap().settings_file,
             joined(
                 &root,
-                &["local", "myStocks", "myStocks", "cache", "settings.ini"]
+                &["local", "myStocks", "myStocks", "cache", "config.toml"]
             )
         );
     }
@@ -350,7 +346,7 @@ mod tests {
         );
         assert_eq!(
             AppPaths::resolve(&linux).unwrap().settings_file,
-            joined(&root, &["custom", "config", "myStocks", "myStocks.conf"])
+            joined(&root, &["custom", "config", "myStocks", "config.toml"])
         );
         linux.qt_test_mode = true;
         let paths = AppPaths::resolve(&linux).unwrap();
@@ -365,7 +361,7 @@ mod tests {
                     "myStocks",
                     "myStocks",
                     "myStocks-test-data",
-                    "data.yaml",
+                    "watchlist.yaml",
                 ]
             )
         );
@@ -374,7 +370,7 @@ mod tests {
         mac.cache_location = Some(root.join("sandbox/Cache"));
         assert_eq!(
             AppPaths::resolve(&mac).unwrap().settings_file,
-            joined(&root, &["sandbox", "Cache", "settings.ini"])
+            joined(&root, &["sandbox", "Cache", "config.toml"])
         );
     }
 }

@@ -47,6 +47,37 @@ impl QuoteColumn {
     }
 }
 
+mod int_key_map {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+    use std::collections::BTreeMap;
+    pub fn serialize<S, V>(value: &BTreeMap<i32, V>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        V: Serialize,
+    {
+        value
+            .iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect::<BTreeMap<_, _>>()
+            .serialize(serializer)
+    }
+    pub fn deserialize<'de, D, V>(deserializer: D) -> Result<BTreeMap<i32, V>, D::Error>
+    where
+        D: Deserializer<'de>,
+        V: serde::Deserialize<'de>,
+    {
+        let keyed = BTreeMap::<String, V>::deserialize(deserializer)?;
+        keyed
+            .into_iter()
+            .map(|(key, value)| {
+                key.parse::<i32>()
+                    .map(|key| (key, value))
+                    .map_err(D::Error::custom)
+            })
+            .collect()
+    }
+}
+
 /// 完整设置按职责分组；各分组均可独立读取和持久化。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -295,10 +326,18 @@ pub struct AppearanceConfig {
     pub up_color: Color,
     pub down_color: Color,
     pub flat_color: Color,
+    #[serde(with = "int_key_map")]
     pub visible_columns: BTreeMap<i32, bool>,
     pub column_order: Vec<i32>,
+    #[serde(with = "int_key_map")]
     pub column_max_widths: BTreeMap<i32, i32>,
+    #[serde(with = "int_key_map")]
     pub column_widths: BTreeMap<i32, i32>,
+    pub terminal_visible_columns: Vec<i32>,
+    pub terminal_column_order: Vec<i32>,
+    #[serde(with = "int_key_map")]
+    pub terminal_column_widths: BTreeMap<i32, i32>,
+    pub terminal_tone_columns: Vec<i32>,
     pub floating_window_padding_px: f64,
     pub tray_icon_path: String,
     pub window_rect: Rect,
@@ -340,6 +379,10 @@ impl Default for AppearanceConfig {
             column_order: QuoteColumn::ALL.into_iter().map(QuoteColumn::id).collect(),
             column_max_widths: QuoteColumn::ALL.into_iter().map(|c| (c.id(), 0)).collect(),
             column_widths: BTreeMap::new(),
+            terminal_visible_columns: vec![1, 2, 3],
+            terminal_column_order: QuoteColumn::ALL.into_iter().map(QuoteColumn::id).collect(),
+            terminal_column_widths: BTreeMap::from([(1, 16), (2, 12), (3, 12)]),
+            terminal_tone_columns: QuoteColumn::ALL.into_iter().map(QuoteColumn::id).collect(),
             floating_window_padding_px: f64::from(FLOATING_WINDOW_PADDING_PX),
             tray_icon_path: String::new(),
             window_rect: Rect::new(120, 120, 760, 280),
@@ -378,6 +421,25 @@ impl AppearanceConfig {
             let width = self.column_max_widths.entry(column.id()).or_insert(0);
             *width = (*width).max(0);
         }
+        let mut seen = std::collections::BTreeSet::new();
+        self.terminal_visible_columns
+            .retain(|id| QuoteColumn::from_id(*id).is_some() && seen.insert(*id));
+        if self.terminal_visible_columns.is_empty() {
+            self.terminal_visible_columns = vec![
+                QuoteColumn::Name.id(),
+                QuoteColumn::Price.id(),
+                QuoteColumn::Pct.id(),
+            ];
+        }
+        self.terminal_column_order = normalized_column_order(&self.terminal_column_order);
+        self.terminal_column_widths
+            .retain(|id, width| QuoteColumn::from_id(*id).is_some() && *width >= 4);
+        for width in self.terminal_column_widths.values_mut() {
+            *width = (*width).min(60);
+        }
+        seen.clear();
+        self.terminal_tone_columns
+            .retain(|id| QuoteColumn::from_id(*id).is_some() && seen.insert(*id));
     }
     pub fn visible_logical_columns(&self) -> Vec<QuoteColumn> {
         normalized_column_order(&self.column_order)
