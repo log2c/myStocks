@@ -340,6 +340,7 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
     let filter = std::env::var("MYSTOCKS_RENDER_FILTER").unwrap_or_default();
     for (kind, filename, width, height) in [
         (WindowKind::Floating, "floating.png", 480., 220.),
+        (WindowKind::Terminal, "terminal.png", 920., 480.),
         (
             WindowKind::Floating,
             "floating-geometry-save.png",
@@ -850,6 +851,23 @@ pub fn render_acceptance(output: &std::path::Path) -> anyhow::Result<()> {
                     assert!(up.size.height > px(0.) && down.size.height > px(0.));
                 }
             })?;
+        }
+        if kind == WindowKind::Terminal {
+            cx.update_window(handle, |_, window, cx| {
+                assert!(window.find("terminal-root").visible());
+                assert!(window.find(("terminal-control", 0usize)).visible());
+                assert!(window.find("terminal-output").visible());
+                assert!(window.find("terminal-prompt").visible());
+                assert!(window.find(("terminal-table-line", 0usize)).visible());
+                assert!(window.find(("terminal-row", 0usize)).visible());
+                window.click("terminal-root", cx);
+                window.press("right", cx);
+            })?;
+            cx.run_until_parked();
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(UiCommand::SelectGroup(name)) if name == "所有"
+            ));
         }
         while commands.try_recv().is_ok() {}
         match kind {

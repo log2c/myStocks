@@ -11,7 +11,8 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
         ("refresh", "刷新与交易时段"),
         ("network", "网络与代理"),
         ("tdx", "通达信节点"),
-        ("appearance", "悬浮窗外观"),
+        ("appearance", "悬浮窗"),
+        ("terminal", "Terminal"),
         ("interaction", "交互与快捷键"),
         ("chart", "分时与 K 线"),
         ("watch", "自选与分组行为"),
@@ -128,7 +129,18 @@ pub(crate) fn set_value(config: &mut Config, key: &str, mut value: Value) -> Res
         });
     } else if target.is_object() && value.is_string() {
         let text = value.as_str().unwrap_or_default();
-        value = if field.ends_with("color") {
+        value = if field.ends_with("_colors") {
+            let mut colors: Value =
+                serde_json::from_str(text).map_err(|e| format!("需要有效 JSON：{e}"))?;
+            if let Some(entries) = colors.as_object_mut() {
+                for color in entries.values_mut() {
+                    if let Some(raw) = color.as_str() {
+                        *color = parse_color(raw)?;
+                    }
+                }
+            }
+            colors
+        } else if field.ends_with("color") {
             parse_color(text)?
         } else {
             serde_json::from_str(text).map_err(|e| format!("需要有效 JSON：{e}"))?
@@ -164,6 +176,7 @@ fn parse_color(text: &str) -> Result<Value, String> {
 
 fn choices(field: &str) -> Option<Vec<(String, String)>> {
     let options: &[(&str, &str)] = match field {
+        "floating_style" => &[("floating", "悬浮窗"), ("terminal", "Terminal")],
         "language" => &[
             ("auto", "跟随系统"),
             ("zh_CN", "简体中文"),
@@ -221,6 +234,10 @@ fn bounds(field: &str) -> (f64, f64, f64) {
         "opacity" => (0.2, 1., 0.05),
         "transparent_background_opacity" => (0., 100., 1.),
         "floating_window_font_size" => (0., 72., 1.),
+        "font_size" => (8., 48., 1.),
+        "row_height" => (16., 64., 1.),
+        "padding" => (0., 48., 1.),
+        "border_width" => (0., 4., 0.25),
         "floating_window_padding_px" => (0., 120., 1.),
         "proxy_port" => (0., 65535., 1.),
         "hover_reading_delay_secs" => (0., 60., 0.1),
@@ -249,6 +266,9 @@ fn help(field: &str) -> &'static str {
         "visible_columns" => "JSON 对象的键为稳定列 ID 0–9，值为是否显示。",
         "column_order" => "按稳定列 ID 输入 JSON 数组，调整悬浮窗列顺序。",
         "column_max_widths" => "JSON 对象的键为列 ID，值 0 表示内容自适应。",
+        "column_text_colors" | "column_background_colors" => {
+            "JSON 对象以稳定列 ID（0–9）为键，颜色值使用 #RRGGBB 或 #RRGGBBAA。"
+        }
         "window_rect" | "market_breadth_window_rect" | "chart_window_rect" => {
             "逻辑坐标 JSON：x、y、width、height。"
         }
@@ -297,6 +317,21 @@ fn label(field: &str) -> &str {
         "main_server_pool" => "主行情节点池",
         "ex_server_pool" => "扩展行情节点池",
         "opacity" => "窗口透明度",
+        "floating_style" => "浮窗显示风格",
+        "font_family" => "终端字体",
+        "font_size" => "字体大小",
+        "row_height" => "行高",
+        "padding" => "内边距",
+        "border_enabled" => "显示外边框",
+        "grid_enabled" => "显示表格网格",
+        "border_width" => "边框/网格粗细",
+        "background_color" => "终端背景色",
+        "foreground_color" => "默认文字颜色",
+        "header_background_color" => "表头背景色",
+        "header_foreground_color" => "表头文字色",
+        "border_color" => "边框/网格颜色",
+        "column_text_colors" => "各列文字颜色（JSON）",
+        "column_background_colors" => "各列背景颜色（JSON）",
         "startup_show_floating_window" => "启动显示悬浮窗",
         "language" => "语言",
         "simple_mode_enabled" => "简洁模式",
@@ -386,6 +421,7 @@ fn english_section(id: &str) -> &str {
         "network" => "Network and proxy",
         "tdx" => "TDX servers",
         "appearance" => "Floating window",
+        "terminal" => "Terminal",
         "interaction" => "Interaction and shortcuts",
         "chart" => "Timeline and candles",
         "watch" => "Watchlist and groups",
@@ -445,11 +481,16 @@ fn english_help(field: &str) -> &'static str {
         "window_rect" | "market_breadth_window_rect" | "chart_window_rect" => {
             "Logical coordinates as JSON: x, y, width, height."
         }
+        "column_text_colors" | "column_background_colors" => {
+            "JSON object keyed by stable column IDs (0–9), with #RRGGBB or #RRGGBBAA color values."
+        }
         _ => "",
     }
 }
 fn english_choice(field: &str, value: &str, fallback: &str) -> String {
     match (field, value) {
+        ("floating_style", "floating") => "Floating window",
+        ("floating_style", "terminal") => "Terminal",
         ("language", "auto") => "System default",
         ("language", "zh_CN") => "Simplified Chinese",
         ("language", "en_US") => "English",
@@ -479,6 +520,51 @@ fn english_choice(field: &str, value: &str, fallback: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_settings_are_split_between_floating_and_terminal_pages() {
+        let sections = sections(&Config::default());
+        let appearance = sections
+            .iter()
+            .find(|section| section.id == "appearance")
+            .unwrap();
+        let terminal = sections
+            .iter()
+            .find(|section| section.id == "terminal")
+            .unwrap();
+        assert_eq!(appearance.title, "悬浮窗");
+        assert!(
+            appearance
+                .fields
+                .iter()
+                .any(|field| field.key == "appearance.floating_style")
+        );
+        assert!(
+            terminal
+                .fields
+                .iter()
+                .any(|field| field.key == "terminal.font_family")
+        );
+        assert!(
+            terminal
+                .fields
+                .iter()
+                .any(|field| field.key == "terminal.column_text_colors")
+        );
+        let mut config = Config::default();
+        set_value(&mut config, "appearance.floating_style", json!("terminal")).unwrap();
+        set_value(
+            &mut config,
+            "terminal.column_text_colors",
+            json!(r##"{"2":"#aabbcc"}"##),
+        )
+        .unwrap();
+        assert_eq!(config.appearance.floating_style, "terminal");
+        assert_eq!(
+            config.terminal.column_text_colors[&2],
+            mystocks_domain::Color::rgb(170, 187, 204)
+        );
+    }
 
     #[test]
     fn opacity_fields_keep_numeric_schema_and_domain_bounds() {

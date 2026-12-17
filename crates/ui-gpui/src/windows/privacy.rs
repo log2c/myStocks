@@ -6,7 +6,7 @@ pub(super) struct PrivacyState {
     pub(super) effectively_masked: Rc<Cell<bool>>,
     pub(super) generation: u64,
     peek_held: bool,
-    restore: [bool; 7],
+    restore: [bool; 8],
 }
 
 impl Default for PrivacyState {
@@ -16,13 +16,13 @@ impl Default for PrivacyState {
             effectively_masked: Rc::new(Cell::new(false)),
             generation: 0,
             peek_held: false,
-            restore: [false; 7],
+            restore: [false; 8],
         }
     }
 }
 
 impl PrivacyState {
-    pub(super) fn set_masked(&mut self, masked: bool, eligible: [bool; 7]) -> bool {
+    pub(super) fn set_masked(&mut self, masked: bool, eligible: [bool; 8]) -> bool {
         let was_peeking = self.peek_held;
         self.peek_held = false;
         self.effectively_masked.set(masked);
@@ -92,26 +92,29 @@ mod tests {
     fn restore_only_existing_wanted_instances_from_the_mask() {
         let mut privacy = PrivacyState::default();
         let shared = privacy.masked.clone();
-        assert!(privacy.set_masked(true, [true, false, true, true, true, false, false]));
+        assert!(privacy.set_masked(true, [true, false, true, true, true, false, false, false]));
         assert!(shared.get());
-        for index in 0..7 {
+        for index in 0..8 {
             assert!(!privacy.restores(index, true, true));
         }
         // A chart closed and a hover invalidated while hidden must not return.
         privacy.forget(3);
         privacy.forget(4);
-        assert!(privacy.set_masked(false, [false; 7]));
+        assert!(privacy.set_masked(false, [false; 8]));
         assert!(!shared.get());
         assert!(privacy.restores(0, true, true));
         assert!(privacy.restores(2, true, true));
         assert!(!privacy.restores(2, false, true));
         assert!(!privacy.restores(2, true, false));
-        for index in [1, 3, 4, 5, 6] {
+        for index in [1, 3, 4, 5, 6, 7] {
             assert!(!privacy.restores(index, true, true));
         }
         // A second hide captures the current set, not a previous cycle's set.
-        privacy.set_masked(true, [false, true, false, false, false, false, false]);
-        privacy.set_masked(false, [false; 7]);
+        privacy.set_masked(
+            true,
+            [false, true, false, false, false, false, false, false],
+        );
+        privacy.set_masked(false, [false; 8]);
         assert!(!privacy.restores(0, true, true));
         assert!(privacy.restores(1, true, true));
     }
@@ -121,12 +124,12 @@ mod tests {
         let mut privacy = PrivacyState::default();
         let before_hide = privacy.generation;
         assert!(privacy.can_activate_opening(before_hide, true));
-        privacy.set_masked(true, [true; 7]);
+        privacy.set_masked(true, [true; 8]);
         assert!(!privacy.can_activate_opening(before_hide, true));
         let hidden_generation = privacy.generation;
-        assert!(!privacy.set_masked(true, [false; 7]));
+        assert!(!privacy.set_masked(true, [false; 8]));
         assert_eq!(privacy.generation, hidden_generation);
-        privacy.set_masked(false, [false; 7]);
+        privacy.set_masked(false, [false; 8]);
         assert!(!privacy.can_activate_opening(before_hide, true));
         assert!(!privacy.can_activate_opening(privacy.generation, false));
         assert!(privacy.can_activate_opening(privacy.generation, true));
@@ -135,7 +138,7 @@ mod tests {
     #[test]
     fn peek_reveals_only_saved_windows_and_release_hides_again() {
         let mut privacy = PrivacyState::default();
-        assert!(privacy.set_masked(true, [true, false, true, false, false, false, false]));
+        assert!(privacy.set_masked(true, [true, false, true, false, false, false, false, false]));
         assert!(privacy.effectively_masked.get());
         assert!(privacy.set_peek(true));
         assert!(privacy.masked.get());
@@ -155,10 +158,13 @@ mod tests {
     #[test]
     fn explicit_unmask_while_peeking_cannot_be_rehidden_by_release() {
         let mut privacy = PrivacyState::default();
-        privacy.set_masked(true, [true, false, false, false, false, false, false]);
+        privacy.set_masked(
+            true,
+            [true, false, false, false, false, false, false, false],
+        );
         privacy.set_peek(true);
         let generation = privacy.generation;
-        assert!(privacy.set_masked(false, [false; 7]));
+        assert!(privacy.set_masked(false, [false; 8]));
         assert_eq!(privacy.generation, generation + 1);
         assert!(!privacy.masked.get());
         assert!(!privacy.peek_held());
@@ -171,10 +177,13 @@ mod tests {
     #[test]
     fn explicit_mask_while_peeking_rehides_without_changing_restore_set() {
         let mut privacy = PrivacyState::default();
-        privacy.set_masked(true, [true, false, false, false, false, false, false]);
+        privacy.set_masked(
+            true,
+            [true, false, false, false, false, false, false, false],
+        );
         privacy.set_peek(true);
         let generation = privacy.generation;
-        assert!(privacy.set_masked(true, [false; 7]));
+        assert!(privacy.set_masked(true, [false; 8]));
         assert_eq!(privacy.generation, generation);
         assert!(privacy.masked.get());
         assert!(!privacy.peek_held());
@@ -186,7 +195,10 @@ mod tests {
     #[test]
     fn pending_open_never_activates_during_peek_or_after_mask_cycle() {
         let mut privacy = PrivacyState::default();
-        privacy.set_masked(true, [true, false, false, false, false, false, false]);
+        privacy.set_masked(
+            true,
+            [true, false, false, false, false, false, false, false],
+        );
         let opening_generation = privacy.generation.wrapping_sub(1);
         privacy.set_peek(true);
         assert!(!privacy.can_activate_opening(opening_generation, true));

@@ -168,6 +168,7 @@ const FIELDS: &[Field] = &[
     f!("refresh", poll_ms, "cfg/pollMs", Int),
     f!("refresh", quote_snapshot_secs, "cfg/quoteSnapshotSecs", Int),
     f!("appearance", opacity, "cfg/opacity", Float),
+    f!("appearance", floating_style, "ui/floatingStyle", String),
     f!("interaction", hotkey, "cfg/hotkey", String),
     f!(
         "interaction",
@@ -545,6 +546,15 @@ fn decode_config(document: &QtIniDocument) -> Result<ConfigLoad> {
             }
         }
     }
+    if let Some(raw) = document
+        .get("ui/terminalStyle")
+        .and_then(QtValue::as_string)
+    {
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(value) if value.is_object() => json["terminal"] = value,
+            _ => warnings.push("ui/terminalStyle 格式无效，使用默认值".into()),
+        }
+    }
     if document.config_value("userAgentMode").is_none()
         && document.config_value("userAgent").is_some()
     {
@@ -642,6 +652,11 @@ fn encode_config(document: &mut QtIniDocument, config: &Config) -> Result<()> {
         "alerts/rulesJson",
         serde_json::to_string(&config.alert_rules)
             .map_err(|_| Error::Config("无法序列化提醒规则".into()))?,
+    );
+    document.insert(
+        "ui/terminalStyle",
+        serde_json::to_string(&config.terminal)
+            .map_err(|_| Error::Config("无法序列化 Terminal 样式".into()))?,
     );
     for field in FIELDS {
         document.insert(
@@ -916,6 +931,39 @@ mod tests {
             "preserved"
         );
     }
+    #[test]
+    fn terminal_style_settings_roundtrip_and_missing_keys_keep_legacy_mode() {
+        use mystocks_domain::Color;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("settings.ini"));
+        let legacy = store.load_config().unwrap();
+        assert_eq!(legacy.appearance.floating_style, "floating");
+        let mut config = legacy;
+        config.appearance.floating_style = "terminal".into();
+        config.terminal.font_family = "Consolas".into();
+        config
+            .terminal
+            .column_text_colors
+            .insert(2, Color::rgb(1, 2, 3));
+        config
+            .terminal
+            .column_background_colors
+            .insert(3, Color::rgba(4, 5, 6, 7));
+        store.save(&config).unwrap();
+        let loaded = store.load_config().unwrap();
+        assert_eq!(loaded, config);
+        let document = store.load_document().unwrap();
+        assert!(document.contains("ui/terminalStyle"));
+        assert_eq!(
+            document
+                .get("ui/floatingStyle")
+                .unwrap()
+                .as_string()
+                .unwrap(),
+            "terminal"
+        );
+    }
+
     #[test]
     fn historical_groups_migrations_and_token_opt_in() {
         let dir = tempfile::tempdir().unwrap();

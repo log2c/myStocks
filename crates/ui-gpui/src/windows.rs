@@ -37,7 +37,7 @@ const MARKET_DEFAULT_SIZE: (f32, f32) = (760., 632.);
 const MARKET_MIN_SIZE: (f32, f32) = (MARKET_DEFAULT_SIZE.0 * 1.2, MARKET_DEFAULT_SIZE.1 * 1.2);
 const MARKET_RATIO: (f32, f32) = MARKET_DEFAULT_SIZE;
 
-const KINDS: [WindowKind; 7] = [
+const KINDS: [WindowKind; 8] = [
     WindowKind::Floating,
     WindowKind::Market,
     WindowKind::Settings,
@@ -45,6 +45,7 @@ const KINDS: [WindowKind; 7] = [
     WindowKind::HoverChart,
     WindowKind::Constituents,
     WindowKind::Update,
+    WindowKind::Terminal,
 ];
 
 struct RuntimeGlobal {
@@ -295,6 +296,7 @@ impl UiRuntime {
                     }
                     TrayAction::ToggleWindow => UiCommand::ToggleWindow(WindowKind::Floating),
                     TrayAction::ToggleMarketBreadth => UiCommand::ToggleWindow(WindowKind::Market),
+                    TrayAction::ToggleStyle => toggle_style_command(&self.snapshot),
                     TrayAction::Settings => UiCommand::SetWindowVisible {
                         window: WindowKind::Settings,
                         visible: true,
@@ -408,18 +410,45 @@ impl UiRuntime {
             .and_then(|field| field.value.as_str())
             .unwrap_or_default()
             .to_string();
-        if icon != self.tray_icon_signature {
-            self.tray_icon_signature = icon.clone();
+        let icon_signature = tray_icon_signature(&self.snapshot, &icon);
+        if icon_signature != self.tray_icon_signature {
+            self.tray_icon_signature = icon_signature;
             if let Some(tray) = self.tray.as_mut() {
-                let source = tray_source(&icon);
-                if let Err(error) =
-                    tray.set_icon(source, cfg!(target_os = "macos") && icon.is_empty())
-                {
-                    tracing::warn!(%error,"tray icon update failed");
+                let terminal = selected_style(&self.snapshot) == "terminal";
+                let source = if terminal {
+                    let (pixels, width, height) = mystocks_platform::tray::terminal_icon_rgba();
+                    mystocks_platform::tray::TrayIconSource::Rgba {
+                        pixels,
+                        width,
+                        height,
+                    }
+                } else {
+                    tray_source(&icon)
+                };
+                if let Err(error) = tray.set_icon(
+                    source,
+                    cfg!(target_os = "macos") && !terminal && icon.is_empty(),
+                ) {
+                    tracing::warn!(%error, "tray icon update failed");
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(thread) = &self.thread {
+                let dock_icon = (selected_style(&self.snapshot) == "terminal")
+                    .then(mystocks_platform::tray::terminal_icon_rgba);
+                if let Err(error) = native::set_dock_icon_rgba(
+                    thread,
+                    dock_icon
+                        .as_ref()
+                        .map(|(pixels, width, height)| (pixels.as_slice(), *width, *height)),
+                ) {
+                    tracing::warn!(%error, "Dock icon update failed");
                 }
             }
         }
-        let regular = self.snapshot.visibility.market
+        let terminal_style = selected_style(&self.snapshot) == "terminal";
+        let regular = terminal_style
+            || self.snapshot.visibility.market
             || self.snapshot.visibility.settings
             || self.snapshot.visibility.chart
             || self.snapshot.visibility.constituents
@@ -914,19 +943,43 @@ fn tray_source(value: &str) -> mystocks_platform::tray::TrayIconSource {
     TrayIconSource::File(value.into())
 }
 
+fn toggle_style_command(snapshot: &AppSnapshot) -> UiCommand {
+    UiCommand::SetSetting {
+        key: "appearance.floating_style".into(),
+        value: serde_json::json!(if selected_style(snapshot) == "terminal" {
+            "floating"
+        } else {
+            "terminal"
+        }),
+    }
+}
+
+fn tray_icon_signature(snapshot: &AppSnapshot, configured_icon: &str) -> String {
+    format!("{}|{configured_icon}", selected_style(snapshot))
+}
+
+fn selected_style(snapshot: &AppSnapshot) -> &str {
+    snapshot
+        .committed_settings
+        .iter()
+        .flat_map(|section| &section.fields)
+        .find(|field| field.key == "appearance.floating_style")
+        .and_then(|field| field.value.as_str())
+        .unwrap_or("floating")
+}
+
 fn visible(snapshot: &AppSnapshot, kind: WindowKind) -> bool {
     let v = &snapshot.visibility;
+    let startup_visible = matches!(
+        snapshot.startup,
+        StartupState::Preparing | StartupState::Connecting { .. } | StartupState::Failed { .. }
+    );
     match kind {
         // Keep startup failures actionable even before application data is ready.
         WindowKind::Floating => {
-            v.floating
-                || matches!(
-                    snapshot.startup,
-                    StartupState::Preparing
-                        | StartupState::Connecting { .. }
-                        | StartupState::Failed { .. }
-                )
+            selected_style(snapshot) == "floating" && (v.floating || startup_visible)
         }
+        WindowKind::Terminal => v.floating && selected_style(snapshot) == "terminal",
         WindowKind::Market => v.market,
         WindowKind::Settings => v.settings,
         WindowKind::Chart => v.chart,
@@ -949,6 +1002,7 @@ fn options(
     let (width, height) = match kind {
         WindowKind::Floating if starting => (420., 210.),
         WindowKind::Floating => (760., 280.),
+        WindowKind::Terminal => (920., 480.),
         // 大盘保持 760×632 的固定比例，比旧版的 860×715 更紧凑。
         WindowKind::Market => MARKET_DEFAULT_SIZE,
         WindowKind::Settings => SETTINGS_DEFAULT_SIZE,
@@ -960,7 +1014,9 @@ fn options(
     let (saved_rect, saved_display) = match kind {
         // The startup splash is intentionally compact; the floating window
         // resizes to its saved/content bounds once startup finishes.
-        WindowKind::Floating => (snapshot.floating_rect, snapshot.floating_display.as_str()),
+        WindowKind::Floating | WindowKind::Terminal => {
+            (snapshot.floating_rect, snapshot.floating_display.as_str())
+        }
         WindowKind::Market => (snapshot.market_rect, snapshot.market_display.as_str()),
         WindowKind::Chart => (snapshot.chart_rect, snapshot.chart_display.as_str()),
         _ => (None, ""),
@@ -1002,6 +1058,9 @@ fn options(
     } else {
         saved.unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx))
     };
+    if kind == WindowKind::Terminal {
+        bounds.size = size(px(width), px(height));
+    }
     // Read the live anchor/display together. Snapshot geometry is only a fallback
     // when the floating handle or its display could not be read.
     let hover_anchor = hover_anchor.filter(|_| kind == WindowKind::HoverChart);
@@ -1407,6 +1466,14 @@ fn native_window_options(kind: WindowKind, snapshot: &AppSnapshot) -> native::Wi
         WindowKind::Floating => {
             native::WindowOptions::floating(snapshot.floating_style.always_on_top)
         }
+        WindowKind::Terminal => native::WindowOptions {
+            space_behavior: if cfg!(target_os = "macos") {
+                native::SpaceBehavior::Managed
+            } else {
+                native::SpaceBehavior::Default
+            },
+            ..Default::default()
+        },
         WindowKind::HoverChart => native::WindowOptions {
             transparent: true,
             no_activate: cfg!(target_os = "macos"),
@@ -1591,9 +1658,12 @@ fn set_native_visibility(
 
 #[cfg(test)]
 mod privacy_tests {
-    use super::{WindowKind, native_window_options, privacy_shortcut, tray_tooltip};
+    use super::{
+        WindowKind, native_window_options, privacy_shortcut, toggle_style_command,
+        tray_icon_signature, tray_tooltip, visible,
+    };
     use mystocks_application::ui::{
-        AppSnapshot, FieldKind, QuoteRow, SettingField, SettingsSection,
+        AppSnapshot, FieldKind, QuoteRow, SettingField, SettingsSection, UiCommand,
     };
 
     fn section(key: &str, value: serde_json::Value) -> SettingsSection {
@@ -1608,6 +1678,48 @@ mod privacy_tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn terminal_style_always_changes_the_tray_icon_signature() {
+        let snapshot = AppSnapshot {
+            committed_settings: vec![section("appearance.floating_style", "floating".into())],
+            ..Default::default()
+        };
+        let floating = tray_icon_signature(&snapshot, "custom.png");
+        let mut terminal = snapshot;
+        terminal.committed_settings[0].fields[0].value = "terminal".into();
+        assert_ne!(floating, tray_icon_signature(&terminal, "custom.png"));
+        assert_eq!(
+            tray_icon_signature(&terminal, "custom.png"),
+            "terminal|custom.png"
+        );
+    }
+
+    #[test]
+    fn floating_and_terminal_are_mutually_exclusive_and_tray_switches_style() {
+        let mut snapshot = AppSnapshot {
+            visibility: mystocks_application::ui::Visibility {
+                floating: true,
+                ..Default::default()
+            },
+            startup: mystocks_application::ui::StartupState::Ready,
+            committed_settings: vec![section("appearance.floating_style", "floating".into())],
+            ..Default::default()
+        };
+        assert!(visible(&snapshot, WindowKind::Floating));
+        assert!(!visible(&snapshot, WindowKind::Terminal));
+        assert!(matches!(
+            toggle_style_command(&snapshot),
+            UiCommand::SetSetting { value, .. } if value == "terminal"
+        ));
+        snapshot.committed_settings[0].fields[0].value = "terminal".into();
+        assert!(!visible(&snapshot, WindowKind::Floating));
+        assert!(visible(&snapshot, WindowKind::Terminal));
+        assert!(matches!(
+            toggle_style_command(&snapshot),
+            UiCommand::SetSetting { value, .. } if value == "floating"
+        ));
     }
 
     #[test]

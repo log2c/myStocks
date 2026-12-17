@@ -117,6 +117,48 @@ impl Default for FloatingStyle {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TerminalStyle {
+    pub background: u32,
+    pub foreground: u32,
+    pub up: u32,
+    pub down: u32,
+    pub font_family: String,
+    pub font_size: f32,
+    pub row_height: f32,
+    pub padding: f32,
+    pub border_enabled: bool,
+    pub grid_enabled: bool,
+    pub border_width: f32,
+    pub border_color: u32,
+    pub header_background: u32,
+    pub header_foreground: u32,
+    pub column_text: std::collections::BTreeMap<usize, u32>,
+    pub column_background: std::collections::BTreeMap<usize, u32>,
+}
+impl Default for TerminalStyle {
+    fn default() -> Self {
+        Self {
+            background: 0x0c0c0cff,
+            foreground: 0xccccccff,
+            up: 0xff4040ff,
+            down: 0x3cc864ff,
+            font_family: "Cascadia Mono".into(),
+            font_size: 13.,
+            row_height: 24.,
+            padding: 10.,
+            border_enabled: true,
+            grid_enabled: true,
+            border_width: 1.,
+            border_color: 0x505050ff,
+            header_background: 0x1e1e1eff,
+            header_foreground: 0xffffffff,
+            column_text: std::collections::BTreeMap::new(),
+            column_background: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WindowRect {
     pub x: f32,
@@ -536,6 +578,8 @@ pub struct AppSnapshot {
     pub rows: Vec<QuoteRow>,
     pub columns: Vec<ColumnView>,
     pub floating_style: FloatingStyle,
+    #[serde(default)]
+    pub terminal_style: TerminalStyle,
     pub committed_settings: Vec<SettingsSection>,
     pub floating_rect: Option<WindowRect>,
     #[serde(default)]
@@ -563,6 +607,7 @@ pub struct AppSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowKind {
     Floating,
+    Terminal,
     Market,
     Settings,
     Chart,

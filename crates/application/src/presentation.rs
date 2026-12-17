@@ -250,6 +250,36 @@ pub(crate) fn floating_style(config: &Config) -> FloatingStyle {
     }
 }
 
+pub(crate) fn terminal_style(config: &Config) -> TerminalStyle {
+    let t = &config.terminal;
+    TerminalStyle {
+        background: rgba(t.background_color),
+        foreground: rgba(t.foreground_color),
+        up: rgba(config.appearance.up_color),
+        down: rgba(config.appearance.down_color),
+        font_family: t.font_family.clone(),
+        font_size: t.font_size as f32,
+        row_height: t.row_height as f32,
+        padding: t.padding as f32,
+        border_enabled: t.border_enabled,
+        grid_enabled: t.grid_enabled,
+        border_width: t.border_width as f32,
+        border_color: rgba(t.border_color),
+        header_background: rgba(t.header_background_color),
+        header_foreground: rgba(t.header_foreground_color),
+        column_text: t
+            .column_text_colors
+            .iter()
+            .map(|(id, color)| (*id as usize, rgba(*color)))
+            .collect(),
+        column_background: t
+            .column_background_colors
+            .iter()
+            .map(|(id, color)| (*id as usize, rgba(*color)))
+            .collect(),
+    }
+}
+
 pub(crate) fn chart_style(config: &Config) -> ChartStyle {
     let c = &config.chart;
     ChartStyle {
@@ -404,6 +434,25 @@ pub(crate) fn available_indexes() -> Vec<WatchEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_configuration_maps_into_terminal_style() {
+        let mut config = Config::default();
+        config.terminal.font_family = "Consolas".into();
+        config.terminal.font_size = 17;
+        config
+            .terminal
+            .column_text_colors
+            .insert(2, mystocks_domain::Color::rgb(10, 20, 30));
+        let style = terminal_style(&config);
+        assert_eq!(style.font_family, "Consolas");
+        assert_eq!(style.font_size, 17.);
+        assert_eq!(style.column_text[&2], 0x0a141eff);
+        assert_eq!(
+            floating_style(&config).font_family,
+            config.appearance.floating_window_font_family
+        );
+    }
 
     #[test]
     fn quote_row_sanitizes_placeholder_names_and_keeps_canonical_identity() {

@@ -170,6 +170,31 @@ fn user_agent_migration_and_session_selection_are_deterministic() {
 }
 
 #[test]
+fn terminal_style_defaults_and_normalizes_ranges_and_column_maps() {
+    let mut config = Config::default();
+    assert_eq!(config.appearance.floating_style, "floating");
+    assert_eq!(config.terminal.font_family, "Cascadia Mono");
+    config.appearance.floating_style = "unknown".into();
+    config.terminal.font_family = "  ".into();
+    config.terminal.font_size = 100;
+    config.terminal.row_height = 1;
+    config.terminal.padding = -2;
+    config.terminal.border_width = f64::NAN;
+    config
+        .terminal
+        .column_text_colors
+        .insert(99, Color::rgb(1, 2, 3));
+    config.normalize();
+    assert_eq!(config.appearance.floating_style, "floating");
+    assert_eq!(config.terminal.font_family, "Cascadia Mono");
+    assert_eq!(config.terminal.font_size, 48);
+    assert_eq!(config.terminal.row_height, 16);
+    assert_eq!(config.terminal.padding, 0);
+    assert_eq!(config.terminal.border_width, 1.);
+    assert!(!config.terminal.column_text_colors.contains_key(&99));
+}
+
+#[test]
 fn normalization_covers_config_ranges_and_empty_ma_choice() {
     let mut cfg = Config::default();
     cfg.refresh.poll_ms = 1;

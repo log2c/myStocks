@@ -55,6 +55,7 @@ pub struct Config {
     pub tdx: TdxConfig,
     pub refresh: RefreshConfig,
     pub appearance: AppearanceConfig,
+    pub terminal: TerminalConfig,
     pub chart: ChartConfig,
     pub interaction: InteractionConfig,
     pub watch: WatchConfig,
@@ -274,6 +275,7 @@ impl RefreshConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
+    pub floating_style: String,
     pub opacity: f64,
     pub startup_show_floating_window: bool,
     pub language: String,
@@ -312,6 +314,7 @@ pub struct AppearanceConfig {
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
+            floating_style: "floating".into(),
             opacity: 0.9,
             startup_show_floating_window: true,
             language: "auto".into(),
@@ -353,6 +356,12 @@ impl Default for AppearanceConfig {
 }
 impl AppearanceConfig {
     pub fn normalize(&mut self) {
+        self.floating_style = if self.floating_style.trim().eq_ignore_ascii_case("terminal") {
+            "terminal"
+        } else {
+            "floating"
+        }
+        .into();
         self.chart_window_rect = crate::normalize_chart_window_rect(self.chart_window_rect);
         self.opacity = clamp_finite(self.opacity, 0.2, 1.0, 0.9);
         self.language = normalize_language(&self.language).into();
@@ -390,6 +399,61 @@ impl AppearanceConfig {
                     .unwrap_or(column.default_visible())
             })
             .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    pub font_family: String,
+    pub font_size: i32,
+    pub row_height: i32,
+    pub padding: i32,
+    pub border_enabled: bool,
+    pub grid_enabled: bool,
+    pub border_width: f64,
+    pub background_color: Color,
+    pub foreground_color: Color,
+    pub header_background_color: Color,
+    pub header_foreground_color: Color,
+    pub border_color: Color,
+    pub column_text_colors: BTreeMap<i32, Color>,
+    pub column_background_colors: BTreeMap<i32, Color>,
+}
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            font_family: "Cascadia Mono".into(),
+            font_size: 13,
+            row_height: 24,
+            padding: 10,
+            border_enabled: true,
+            grid_enabled: true,
+            border_width: 1.,
+            background_color: Color::rgb(13, 11, 11),
+            foreground_color: Color::rgb(211, 143, 225),
+            header_background_color: Color::rgb(39, 34, 31),
+            header_foreground_color: Color::rgb(238, 238, 238),
+            border_color: Color::rgb(65, 109, 75),
+            column_text_colors: BTreeMap::new(),
+            column_background_colors: BTreeMap::new(),
+        }
+    }
+}
+impl TerminalConfig {
+    pub fn normalize(&mut self) {
+        self.font_family = self.font_family.trim().to_owned();
+        if self.font_family.is_empty() {
+            self.font_family = "Cascadia Mono".into();
+        }
+        self.font_size = self.font_size.clamp(8, 48);
+        self.row_height = self.row_height.clamp(16, 64);
+        self.padding = self.padding.clamp(0, 48);
+        self.border_width = clamp_finite(self.border_width, 0., 4., 1.);
+        self.column_text_colors
+            .retain(|id, _| QuoteColumn::from_id(*id).is_some());
+        self.column_background_colors
+            .retain(|id, _| QuoteColumn::from_id(*id).is_some());
     }
 }
 
@@ -613,6 +677,7 @@ impl Config {
         self.tdx.normalize();
         self.refresh.normalize();
         self.appearance.normalize();
+        self.terminal.normalize();
         self.chart.normalize();
         self.interaction.normalize();
         self.watch.normalize();

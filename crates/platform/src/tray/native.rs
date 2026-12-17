@@ -70,6 +70,7 @@ impl Tray {
             TrayAction::ToggleMarketBreadth,
         );
         let settings = item(&options.labels.settings, TrayAction::Settings);
+        let toggle_style = item(&options.labels.toggle_style, TrayAction::ToggleStyle);
         let reset = item(&options.labels.reset_position, TrayAction::ResetPosition);
         let reload = item(&options.labels.reload, TrayAction::Reload);
         let data = item(
@@ -105,7 +106,7 @@ impl Tray {
         })));
         let settings_menu = Submenu::new(&options.labels.settings_group, true);
         settings_menu
-            .append_items(&[&settings, &reset, &reload])
+            .append_items(&[&settings, &toggle_style, &reset, &reload])
             .map_err(|e| Error::native("build tray settings menu", e))?;
         let other = Submenu::new(&options.labels.other, true);
         other

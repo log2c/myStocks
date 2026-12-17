@@ -511,6 +511,7 @@ impl Runtime {
         );
         self.state.columns = presentation::columns(&self.config);
         self.state.floating_style = presentation::floating_style(&self.config);
+        self.state.terminal_style = presentation::terminal_style(&self.config);
         self.state.committed_settings = settings::sections(&self.config);
         self.state.floating_rect = presentation::rect(self.config.appearance.window_rect);
         self.state.floating_display = self.config.appearance.window_rect_display.clone();
@@ -1256,7 +1257,7 @@ impl Runtime {
     fn visibility(&self, kind: WindowKind) -> bool {
         let v = &self.state.visibility;
         match kind {
-            WindowKind::Floating => v.floating,
+            WindowKind::Floating | WindowKind::Terminal => v.floating,
             WindowKind::Market => v.market,
             WindowKind::Settings => v.settings,
             WindowKind::Chart => v.chart,
@@ -1267,7 +1268,7 @@ impl Runtime {
     }
     fn set_visibility(&mut self, kind: WindowKind, visible: bool) {
         match kind {
-            WindowKind::Floating => {
+            WindowKind::Floating | WindowKind::Terminal => {
                 self.state.visibility.floating = visible;
                 if !visible
                     && self
@@ -1901,7 +1902,7 @@ impl Runtime {
 
     fn save_geometry(&mut self, window: WindowKind, rect: Rect, display: String) {
         let (current, draft, current_display, draft_display) = match window {
-            WindowKind::Floating => (
+            WindowKind::Floating | WindowKind::Terminal => (
                 &mut self.config.appearance.window_rect,
                 &mut self.draft.appearance.window_rect,
                 &mut self.config.appearance.window_rect_display,
@@ -1984,7 +1985,7 @@ impl Runtime {
             ConfigIntent::GeometryBatch(geometries) => {
                 for (window, rect, display) in geometries {
                     match window {
-                        WindowKind::Floating => {
+                        WindowKind::Floating | WindowKind::Terminal => {
                             config.appearance.window_rect = *rect;
                             config.appearance.window_rect_display = display.clone();
                         }

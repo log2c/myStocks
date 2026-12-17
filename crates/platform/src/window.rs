@@ -112,6 +112,20 @@ pub fn set_activation_policy(thread: &MainThread, policy: ActivationPolicy) -> R
     }
 }
 
+/// Changes the macOS Dock image at runtime; `None` restores the bundle's original icon.
+pub fn set_dock_icon_rgba(thread: &MainThread, icon: Option<(&[u8], u32, u32)>) -> Result<()> {
+    thread.check("set Dock icon")?;
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_dock_icon_rgba(thread, icon)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = icon;
+        Err(Error::unsupported("macOS Dock icon"))
+    }
+}
+
 pub fn activate_application(thread: &MainThread) -> Result<()> {
     thread.check("activate application")?;
     #[cfg(target_os = "macos")]

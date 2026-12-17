@@ -4,12 +4,17 @@ use crate::{Error, Result, threading::MainThread};
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, rc::Retained};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSColor, NSEvent, NSPanel, NSView, NSWindow,
-    NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace,
+    NSEvent, NSImage, NSPanel, NSView, NSWindow, NSWindowCollectionBehavior as Behavior,
+    NSWindowStyleMask,
 };
 use objc2_core_graphics::{kCGFloatingWindowLevel, kCGNormalWindowLevel, kCGPopUpMenuWindowLevel};
 use objc2_foundation::NSSize;
-use std::{ffi::c_void, ptr::NonNull};
+use std::{cell::RefCell, ffi::c_void, ptr::NonNull};
+
+thread_local! {
+    static ORIGINAL_APP_ICON: RefCell<Option<Option<Retained<NSImage>>>> = const { RefCell::new(None) };
+}
 
 pub(super) struct Window {
     window: Retained<NSWindow>,
@@ -177,6 +182,65 @@ impl Window {
         }
         Ok(())
     }
+}
+
+pub(super) fn set_dock_icon_rgba(
+    thread: &MainThread,
+    icon: Option<(&[u8], u32, u32)>,
+) -> Result<()> {
+    let app = NSApplication::sharedApplication(thread.marker()?);
+    ORIGINAL_APP_ICON.with(|original| {
+        if original.borrow().is_none() {
+            *original.borrow_mut() = Some(app.applicationIconImage());
+        }
+        let image = if let Some((pixels, width, height)) = icon {
+            let expected = usize::try_from(width)
+                .ok()
+                .and_then(|width| usize::try_from(height).ok().and_then(|height| width.checked_mul(height)))
+                .and_then(|pixels| pixels.checked_mul(4))
+                .ok_or_else(|| Error::invalid("Dock icon", "dimensions overflow"))?;
+            if pixels.len() != expected || width == 0 || height == 0 {
+                return Err(Error::invalid("Dock icon", "RGBA pixel length does not match dimensions"));
+            }
+            let bitmap = unsafe {
+                NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                    NSBitmapImageRep::alloc(),
+                    std::ptr::null_mut(),
+                    width as isize,
+                    height as isize,
+                    8,
+                    4,
+                    true,
+                    false,
+                    NSDeviceRGBColorSpace,
+                    (width * 4) as isize,
+                    32,
+                )
+            }
+            .ok_or_else(|| Error::native("create Dock icon bitmap", "AppKit rejected bitmap"))?;
+            let bitmap_data = bitmap.bitmapData();
+            if bitmap_data.is_null() {
+                return Err(Error::native("create Dock icon bitmap", "bitmap storage is null"));
+            }
+            // SAFETY: AppKit returned writable bitmap storage for width*height 4-byte pixels.
+            unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bitmap_data, expected) };
+            let image = NSImage::initWithSize(
+                NSImage::alloc(),
+                NSSize::new(f64::from(width), f64::from(height)),
+            );
+            image.addRepresentation(&bitmap);
+            image
+        } else {
+            original
+                .borrow()
+                .as_ref()
+                .and_then(|image| image.clone())
+                .ok_or_else(|| Error::native("restore Dock icon", "original app icon unavailable"))?
+        };
+        // SAFETY: The retained NSImage lives across the synchronous AppKit setter call on the main thread.
+        unsafe { app.setApplicationIconImage(Some(&image)) };
+        Ok(())
+    })
 }
 
 pub(super) fn set_activation_policy(thread: &MainThread, policy: ActivationPolicy) -> Result<()> {

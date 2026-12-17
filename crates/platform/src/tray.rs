@@ -9,6 +9,7 @@ pub enum TrayAction {
     ToggleWindow,
     TogglePrivacy,
     ToggleMarketBreadth,
+    ToggleStyle,
     Settings,
     Reload,
     ResetPosition,
@@ -59,6 +60,7 @@ pub struct TrayLabels {
     pub hide_window: String,
     pub toggle_privacy: String,
     pub market_breadth: String,
+    pub toggle_style: String,
     pub settings_group: String,
     pub settings: String,
     pub reset_position: String,
@@ -76,6 +78,7 @@ impl Default for TrayLabels {
             hide_window: "隐藏悬浮窗".into(),
             toggle_privacy: "隐藏/恢复全部窗口".into(),
             market_breadth: "大盘详情".into(),
+            toggle_style: "切换显示风格".into(),
             settings_group: "设置".into(),
             settings: "打开设置…".into(),
             reset_position: "重置窗口位置".into(),
@@ -217,6 +220,68 @@ impl Tray {
     }
 }
 
+/// Terminal style prompt icon, drawn as `>_` in a dark rounded tile.
+pub fn terminal_icon_rgba() -> (Vec<u8>, u32, u32) {
+    let width = 32_u32;
+    let mut pixels = vec![0; (width * width * 4) as usize];
+    let paint = |pixels: &mut [u8], x: i32, y: i32, color: [u8; 4]| {
+        if (0..32).contains(&x) && (0..32).contains(&y) {
+            let at = ((y as u32 * width + x as u32) * 4) as usize;
+            pixels[at..at + 4].copy_from_slice(&color);
+        }
+    };
+    for y in 1..31 {
+        for x in 1..31 {
+            let dx = if x < 6 {
+                6 - x
+            } else if x > 25 {
+                x - 25
+            } else {
+                0
+            };
+            let dy = if y < 6 {
+                6 - y
+            } else if y > 25 {
+                y - 25
+            } else {
+                0
+            };
+            if dx * dx + dy * dy <= 25 {
+                paint(&mut pixels, x, y, [13, 15, 14, 255]);
+            }
+        }
+    }
+    let green = [91, 202, 126, 255];
+    for x in 6..26 {
+        paint(&mut pixels, x, 6, green);
+        paint(&mut pixels, x, 25, green);
+    }
+    for y in 6..26 {
+        paint(&mut pixels, 6, y, green);
+        paint(&mut pixels, 25, y, green);
+    }
+    for (x, y) in [
+        (11, 12),
+        (12, 13),
+        (13, 14),
+        (14, 15),
+        (13, 16),
+        (12, 17),
+        (11, 18),
+    ] {
+        for dx in 0..2 {
+            for dy in 0..2 {
+                paint(&mut pixels, x + dx, y + dy, green);
+            }
+        }
+    }
+    for x in 17..22 {
+        paint(&mut pixels, x, 18, green);
+        paint(&mut pixels, x, 19, green);
+    }
+    (pixels, width, width)
+}
+
 /// 默认图标用纯像素绘制折线和底座，可用于无资源部署及测试。
 pub fn default_icon_rgba() -> (Vec<u8>, u32, u32) {
     let width = 32_u32;
@@ -256,6 +321,24 @@ mod tests {
         assert_eq!(TrayLabels::default().toggle_privacy, "隐藏/恢复全部窗口");
         assert_ne!(TrayAction::TogglePrivacy, TrayAction::ToggleWindow);
         assert_ne!(TrayAction::TogglePrivacy, TrayAction::ToggleMarketBreadth);
+    }
+
+    #[test]
+    fn terminal_icon_is_valid_and_distinct_from_default_tray_icon() {
+        let (pixels, width, height) = terminal_icon_rgba();
+        let (default, default_width, default_height) = default_icon_rgba();
+        assert_eq!(pixels.len(), (width * height * 4) as usize);
+        assert_eq!((width, height), (32, 32));
+        assert_eq!((default_width, default_height), (32, 32));
+        assert_ne!(pixels, default);
+        assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 0));
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3] == [91, 202, 126])
+        );
     }
 
     #[test]

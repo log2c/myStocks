@@ -332,7 +332,8 @@ impl InputScope {
 fn hidden_internal_field(key: &str) -> bool {
     matches!(
         key,
-        "appearance.column_order"
+        "appearance.floating_style"
+            | "appearance.column_order"
             | "appearance.visible_columns"
             | "appearance.column_max_widths"
             | "appearance.column_widths"
@@ -477,6 +478,60 @@ impl AppView {
             )
             .chain([("about", "关于 myStocks")])
         {
+            if id == "appearance" {
+                navigation = navigation.child(
+                    div()
+                        .pt_3()
+                        .pb_1()
+                        .px_3()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .child("风格化"),
+                );
+                for (style_id, label, page) in [
+                    ("floating", "悬浮窗", "appearance"),
+                    ("terminal", "Terminal", "terminal"),
+                ] {
+                    let current_style = self
+                        .settings_value("appearance.floating_style")
+                        .and_then(Value::as_str)
+                        .unwrap_or("floating");
+                    let selected = self.selected_section == page;
+                    let bridge = self.bridge.clone();
+                    navigation = navigation.child(
+                        Button::new(SharedString::from(if style_id == "floating" {
+                            "nav-appearance".to_owned()
+                        } else {
+                            format!("nav-style-{style_id}")
+                        }))
+                        .label(if current_style == style_id {
+                            format!("● {label}")
+                        } else {
+                            format!("　{label}")
+                        })
+                        .ghost()
+                        .w_full()
+                        .when(selected, |button| button.primary())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_section = page.to_owned();
+                            this.settings_body_scroll.set_offset(Point::default());
+                            send(
+                                &bridge,
+                                UiCommand::SetSetting {
+                                    key: "appearance.floating_style".into(),
+                                    value: json!(style_id),
+                                },
+                            );
+                            cx.notify();
+                        })),
+                    );
+                }
+                continue;
+            }
+            if id == "terminal" {
+                continue;
+            }
             let id = id.to_string();
             let selected = self.selected_section == id;
             navigation = navigation.child(

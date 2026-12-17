@@ -15,6 +15,8 @@ mod floating;
 mod market;
 mod quote_age;
 mod settings;
+mod terminal;
+pub mod terminal_text;
 mod windows;
 
 use gpui_kit::Size;
@@ -87,6 +89,7 @@ struct AppView {
     floating_widths: BTreeMap<usize, f32>,
     floating_size: Size<Pixels>,
     flashes: BTreeMap<String, Instant>,
+    terminal_focus: FocusHandle,
     selected_section: String,
     settings_nav_scroll: ScrollHandle,
     settings_body_scroll: ScrollHandle,
@@ -190,7 +193,7 @@ impl AppView {
         let last_display = geometry.map(|(_, display)| display).unwrap_or_default();
         let bounds_subscription = matches!(
             kind,
-            WindowKind::Floating | WindowKind::Market | WindowKind::Chart
+            WindowKind::Floating | WindowKind::Terminal | WindowKind::Market | WindowKind::Chart
         )
         .then(|| {
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -217,6 +220,7 @@ impl AppView {
             floating_widths: BTreeMap::new(),
             floating_size: size(px(1.), px(1.)),
             flashes: BTreeMap::new(),
+            terminal_focus: cx.focus_handle(),
             selected_section: selected_section.into(),
             settings_nav_scroll: ScrollHandle::new(),
             settings_body_scroll: ScrollHandle::new(),
@@ -837,7 +841,7 @@ fn persistent_window_rect(
 ) -> Option<(WindowRect, String)> {
     if !matches!(
         kind,
-        WindowKind::Floating | WindowKind::Market | WindowKind::Chart
+        WindowKind::Floating | WindowKind::Terminal | WindowKind::Market | WindowKind::Chart
     ) {
         return None;
     }
@@ -880,6 +884,7 @@ impl Render for AppView {
         }
         match self.kind {
             WindowKind::Floating => self.render_floating(window, cx).into_any_element(),
+            WindowKind::Terminal => self.render_terminal(window, cx).into_any_element(),
             WindowKind::Market => {
                 let content = self.render_market(window, cx);
                 self.window_interactions(content, cx).into_any_element()
@@ -960,6 +965,10 @@ mod geometry_tests {
                 },
                 String::new(),
             ))
+        );
+        assert_eq!(
+            persistent_window_rect(WindowKind::Terminal, bounds, None),
+            persistent_window_rect(WindowKind::Floating, bounds, None)
         );
         assert_eq!(
             persistent_window_rect(WindowKind::HoverChart, bounds, None),
