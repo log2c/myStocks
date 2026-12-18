@@ -890,7 +890,9 @@ mod tests {
 
     #[test]
     fn style_settings_are_grouped_and_chart_visual_fields_move_without_key_changes() {
-        let sections = sections(&Config::default());
+        let mut config = Config::default();
+        config.appearance.language = "zh_CN".into();
+        let sections = sections(&config);
         assert!(!sections.iter().any(|section| section.id == "appearance"));
         assert!(!sections.iter().any(|section| section.id == "interaction"));
         let style = sections
@@ -963,6 +965,7 @@ mod tests {
     #[test]
     fn network_choice_contains_default_discovered_and_stale_values_and_exposes_error() {
         let mut config = Config::default();
+        config.appearance.language = "zh_CN".into();
         config.network.network_interface = "removed0".into();
         let interfaces = vec![crate::ports::NetworkInterfaceChoice {
             value: "en0".into(),
