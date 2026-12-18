@@ -34,7 +34,7 @@ myStocks 是面向 Windows、macOS 和 Linux 的 Ratatui 终端看盘工具。�
 
 ## 界面预览
 
-以下为当前 Rust/Ratatui 终端版在 macOS Terminal.app 中的真实截图，采集于 2026-12-18。截图使用独立演示目录和公开证券自选；页面中的行情、分时与日 K 数据来自截图时的网络响应，数值会随交易日和接口响应变化。旧版桌面截图仍保留在仓库中，但不代表当前运行时。
+以下为当前 Rust/Ratatui 终端版在 macOS Terminal.app 中的真实截图，采集于 2026-12-18。截图使用独立演示目录和公开证券自选；页面中的行情、分时、日 K 与大盘数据来自截图时的网络响应，数值会随交易日和接口响应变化。旧版桌面截图仍保留在仓库中，但不代表当前运行时。
 
 ### 行情首页
 
@@ -42,35 +42,35 @@ myStocks 是面向 Windows、macOS 和 Linux 的 Ratatui 终端看盘工具。�
 
 ![myStocks Ratatui 终端行情首页，含指数与公开演示自选](docs/screenshots/terminal-home.png)
 
-### 设置
-
-设置页在同一个交互式终端中编辑网络、刷新、图表、样式和同步选项；下图展示样式中的“摸鱼伪装 / 简洁模式”单个选择器，当前为关闭。
-
-![myStocks Ratatui 终端样式设置与摸鱼伪装选择器](docs/screenshots/terminal-settings.png)
-
 ### 分时图
 
-分时页由首页选择证券后按 Enter 打开，显示价格、均价、昨收、交易时间轴和成交量。截图中的贵州茅台分时数据为实时网络请求结果。
+分时页由首页选择证券后按 Enter 打开，显示价格、均价、昨收、右上角持仓成本/盈亏、交易时间轴和按涨跌着色的成交量。截图中的贵州茅台分时数据为实时网络请求结果。
 
 ![myStocks Ratatui 终端贵州茅台分时图与成交量](docs/screenshots/terminal-timeline.png)
 
 ### 日 K 图
 
-日 K 页按 `d` 切换，显示 OHLC、均线、成交量和可缩放平移的历史区间。截图中的蜡烛、均线和成交量均来自实际网络历史数据。
+日 K 页按 `d` 切换，显示 OHLC、均线、成本参考线、成交量和可缩放平移的历史区间；按 `a` 可快速开关均线显示。截图中的蜡烛、均线和成交量均来自实际网络历史数据。
 
 ![myStocks Ratatui 终端贵州茅台日 K 图、均线与成交量](docs/screenshots/terminal-daily.png)
+
+### 大盘行情
+
+大盘行情页通过页面快捷键进入，显示涨跌趋势、分布、涨跌停池、热门板块/概念和指数卡片。
+
+![myStocks Ratatui 终端大盘行情页面](docs/screenshots/terminal-market.png)
 
 ## 功能
 
 | 场景 | 支持内容 |
 |---|---|
 | 行情 | 自选/指数、数字键分组切换、涨跌方向颜色、可配置显示列与列宽、表头/边框/网格 |
-| 图表 | 分时、五日分时、日/周/月 K 线，价格/均价/昨收、成交量与 OHLC；K 线支持均线与自适应均线图例 |
+| 图表 | 分时、五日分时、日/周/月 K 线，价格/均价/昨收、成交量与 OHLC；K 线支持均线（`a` 开关）与自适应均线图例，分时量能按涨跌着色 |
 | 市场 | 大盘摘要、涨跌趋势/分布/涨跌停池、热门板块/概念/热度榜与固定指数卡片 |
 | 自选管理 | 搜索结果与已添加列表分开显示，支持搜索添加、移除、保存 |
 | 设置 | 通过 Ratatui 表单编辑网络网卡、TDX、刷新、图表、样式、同步与更新等选项；样式集中管理颜色、表头、边框、网格、列显示、图表样式和摸鱼伪装 |
 | 分组与提醒 | 分组增删保存、提醒开关/删除、历史清理 |
-| 同步与维护 | Gist watchlist 同步、服务器连通性配置、更新下载、诊断导出与日志文件 |
+| 同步与维护 | Gist watchlist 同步（设置页与同步页提供上传/下载入口，上传/下载前确认，启动自动检查冲突）、服务器连通性配置、更新下载、诊断导出与日志文件 |
 | 数据 | 类型化 TOML 配置与类型化 YAML watchlist；原子写入、备份与格式校验；不兼容旧版文件结构 |
 
 终端快捷键和数据路径见 [开发说明](docs/rust-development.md)。
@@ -80,7 +80,7 @@ myStocks 是面向 Windows、macOS 和 Linux 的 Ratatui 终端看盘工具。�
 
 在 [GitHub Releases](https://github.com/log2c/myStocks/releases) 下载与系统及架构匹配的压缩包，解压后运行。macOS 本地打包默认采用 ad-hoc 签名，未做 Developer ID 公证。
 
-解压后在终端中执行 `mystocks`（Windows 为 `mystocks.exe`），保持终端打开。macOS 打包的 `.app` 是终端启动器，双击会在 Terminal.app 中启动 TUI，而不是打开原生桌面界面。首页按 `q` 或 `Esc` 退出，任意页面可用 `Ctrl+q`/`Ctrl+c` 退出。
+解压后在终端中执行 `mystocks`（Windows 为 `mystocks.exe`），保持终端打开。macOS 打包的 `.app` 是终端启动器，双击会在 Terminal.app 中启动 TUI，而不是打开原生桌面界面。首页按 `q` 不退出以避免误触，任意页面可用 `Ctrl+q`/`Ctrl+c` 退出；各详情页按 `Esc`/`q` 返回上一页。
 
 ## 从源码构建
 

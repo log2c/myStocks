@@ -2588,6 +2588,7 @@ impl Runtime {
         }
         if matches!(choice, SyncChoice::Ignore) {
             self.remote = None;
+            self.state.settings.sync_conflict = false;
             self.state.settings.status = "已忽略本次同步".into();
             return;
         }
@@ -3273,6 +3274,7 @@ impl Runtime {
                         let initial = matches!(action, RemoteAction::Inspect { initial: true });
                         let same_credentials = self.config.sync.gist_id == context.sync.gist_id
                             && self.config.sync.gist_token == context.sync.gist_token;
+                        self.state.settings.sync_conflict = differs;
                         if initial && differs && same_credentials {
                             self.state.visibility.settings = true;
                             self.state.settings.status =
@@ -3286,6 +3288,7 @@ impl Runtime {
                         }
                     }
                     Ok(RemoteOutcome::Uploaded(remote)) => {
+                        self.state.settings.sync_conflict = false;
                         if local_revision == self.local_watch_revision {
                             self.sync_pending = false;
                         }
@@ -3311,6 +3314,7 @@ impl Runtime {
                         self.refresh_quote_items();
                         self.invalidate_reads();
                         self.record_remote_baseline(&context, &remote);
+                        self.state.settings.sync_conflict = false;
                         self.state.settings.status = "已使用远端自选".into();
                     }
                     Err(error) => {

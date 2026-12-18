@@ -5,7 +5,9 @@ use super::CandleViewport;
 use super::theme::ThemeEnvironment;
 use super::theme::{ChartPalette, Theme};
 use mystocks_application::ui::{AppSnapshot, Candle, ChartPeriod, ChartTradePeriod, ChartView};
-use mystocks_domain::chart::{candle_body_filled, moving_average_color, moving_average_values};
+use mystocks_domain::chart::{
+    VolumeDirection, candle_body_filled, moving_average_color, moving_average_values,
+};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -68,18 +70,57 @@ pub(super) fn draw_chart_with_theme(
     } else {
         chart.candles.last().map(|candle| candle.close)
     };
-    frame.render_widget(
-        Paragraph::new(format!(
-            "{} ({})  {}  最新 {}  涨跌 {}",
-            chart.name,
-            chart.code,
-            period_name(chart.period),
-            price_text(last_price),
-            change,
-        ))
-        .style(theme.heading()),
-        chunks[0],
-    );
+    let show_cost = chart.period.is_timeline() && chart.cost.is_some();
+    let header = Layout::horizontal([
+        Constraint::Min(20),
+        Constraint::Length(if show_cost { 24 } else { 0 }),
+    ])
+    .split(chunks[0]);
+    let left = if show_cost {
+        vec![
+            Line::styled(
+                format!(
+                    "{} ({})  {}",
+                    chart.name,
+                    chart.code,
+                    period_name(chart.period),
+                ),
+                theme.heading(),
+            ),
+            Line::styled(
+                format!("最新 {}  涨跌 {}", price_text(last_price), change),
+                theme.heading(),
+            ),
+        ]
+    } else {
+        vec![Line::styled(
+            format!(
+                "{} ({})  {}  最新 {}  涨跌 {}",
+                chart.name,
+                chart.code,
+                period_name(chart.period),
+                price_text(last_price),
+                change,
+            ),
+            theme.heading(),
+        )]
+    };
+    frame.render_widget(Paragraph::new(left), header[0]);
+    if show_cost
+        && let Some(cost) = header[1]
+            .width
+            .checked_sub(3)
+            .filter(|width| *width > 0)
+            .map(|_| header[1])
+    {
+        let summary = cost_summary_lines(chart, last_price, palette);
+        frame.render_widget(
+            Paragraph::new(summary)
+                .alignment(Alignment::Right)
+                .style(palette.style()),
+            cost,
+        );
+    }
     if chart.loading {
         frame.render_widget(Paragraph::new("正在加载图表数据…"), chunks[1]);
     } else if let Some(error) = &chart.error {
@@ -95,9 +136,18 @@ pub(super) fn draw_chart_with_theme(
     } else {
         draw_candles(frame, chunks[1], chart, candle_view, palette);
     }
+    let ma_hint = if chart.period.is_timeline() {
+        ""
+    } else if candle_view.show_mas {
+        "a 均线:开  "
+    } else {
+        "a 均线:关  "
+    };
     frame.render_widget(
-        Paragraph::new("t 分时 5 五日 d 日K w 周K m 月K  + 放大 - 缩小 ←/→ 平移 Esc 返回")
-            .style(palette.style()),
+        Paragraph::new(format!(
+            "t 分时 5 五日 d 日K w 周K m 月K  {ma_hint}+ 放大 - 缩小 ←/→ 平移 Esc 返回"
+        ))
+        .style(palette.style()),
         chunks[2],
     );
     // Wide glyph continuation cells and canvas internals can reset inherited
@@ -116,6 +166,37 @@ pub(super) fn draw_chart_with_theme(
             }
         }
     }
+}
+
+fn cost_summary_lines(
+    chart: &ChartView,
+    last_price: Option<f64>,
+    palette: ChartPalette,
+) -> Vec<Line<'static>> {
+    let cost = chart.cost.filter(|cost| cost.is_finite() && *cost > 0.0);
+    let profit = mystocks_domain::cost_return_pct(last_price, cost);
+    let breakeven = mystocks_domain::breakeven_gain_pct(last_price, cost);
+    let (label, value, tone) = match (cost, profit, breakeven) {
+        (None, _, _) => return vec![Line::from(""), Line::from("")],
+        (Some(_), Some(profit), _) if profit >= 0.0 => {
+            ("收益率", format!("{profit:+.2}%"), palette.up)
+        }
+        (Some(_), _, Some(breakeven)) => ("回本涨幅", format!("{breakeven:.2}%"), palette.down),
+        _ => ("收益率", "--".into(), palette.reference),
+    };
+    vec![
+        Line::styled(
+            format!(
+                "持仓成本 {}",
+                cost.map_or("--".into(), |value| format!("{value:.3}"))
+            ),
+            palette.style(),
+        ),
+        Line::styled(
+            format!("{label} {value}"),
+            palette.style().fg(palette.indicator(tone)),
+        ),
+    ]
 }
 
 fn period_name(period: ChartPeriod) -> &'static str {
@@ -416,6 +497,7 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, palette: 
         "成交量",
         (0.0, max_volume),
         &time_labels(chart),
+        false,
         palette,
     );
     frame.render_widget(
@@ -425,20 +507,47 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, palette: 
             .y_bounds([0.0, max_volume])
             .paint(|context| {
                 draw_grid(context, (0.0, end_x), (0.0, max_volume), palette.grid);
-                for point in &chart.timeline {
-                    if point.volume.is_finite() && point.volume > 0.0 {
-                        context.draw(&CanvasLine {
-                            x1: sample_x(chart, point.timestamp),
-                            y1: 0.0,
-                            x2: sample_x(chart, point.timestamp),
-                            y2: point.volume,
-                            color: palette.average,
-                        });
-                    }
+                for (index, color) in timeline_volume_colors(chart, palette) {
+                    let point = &chart.timeline[index];
+                    let x = sample_x(chart, point.timestamp);
+                    context.draw(&CanvasLine {
+                        x1: x,
+                        y1: 0.0,
+                        x2: x,
+                        y2: point.volume,
+                        color,
+                    });
                 }
             }),
         plot,
     );
+}
+
+fn timeline_volume_colors(chart: &ChartView, palette: ChartPalette) -> Vec<(usize, Color)> {
+    let mut previous_price = chart.pre_close.filter(|value| value.is_finite());
+    let mut direction = VolumeDirection::Flat;
+    let mut bars = Vec::new();
+    for (index, point) in chart.timeline.iter().enumerate() {
+        if point.price.is_finite() {
+            if let Some(previous) = previous_price {
+                if point.price > previous {
+                    direction = VolumeDirection::Up;
+                } else if point.price < previous {
+                    direction = VolumeDirection::Down;
+                }
+            }
+            previous_price = Some(point.price);
+        }
+        if point.volume.is_finite() && point.volume > 0.0 {
+            let color = match direction {
+                VolumeDirection::Up => palette.up,
+                VolumeDirection::Down => palette.down,
+                VolumeDirection::Flat => palette.reference,
+            };
+            bars.push((index, color));
+        }
+    }
+    bars
 }
 
 struct MovingAverage {
@@ -530,13 +639,99 @@ fn candle_legend(
     legend
 }
 
-// Canvas has no axes. Reserve an aligned price column and a date/time row explicitly.
+fn draw_dashed_hline(
+    context: &mut Context<'_>,
+    plot: Rect,
+    x_bounds: (f64, f64),
+    bounds: (f64, f64),
+    price: f64,
+    color: Color,
+) {
+    let span = bounds.1 - bounds.0;
+    if span <= 0.0 || !span.is_finite() || !price.is_finite() {
+        return;
+    }
+    let y_ratio = (price - bounds.0) / span;
+    if !(0.0..=1.0).contains(&y_ratio) {
+        return;
+    }
+    let y = bounds.0 + span * y_ratio;
+    // Terminal cells are slightly wider than tall; short dots/dashes keep the
+    // reference subdued at this scale, matching the old 4px dash / 3px gap.
+    let cells = plot.width.clamp(1, 200) as usize;
+    let mut index = 0usize;
+    while index + 2 <= cells {
+        let start = index as f64 / cells as f64;
+        let end = (index + 2) as f64 / cells as f64;
+        context.draw(&CanvasLine {
+            x1: x_bounds.0 + (x_bounds.1 - x_bounds.0) * start,
+            y1: y,
+            x2: x_bounds.0 + (x_bounds.1 - x_bounds.0) * end,
+            y2: y,
+            color,
+        });
+        index += 4;
+    }
+}
+
+fn draw_cost_labels(
+    context: &mut Context<'_>,
+    plot: Rect,
+    x_bounds: (f64, f64),
+    bounds: (f64, f64),
+    cost: f64,
+    current: Option<f64>,
+    palette: ChartPalette,
+) {
+    let span = bounds.1 - bounds.0;
+    if span <= 0.0 || !span.is_finite() {
+        return;
+    }
+    let y_ratio = |price: f64| (price - bounds.0) / span;
+    let cost_ratio = y_ratio(cost);
+    if !(0.0..=1.0).contains(&cost_ratio) || plot.width < 8 {
+        return;
+    }
+    let text_x = x_bounds.0 + (x_bounds.1 - x_bounds.0) * 0.03;
+    let near =
+        current.is_some_and(|price| (price - cost).abs() / span * f64::from(plot.height) < 1.0);
+    let mut cost_y = bounds.0 + span * cost_ratio;
+    if cost_ratio < 0.08 {
+        cost_y = bounds.0 + span * (cost_ratio + 0.10).min(1.0);
+    }
+    context.print(
+        text_x,
+        cost_y,
+        Span::styled(format!("成本 {cost:.3}"), palette.style().fg(palette.cost)),
+    );
+    if let Some(current) = current.filter(|value| value.is_finite()) {
+        let ratio = y_ratio(current);
+        if (0.0..=1.0).contains(&ratio) {
+            let mut y = bounds.0 + span * ratio;
+            if near {
+                y = bounds.0 + span * (ratio - 0.10).max(0.0);
+            }
+            context.print(
+                text_x,
+                y,
+                Span::styled(
+                    format!("当前 {current:.3}"),
+                    palette.style().fg(palette.reference),
+                ),
+            );
+        }
+    }
+}
+
+// Canvas has no axes. Reserve an aligned price column when requested and a
+// date/time row explicitly.
 fn canvas_axes(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
     bounds: (f64, f64),
     labels: &[Span<'_>],
+    show_y_labels: bool,
     palette: ChartPalette,
 ) -> Rect {
     let style = palette.style();
@@ -547,25 +742,31 @@ fn canvas_axes(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
-    let columns = Layout::horizontal([Constraint::Length(10), Constraint::Min(0)]).split(rows[0]);
-    let plot = columns[1];
-    let steps = usize::from(plot.height.saturating_sub(1)).min(4);
-    for index in 0..=steps {
-        let ratio = index as f64 / steps.max(1) as f64;
-        let y = columns[0].y + (ratio * f64::from(plot.height.saturating_sub(1))).round() as u16;
-        let label = format!("{:.2} ", bounds.1 - (bounds.1 - bounds.0) * ratio);
-        frame.render_widget(
-            Paragraph::new(label)
-                .alignment(Alignment::Right)
-                .style(style),
-            Rect::new(
-                columns[0].x,
-                y,
-                columns[0].width,
-                u16::from(plot.height > 0),
-            ),
-        );
-    }
+    let plot = if show_y_labels {
+        let columns =
+            Layout::horizontal([Constraint::Length(10), Constraint::Min(0)]).split(rows[0]);
+        let steps = usize::from(columns[1].height.saturating_sub(1)).min(4);
+        for index in 0..=steps {
+            let ratio = index as f64 / steps.max(1) as f64;
+            let y = columns[0].y
+                + (ratio * f64::from(columns[1].height.saturating_sub(1))).round() as u16;
+            let label = format!("{:.2} ", bounds.1 - (bounds.1 - bounds.0) * ratio);
+            frame.render_widget(
+                Paragraph::new(label)
+                    .alignment(Alignment::Right)
+                    .style(style),
+                Rect::new(
+                    columns[0].x,
+                    y,
+                    columns[0].width,
+                    u16::from(columns[1].height > 0),
+                ),
+            );
+        }
+        columns[1]
+    } else {
+        rows[0]
+    };
     if !labels.is_empty() && plot.width > 0 {
         let count = labels.len();
         let label_area = Rect::new(plot.x, rows[1].y, plot.width, rows[1].height);
@@ -619,7 +820,11 @@ fn draw_candles(
         frame.render_widget(Paragraph::new("暂无有效 OHLC 数据"), area);
         return;
     }
-    let averages = candle_averages(chart);
+    let averages = if candle_view.show_mas {
+        candle_averages(chart)
+    } else {
+        Vec::new()
+    };
     let bounds = candle_bounds(chart, range.clone(), &averages);
     let volume_max = visible
         .iter()
@@ -647,7 +852,7 @@ fn draw_candles(
         visible.len(),
         chart.candles.len()
     );
-    let plot = canvas_axes(frame, areas[0], &title, bounds, &labels, palette);
+    let plot = canvas_axes(frame, areas[0], &title, bounds, &labels, true, palette);
     let x_bounds = (-0.5, visible.len() as f64 - 0.5);
     let segments: Vec<_> = averages
         .iter()
@@ -726,14 +931,26 @@ fn draw_candles(
                         }
                     }
                 }
-                if let Some(cost) = chart.cost.filter(|value| value.is_finite()) {
+                let mut cost_label = None;
+                if let Some(cost) = chart.cost.filter(|value| value.is_finite() && *value > 0.0) {
+                    draw_dashed_hline(context, plot, x_bounds, bounds, cost, palette.cost);
+                    cost_label = Some(cost);
+                }
+                let current = visible
+                    .last()
+                    .filter(|candle| valid_candle(candle))
+                    .map(|candle| candle.close);
+                if let Some(current) = current.filter(|value| value.is_finite()) {
                     context.draw(&CanvasLine {
                         x1: x_bounds.0,
-                        y1: cost,
+                        y1: current,
                         x2: x_bounds.1,
-                        y2: cost,
-                        color: palette.cost,
+                        y2: current,
+                        color: palette.reference,
                     });
+                }
+                if let Some(cost) = cost_label {
+                    draw_cost_labels(context, plot, x_bounds, bounds, cost, current, palette);
                 }
                 context.layer();
                 for (color, segments) in &segments {
@@ -767,6 +984,7 @@ fn draw_candles(
         "成交量",
         (0.0, volume_max),
         &labels,
+        true,
         palette,
     );
     frame.render_widget(
@@ -1037,6 +1255,141 @@ mod tests {
                 .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn timeline_volume_uses_price_direction_colors_and_hides_volume_y_labels() {
+        let mut chart = ChartView::default();
+        chart.pre_close = Some(10.0);
+        let prices = [10.5, 10.2, 10.2, 9.9, f64::NAN, 10.0, 10.0];
+        chart.timeline = prices
+            .into_iter()
+            .enumerate()
+            .map(|(index, price)| TimelinePoint {
+                timestamp: index as i64 * 60_000,
+                label: format!("09:3{index}"),
+                price,
+                average: Some(10.0),
+                volume: 100.0 * (index + 1) as f64,
+            })
+            .collect();
+        let palette = test_palette(&chart);
+        let bars = timeline_volume_colors(&chart, palette);
+        assert_eq!(
+            bars,
+            vec![
+                (0, palette.up),
+                (1, palette.down),
+                (2, palette.down),
+                (3, palette.down),
+                (4, palette.down),
+                (5, palette.up),
+                (6, palette.up),
+            ]
+        );
+
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart.pre_close = Some(10.0);
+        snapshot.chart.timeline = vec![TimelinePoint {
+            timestamp: 0,
+            label: "09:30".into(),
+            price: 10.5,
+            average: Some(10.0),
+            volume: 123_456.0,
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains("成交量"));
+        assert!(!compact.contains("123456.00"));
+    }
+
+    #[test]
+    fn timeline_cost_summary_uses_profit_or_breakeven_never_both_and_renders_top_right() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart.timeline = vec![TimelinePoint {
+            price: 120.0,
+            average: Some(118.0),
+            ..Default::default()
+        }];
+        snapshot.chart.cost = Some(100.0);
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .filter(|s| !s.chars().all(char::is_whitespace))
+            .collect::<String>();
+        for expected in ["持仓成本100.000", "收益率+20.00%"] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        assert!(!text.contains("回本涨幅"));
+        snapshot.chart.timeline[0].price = 80.0;
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .filter(|s| !s.chars().all(char::is_whitespace))
+            .collect::<String>();
+        for expected in ["持仓成本100.000", "回本涨幅25.00%"] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        assert!(!text.contains("收益率"));
+        snapshot.chart.cost = None;
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(!text.contains("持仓成本"));
+    }
+
+    #[test]
+    fn candle_chart_draws_cost_line_label_and_current_reference() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart.period = ChartPeriod::Day;
+        snapshot.chart.cost = Some(10.0);
+        snapshot.chart.candles = vec![candle(10.0), candle(10.5), candle(11.0), candle(12.0)];
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .filter(|s| !s.chars().all(char::is_whitespace))
+            .collect::<String>();
+        assert!(text.contains("成本10.000"), "{text}");
+        assert!(text.contains("当前12.000"), "{text}");
     }
 
     fn render_candle(solid: bool, close: f64) -> ratatui::buffer::Buffer {

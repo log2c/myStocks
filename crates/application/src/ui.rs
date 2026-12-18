@@ -497,6 +497,9 @@ pub struct SettingsView {
     pub search_error: Option<String>,
     pub dirty: bool,
     pub status: String,
+    /// 启动或手动检查发现远端 Gist 自选与本地基线不一致。
+    #[serde(default)]
+    pub sync_conflict: bool,
     /// 正在进行的测速方向；两者都为 false 表示空闲。界面据此禁用按钮并
     /// 在对应按钮上显示“正在测速…”，而不是让点击看起来毫无反应。
     #[serde(default)]
@@ -669,7 +672,7 @@ pub enum WatchMutation {
     },
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SyncChoice {
     Inspect,
     Upload,

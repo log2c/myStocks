@@ -9,7 +9,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use mystocks_application::ui::{
-    AppSnapshot, ChartPeriod, FieldKind, PageShortcutModifier, QuoteRow, SettingField,
+    AppSnapshot, ChartPeriod, FieldKind, PageShortcutModifier, QuoteRow, SettingField, SyncChoice,
     TerminalDisguiseMode, Tone, UiBridge, UiCommand, WatchMutation,
 };
 use ratatui::{
@@ -18,7 +18,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
+    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
 };
 use serde_json::{Value, json};
 use std::{
@@ -48,10 +48,55 @@ pub enum Page {
     Chart,
 }
 
+#[derive(Default)]
+struct UiLocalState {
+    chart_return: Option<Page>,
+    sync_confirm: Option<SyncChoice>,
+}
+
+const SYNC_ACTIONS: [(&str, &str, SyncChoice); 4] = [
+    ("检查远端状态", "i", SyncChoice::Inspect),
+    ("上传本地 watchlist.yaml", "u", SyncChoice::Upload),
+    ("下载并替换本地 watchlist.yaml", "p", SyncChoice::Download),
+    ("忽略当前远端变化", "x", SyncChoice::Ignore),
+];
+
+fn sync_action_description(choice: SyncChoice) -> &'static str {
+    match choice {
+        SyncChoice::Inspect => "检查远端状态",
+        SyncChoice::Upload => "上传本地 watchlist.yaml（需确认）",
+        SyncChoice::Download => "下载远端并替换本地（需确认）",
+        SyncChoice::Ignore => "忽略当前远端变化",
+    }
+}
+
+fn selected_sync_action(
+    snapshot: &AppSnapshot,
+    section: usize,
+    selected: usize,
+) -> Option<SyncChoice> {
+    let section = snapshot.settings.sections.get(section)?;
+    if section.id != "sync" {
+        return None;
+    }
+    let index = selected.checked_sub(section.fields.len())?;
+    SYNC_ACTIONS.get(index).map(|(_, _, choice)| *choice)
+}
+
+fn request_sync_action(choice: SyncChoice, bridge: &UiBridge, local: &mut UiLocalState) {
+    match choice {
+        SyncChoice::Upload | SyncChoice::Download => local.sync_confirm = Some(choice),
+        _ => {
+            let _ = bridge.send(UiCommand::Sync(choice));
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CandleViewport {
     start: usize,
     count: usize,
+    show_mas: bool,
 }
 
 impl Default for CandleViewport {
@@ -59,6 +104,7 @@ impl Default for CandleViewport {
         Self {
             start: usize::MAX,
             count: 60,
+            show_mas: true,
         }
     }
 }
@@ -298,11 +344,13 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
     let mut candle_view = CandleViewport {
         start: usize::MAX,
         count: 60,
+        show_mas: true,
     };
     let mut market_state = market::MarketState::default();
     let mut constituent_state = market::ConstituentState::default();
     let menu_visible_until = Instant::now() + Duration::from_secs(8);
     let shell_prompt = disguise_prompt();
+    let mut local_state = UiLocalState::default();
 
     loop {
         let reveal = peek.active(page, Instant::now());
@@ -333,6 +381,7 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                     Instant::now() < menu_visible_until,
                     &mut market_state,
                     &mut constituent_state,
+                    &local_state,
                 )
             }
         })?;
@@ -347,7 +396,7 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                 }
                 Event::Key(key)
                     if key.kind == KeyEventKind::Press
-                        && handle_key(
+                        && handle_key_state(
                             key.code,
                             key.modifiers,
                             &snapshot,
@@ -360,6 +409,7 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                             &mut candle_view,
                             &mut market_state,
                             &mut constituent_state,
+                            &mut local_state,
                         ) =>
                 {
                     break;
@@ -373,12 +423,22 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
             if next.chart.code != snapshot.chart.code || next.chart.period != snapshot.chart.period
             {
                 candle_view = CandleViewport {
+                    start: usize::MAX,
                     count: next.chart.style.default_count.max(5),
-                    ..CandleViewport::default()
+                    show_mas: candle_view.show_mas,
                 };
             }
+            let gained_sync_conflict =
+                next.settings.sync_conflict && !snapshot.settings.sync_conflict;
             snapshot = next;
             theme = resolve_theme(theme_environment, &snapshot);
+            if gained_sync_conflict && editing.is_none() && page != Page::Sync {
+                let current = page;
+                switch_page(&bridge, current, Page::Sync, &mut selected);
+                page = Page::Sync;
+                local_state.chart_return = None;
+                local_state.sync_confirm = None;
+            }
             selected = selected.min(page_item_count(&snapshot, page, section).saturating_sub(1));
             let section_count = snapshot.settings.sections.len();
             section = section.min(section_count.saturating_sub(1));
@@ -431,6 +491,7 @@ fn page_shortcut_target(
     })
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn handle_key(
     key: KeyCode,
@@ -446,6 +507,54 @@ fn handle_key(
     market_state: &mut market::MarketState,
     constituent_state: &mut market::ConstituentState,
 ) -> bool {
+    handle_key_state(
+        key,
+        modifiers,
+        snapshot,
+        bridge,
+        page,
+        selected,
+        section,
+        editing,
+        option_focus,
+        candle_view,
+        market_state,
+        constituent_state,
+        &mut UiLocalState::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_key_state(
+    key: KeyCode,
+    modifiers: KeyModifiers,
+    snapshot: &AppSnapshot,
+    bridge: &UiBridge,
+    page: &mut Page,
+    selected: &mut usize,
+    section: &mut usize,
+    editing: &mut Option<EditorBuffer>,
+    option_focus: &mut usize,
+    candle_view: &mut CandleViewport,
+    market_state: &mut market::MarketState,
+    constituent_state: &mut market::ConstituentState,
+    local: &mut UiLocalState,
+) -> bool {
+    if modifiers.contains(KeyModifiers::CONTROL) && matches!(key, KeyCode::Char('q' | 'c')) {
+        let _ = bridge.send(UiCommand::Quit);
+        return true;
+    }
+    if let Some(choice) = local.sync_confirm {
+        match key {
+            KeyCode::Esc | KeyCode::Char('n' | 'q') => local.sync_confirm = None,
+            KeyCode::Enter | KeyCode::Char('y') => {
+                let _ = bridge.send(UiCommand::Sync(choice));
+                local.sync_confirm = None;
+            }
+            _ => {}
+        }
+        return false;
+    }
     if let Some(next) = page_shortcut_target(
         key,
         modifiers,
@@ -453,6 +562,10 @@ fn handle_key(
     ) {
         if next == Page::Update {
             let _ = bridge.send(UiCommand::CheckUpdates);
+        }
+        if next != *page {
+            local.chart_return = None;
+            local.sync_confirm = None;
         }
         switch_page(bridge, *page, next, selected);
         *page = next;
@@ -546,7 +659,10 @@ fn handle_key(
         if let Some(navigation) = market::handle_key(key, modifiers, snapshot, bridge, market_state)
         {
             *page = match navigation {
-                market::Navigation::Chart => Page::Chart,
+                market::Navigation::Chart => {
+                    local.chart_return = Some(Page::Market);
+                    Page::Chart
+                }
                 market::Navigation::Constituents => Page::Constituents,
             };
             *selected = 0;
@@ -572,12 +688,14 @@ fn handle_key(
             market::handle_constituents_key(key, modifiers, snapshot, bridge, constituent_state)
         {
             if navigation == market::Navigation::Chart {
+                local.chart_return = Some(Page::Constituents);
                 *page = Page::Chart;
                 *selected = 0;
             }
             return false;
         }
         if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
+            switch_page(bridge, Page::Constituents, Page::Market, selected);
             *page = Page::Market;
             *selected = 0;
             return false;
@@ -590,33 +708,38 @@ fn handle_key(
             return false;
         }
     }
+    let leave_chart =
+        |bridge: &UiBridge, page: &mut Page, selected: &mut usize, local: &mut UiLocalState| {
+            let previous = local.chart_return.take().unwrap_or(Page::Quotes);
+            switch_page(bridge, Page::Chart, previous, selected);
+            *page = previous;
+        };
     match key {
         KeyCode::Char('q') | KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
             let _ = bridge.send(UiCommand::Quit);
             true
         }
+        KeyCode::Esc if *page == Page::Chart => {
+            leave_chart(bridge, page, selected, local);
+            false
+        }
+        KeyCode::Char('q') if *page == Page::Chart => {
+            leave_chart(bridge, page, selected, local);
+            false
+        }
         KeyCode::Esc if *page != Page::Quotes => {
             let current = *page;
-            if current == Page::Chart {
-                let _ = bridge.send(UiCommand::CloseChart { hover: false });
-            }
             switch_page(bridge, current, Page::Quotes, selected);
             *page = Page::Quotes;
             false
         }
         KeyCode::Char('q') if *page != Page::Quotes => {
             let current = *page;
-            if current == Page::Chart {
-                let _ = bridge.send(UiCommand::CloseChart { hover: false });
-            }
             switch_page(bridge, current, Page::Quotes, selected);
             *page = Page::Quotes;
             false
         }
-        KeyCode::Char('q') => {
-            let _ = bridge.send(UiCommand::Quit);
-            true
-        }
+        KeyCode::Char('q') => false,
         KeyCode::Char('1'..='9') | KeyCode::Char('0') if *page == Page::Quotes => {
             let KeyCode::Char(character) = key else {
                 unreachable!()
@@ -647,6 +770,10 @@ fn handle_key(
         }
         KeyCode::Right if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
             pan_candles(candle_view, snapshot.chart.candles.len(), 1);
+            false
+        }
+        KeyCode::Char('a') if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
+            candle_view.show_mas = !candle_view.show_mas;
             false
         }
         KeyCode::Char('t') if *page == Page::Chart => set_period(bridge, ChartPeriod::Timeline),
@@ -754,15 +881,11 @@ fn handle_key(
             false
         }
         KeyCode::Char('u') if *page == Page::Sync => {
-            let _ = bridge.send(UiCommand::Sync(
-                mystocks_application::ui::SyncChoice::Upload,
-            ));
+            local.sync_confirm = Some(SyncChoice::Upload);
             false
         }
         KeyCode::Char('p') if *page == Page::Sync => {
-            let _ = bridge.send(UiCommand::Sync(
-                mystocks_application::ui::SyncChoice::Download,
-            ));
+            local.sync_confirm = Some(SyncChoice::Download);
             false
         }
         KeyCode::Char('x') if *page == Page::Sync => {
@@ -881,7 +1004,9 @@ fn handle_key(
             false
         }
         KeyCode::Char(' ') if *page == Page::Settings => {
-            if let Some(field) = snapshot
+            if let Some(choice) = selected_sync_action(snapshot, *section, *selected) {
+                request_sync_action(choice, bridge, local);
+            } else if let Some(field) = snapshot
                 .settings
                 .sections
                 .get(*section)
@@ -920,23 +1045,36 @@ fn handle_key(
             *section,
             editing,
             option_focus,
+            local,
         ),
         _ => false,
     }
 }
 
 fn switch_page(bridge: &UiBridge, current: Page, next: Page, selected: &mut usize) {
-    if current != next {
-        let _ = bridge.send(UiCommand::SetWindowVisible {
-            window: mystocks_application::ui::WindowKind::Settings,
-            visible: next == Page::Settings,
-        });
-        let _ = bridge.send(UiCommand::SetWindowVisible {
-            window: mystocks_application::ui::WindowKind::Market,
-            visible: next == Page::Market,
-        });
-        *selected = 0;
+    if current == next {
+        return;
     }
+    if current == Page::Chart && next != Page::Chart {
+        let _ = bridge.send(UiCommand::CloseChart { hover: false });
+    }
+    for (window, visible) in [
+        (
+            mystocks_application::ui::WindowKind::Settings,
+            next == Page::Settings,
+        ),
+        (
+            mystocks_application::ui::WindowKind::Market,
+            next == Page::Market,
+        ),
+        (
+            mystocks_application::ui::WindowKind::Constituents,
+            next == Page::Constituents,
+        ),
+    ] {
+        let _ = bridge.send(UiCommand::SetWindowVisible { window, visible });
+    }
+    *selected = 0;
 }
 
 fn pan_candles(view: &mut CandleViewport, total: usize, direction: isize) {
@@ -970,7 +1108,14 @@ fn page_item_count(snapshot: &AppSnapshot, page: Page, section: usize) -> usize 
             .settings
             .sections
             .get(section)
-            .map_or(0, |s| s.fields.len()),
+            .map_or(0, |section| {
+                section.fields.len()
+                    + if section.id == "sync" {
+                        SYNC_ACTIONS.len()
+                    } else {
+                        0
+                    }
+            }),
         Page::Watchlist => {
             snapshot.settings.search_results.len() + snapshot.settings.watchlist.len()
         }
@@ -983,6 +1128,7 @@ fn page_item_count(snapshot: &AppSnapshot, page: Page, section: usize) -> usize 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn activate_selected(
     snapshot: &AppSnapshot,
     bridge: &UiBridge,
@@ -991,6 +1137,7 @@ fn activate_selected(
     section: usize,
     editing: &mut Option<EditorBuffer>,
     option_focus: &mut usize,
+    local: &mut UiLocalState,
 ) -> bool {
     match *page {
         Page::Quotes => {
@@ -1001,6 +1148,7 @@ fn activate_selected(
                     period: ChartPeriod::Timeline,
                     hover: false,
                 });
+                local.chart_return = Some(Page::Quotes);
                 *page = Page::Chart;
             }
         }
@@ -1012,6 +1160,10 @@ fn activate_selected(
             }
         }
         Page::Settings => {
+            if let Some(choice) = selected_sync_action(snapshot, section, *selected) {
+                request_sync_action(choice, bridge, local);
+                return false;
+            }
             if let Some(field) = snapshot
                 .settings
                 .sections
@@ -1224,6 +1376,7 @@ fn draw(
         show_function_menu,
         market_state,
         constituent_state,
+        &UiLocalState::default(),
     );
 }
 
@@ -1241,6 +1394,7 @@ fn draw_with_theme(
     show_function_menu: bool,
     market_state: &mut market::MarketState,
     constituent_state: &mut market::ConstituentState,
+    local: &UiLocalState,
 ) {
     let area = frame.area();
     frame.render_widget(Block::default().style(theme.base()), area);
@@ -1261,6 +1415,7 @@ fn draw_with_theme(
             editing,
             option_focus,
             theme,
+            local.sync_confirm,
         ),
         Page::Market => {
             market::draw_with_styles(frame, content, snapshot, market_state, market_styles(theme))
@@ -1276,7 +1431,7 @@ fn draw_with_theme(
         Page::Indexes => draw_indexes(frame, content, snapshot, selected),
         Page::Groups => draw_groups(frame, content, snapshot, selected),
         Page::Alerts => draw_alerts(frame, content, snapshot, selected),
-        Page::Sync => draw_sync(frame, content, snapshot),
+        Page::Sync => draw_sync(frame, content, snapshot, local.sync_confirm, theme),
         Page::Update => draw_update(frame, content, snapshot),
         Page::Diagnostics => draw_diagnostics(frame, content, snapshot, editing),
     }
@@ -1328,6 +1483,7 @@ fn draw_settings(
     editing: Option<&EditorBuffer>,
     option_focus: usize,
     theme: Theme,
+    sync_confirm: Option<SyncChoice>,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1358,24 +1514,51 @@ fn draw_settings(
         chunks[0],
     );
     let fields = section.map(|s| s.fields.as_slice()).unwrap_or_default();
-    let rows = fields.iter().enumerate().map(|(index, field)| {
-        let marker = if index == selected { "›" } else { " " };
-        let value = if index == selected {
-            editing
-                .map(|editor| editor_display(editor, field))
-                .unwrap_or_else(|| setting_display_value(field, option_focus))
-        } else {
-            setting_display_value(field, 0)
-        };
-        let state = if index == selected {
-            Style::default().add_modifier(Modifier::REVERSED)
-        } else if !field.enabled {
-            theme.text(theme.muted)
-        } else {
-            Style::default()
-        };
-        Row::new(vec![format!("{marker} {}", field.label), value]).style(state)
-    });
+    let is_sync = section.is_some_and(|section| section.id == "sync");
+    let mut rows: Vec<Row> = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let marker = if index == selected { "›" } else { " " };
+            let value = if index == selected {
+                editing
+                    .map(|editor| editor_display(editor, field))
+                    .unwrap_or_else(|| setting_display_value(field, option_focus))
+            } else {
+                setting_display_value(field, 0)
+            };
+            let state = if index == selected {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else if !field.enabled {
+                theme.text(theme.muted)
+            } else {
+                Style::default()
+            };
+            Row::new(vec![format!("{marker} {}", field.label), value]).style(state)
+        })
+        .collect();
+    if is_sync {
+        for (action_index, (label, key, choice)) in SYNC_ACTIONS.iter().enumerate() {
+            let index = fields.len() + action_index;
+            let marker = if index == selected { "›" } else { " " };
+            let state = if index == selected {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+            };
+            rows.push(
+                Row::new(vec![
+                    format!("{marker} {label}"),
+                    format!(
+                        "快捷键 {key} · Enter 执行 · {}",
+                        sync_action_description(*choice)
+                    ),
+                ])
+                .style(state),
+            );
+        }
+    }
+    let row_count = rows.len();
     let table = Table::new(
         rows,
         [Constraint::Percentage(38), Constraint::Percentage(62)],
@@ -1383,8 +1566,8 @@ fn draw_settings(
     .header(Row::new(vec!["设置项", "当前值"]).style(Style::default().add_modifier(Modifier::BOLD)))
     .block(Block::default().borders(Borders::ALL));
     let mut table_state = TableState::default();
-    if !fields.is_empty() {
-        table_state.select(Some(selected.min(fields.len() - 1)));
+    if row_count > 0 {
+        table_state.select(Some(selected.min(row_count - 1)));
     }
     if let Some(field) = fields.get(selected)
         && matches!(
@@ -1413,6 +1596,12 @@ fn draw_settings(
             "{control} · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {} · {}",
             field.help, snapshot.settings.status
         )
+    } else if let Some(choice) = selected_sync_action(snapshot, section_index, selected) {
+        format!(
+            "Enter/Space 执行 · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {} · {}",
+            sync_action_description(choice),
+            snapshot.settings.status
+        )
     } else {
         "↑/↓ 选择  Tab 切换分类  Esc 返回".into()
     };
@@ -1423,6 +1612,9 @@ fn draw_settings(
         Paragraph::new(footer_text).wrap(ratatui::widgets::Wrap { trim: true }),
         chunks[2],
     );
+    if let Some(choice) = sync_confirm {
+        draw_sync_confirm(frame, area, choice, theme);
+    }
 }
 
 fn draw_choice_options(
@@ -1723,18 +1915,78 @@ fn draw_alerts(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, select
     frame.render_stateful_widget(table, area, &mut state);
 }
 
-fn draw_sync(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot) {
-    let lines = vec![
+fn draw_sync(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    sync_confirm: Option<SyncChoice>,
+    theme: Theme,
+) {
+    let mut lines = Vec::new();
+    if snapshot.settings.sync_conflict {
+        lines.push(Line::styled(
+            "检测到远端冲突：请选择上传本地、下载远端或忽略。",
+            theme.text(theme.warning),
+        ));
+    }
+    lines.extend([
         Line::from("检查远端状态 (i)"),
-        Line::from("上传本地 watchlist.yaml (u)"),
-        Line::from("下载并替换本地 watchlist.yaml (p)"),
+        Line::from("上传本地 watchlist.yaml (u) · 将要求确认"),
+        Line::from("下载并替换本地 watchlist.yaml (p) · 将要求确认"),
         Line::from("忽略当前远端变化 (x)"),
+        Line::from(""),
         Line::from(snapshot.settings.status.as_str()),
         Line::from("Esc 返回"),
-    ];
+    ]);
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().title("同步").borders(Borders::ALL)),
         area,
+    );
+    if let Some(choice) = sync_confirm {
+        draw_sync_confirm(frame, area, choice, theme);
+    }
+}
+
+fn draw_sync_confirm(frame: &mut Frame<'_>, area: Rect, choice: SyncChoice, theme: Theme) {
+    let (title, question, detail) = match choice {
+        SyncChoice::Upload => (
+            "确认上传",
+            "确认上传本地 watchlist.yaml 到 GitHub Gist？",
+            "远端现有内容将被本地自选覆盖。",
+        ),
+        SyncChoice::Download => (
+            "确认下载",
+            "确认下载远端 watchlist.yaml 并替换本地？",
+            "本地自选将被远端内容替换。",
+        ),
+        _ => return,
+    };
+    let width = area.width.clamp(20, 64);
+    let height = area.height.clamp(4, 8);
+    let rect = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(question),
+            Line::from(detail),
+            Line::from(""),
+            Line::from("Enter / y 确认 · Esc / n 取消"),
+        ])
+        .block(
+            Block::default()
+                .title(title)
+                .title_style(theme.heading())
+                .border_style(theme.text(theme.warning))
+                .borders(Borders::ALL),
+        )
+        .style(theme.base())
+        .wrap(ratatui::widgets::Wrap { trim: true }),
+        rect,
     );
 }
 
@@ -2074,7 +2326,7 @@ fn draw_quotes(
     frame.render_stateful_widget(table, chunks[0], &mut state);
     frame.render_widget(Paragraph::new(Line::from_iter(groups)), chunks[1]);
     let status = if snapshot.status.is_empty() {
-        "↑/↓ 选择  Enter 分时图  r 刷新  q 退出"
+        "↑/↓ 选择  Enter 分时图  r 刷新  Ctrl+Q 退出"
     } else {
         &snapshot.status
     };
@@ -2187,6 +2439,7 @@ mod tests {
                     true,
                     &mut market::MarketState::default(),
                     &mut market::ConstituentState::default(),
+                    &UiLocalState::default(),
                 );
             })
             .unwrap();
@@ -3136,6 +3389,381 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(!text.contains("F1:"));
+    }
+
+    #[test]
+    fn home_q_is_noop_and_ctrl_q_still_quits() {
+        let snapshot = AppSnapshot::default();
+        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 4);
+        let mut page = Page::Quotes;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        let quit = handle_key_state(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(!quit);
+        assert_eq!(page, Page::Quotes);
+        assert!(commands.try_recv().is_err());
+        let quit = handle_key_state(
+            KeyCode::Char('q'),
+            KeyModifiers::CONTROL,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(quit);
+        assert!(matches!(commands.try_recv(), Ok(UiCommand::Quit)));
+    }
+
+    #[test]
+    fn chart_q_and_esc_return_to_origin_page() {
+        for origin in [Page::Market, Page::Constituents, Page::Quotes] {
+            for key in [KeyCode::Char('q'), KeyCode::Esc] {
+                let snapshot = AppSnapshot::default();
+                let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 8);
+                let mut page = Page::Chart;
+                let mut selected = 0;
+                let mut section = 0;
+                let mut editing = None;
+                let mut option_focus = 0;
+                let mut view = CandleViewport::default();
+                let mut market_state = market::MarketState::default();
+                let mut constituent_state = market::ConstituentState::default();
+                let mut local = UiLocalState {
+                    chart_return: Some(origin),
+                    ..Default::default()
+                };
+                assert!(!handle_key_state(
+                    key,
+                    KeyModifiers::NONE,
+                    &snapshot,
+                    &bridge,
+                    &mut page,
+                    &mut selected,
+                    &mut section,
+                    &mut editing,
+                    &mut option_focus,
+                    &mut view,
+                    &mut market_state,
+                    &mut constituent_state,
+                    &mut local,
+                ));
+                assert_eq!(page, origin);
+                assert!(local.chart_return.is_none());
+                let mut closed = false;
+                while let Ok(command) = commands.try_recv() {
+                    if matches!(command, UiCommand::CloseChart { hover: false }) {
+                        closed = true;
+                    }
+                }
+                assert!(closed, "{origin:?} {key:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_chart_from_quotes_returns_to_quotes() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.rows.push(QuoteRow {
+            code: "600000".into(),
+            name: "浦发银行".into(),
+            ..Default::default()
+        });
+        let (bridge, _commands, _) = UiBridge::channel(snapshot.clone(), 8);
+        let mut page = Page::Quotes;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        assert!(!handle_key_state(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        ));
+        assert_eq!(page, Page::Chart);
+        assert_eq!(local.chart_return, Some(Page::Quotes));
+        handle_key_state(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(page, Page::Quotes);
+    }
+
+    #[test]
+    fn gist_settings_actions_require_confirmation_and_conflict_is_visible() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.settings.sync_conflict = true;
+        snapshot.settings.status = "远端自选已变化".into();
+        snapshot.settings.sections = vec![mystocks_application::ui::SettingsSection {
+            id: "sync".into(),
+            title: "GitHub Gist 同步".into(),
+            fields: vec![SettingField {
+                key: "sync.gist_id".into(),
+                label: "Gist ID".into(),
+                help: String::new(),
+                value: json!(""),
+                kind: FieldKind::Text,
+                enabled: true,
+            }],
+        }];
+        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 8);
+        let mut page = Page::Settings;
+        let mut selected = 1 + 1; // fields[0] then Upload action
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        macro_rules! press {
+            ($key:expr, $local:expr) => {
+                handle_key_state(
+                    $key,
+                    KeyModifiers::NONE,
+                    &snapshot,
+                    &bridge,
+                    &mut page,
+                    &mut selected,
+                    &mut section,
+                    &mut editing,
+                    &mut option_focus,
+                    &mut view,
+                    &mut market_state,
+                    &mut constituent_state,
+                    $local,
+                )
+            };
+        }
+        assert_eq!(
+            selected_sync_action(&snapshot, 0, selected),
+            Some(SyncChoice::Upload)
+        );
+        press!(KeyCode::Enter, &mut local);
+        assert_eq!(local.sync_confirm, Some(SyncChoice::Upload));
+        assert!(commands.try_recv().is_err());
+        press!(KeyCode::Enter, &mut local);
+        assert!(local.sync_confirm.is_none());
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::Sync(SyncChoice::Upload))
+        ));
+
+        // Sync page uses the same confirmation flow for upload and download.
+        page = Page::Sync;
+        local.sync_confirm = None;
+        press!(KeyCode::Char('p'), &mut local);
+        assert_eq!(local.sync_confirm, Some(SyncChoice::Download));
+        assert!(commands.try_recv().is_err());
+        press!(KeyCode::Esc, &mut local);
+        assert!(local.sync_confirm.is_none());
+        assert!(commands.try_recv().is_err());
+        press!(KeyCode::Char('p'), &mut local);
+        press!(KeyCode::Enter, &mut local);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::Sync(SyncChoice::Download))
+        ));
+
+        // Render settings and sync page with the conflict banner and prompt.
+        let mut local = UiLocalState::default();
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_with_theme(
+                    frame,
+                    &snapshot,
+                    resolve_theme(ThemeEnvironment::default(), &snapshot),
+                    Page::Settings,
+                    0,
+                    0,
+                    None,
+                    0,
+                    CandleViewport::default(),
+                    false,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
+                    &local,
+                )
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains("上传本地watchlist.yaml"));
+        assert!(compact.contains("下载并替换本地watchlist.yaml"));
+        local.sync_confirm = Some(SyncChoice::Upload);
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_with_theme(
+                    frame,
+                    &snapshot,
+                    resolve_theme(ThemeEnvironment::default(), &snapshot),
+                    Page::Sync,
+                    0,
+                    0,
+                    None,
+                    0,
+                    CandleViewport::default(),
+                    false,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
+                    &local,
+                )
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains("检测到远端冲突"));
+        assert!(compact.contains("确认上传"));
+        assert!(compact.contains("Enter/y确认"));
+    }
+
+    #[test]
+    fn candle_a_toggles_moving_average_display() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart.period = ChartPeriod::Day;
+        snapshot.chart.style.ma_periods = vec![5];
+        snapshot.chart.candles = (0..20)
+            .map(|index| mystocks_application::ui::Candle {
+                timestamp: i64::from(index),
+                label: format!("D{index}"),
+                open: 10.0 + f64::from(index),
+                high: 11.0 + f64::from(index),
+                low: 9.0 + f64::from(index),
+                close: 10.5 + f64::from(index),
+                volume: 100.0,
+                ..Default::default()
+            })
+            .collect();
+        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 8);
+        let mut page = Page::Chart;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        assert!(view.show_mas);
+        for expected in [false, true] {
+            handle_key_state(
+                KeyCode::Char('a'),
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                &mut page,
+                &mut selected,
+                &mut section,
+                &mut editing,
+                &mut option_focus,
+                &mut view,
+                &mut market_state,
+                &mut constituent_state,
+                &mut local,
+            );
+            assert_eq!(view.show_mas, expected);
+        }
+        assert!(commands.try_recv().is_err());
+        for (show_mas, hides_ma) in [(false, true), (true, false)] {
+            view.show_mas = show_mas;
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw(
+                        frame,
+                        &snapshot,
+                        Page::Chart,
+                        0,
+                        0,
+                        None,
+                        0,
+                        view,
+                        false,
+                        &mut market::MarketState::default(),
+                        &mut market::ConstituentState::default(),
+                    )
+                })
+                .unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            assert_eq!(!compact.contains("MA5"), hides_ma);
+            assert!(compact.contains(if show_mas {
+                "a均线:开"
+            } else {
+                "a均线:关"
+            }));
+        }
     }
 
     #[test]
