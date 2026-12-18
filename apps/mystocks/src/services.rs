@@ -465,6 +465,31 @@ impl AppServices for Services {
     async fn configure(&self, config: &Config) -> ServiceResult<()> {
         self.configure_state(config).await
     }
+    async fn network_interfaces(&self) -> ServiceResult<Vec<NetworkInterfaceChoice>> {
+        Self::blocking(|| {
+            mystocks_platform::network::interfaces()
+                .map(|interfaces| {
+                    interfaces
+                        .into_iter()
+                        .map(|interface| {
+                            let mut label = interface.label();
+                            if interface.name != interface.stable_id {
+                                label.push_str(&format!(" [{}]", interface.stable_id));
+                            }
+                            if !interface.is_up {
+                                label.push_str("（已断开）");
+                            }
+                            NetworkInterfaceChoice {
+                                value: interface.stable_id,
+                                label,
+                            }
+                        })
+                        .collect()
+                })
+                .map_err(|error| ServiceError::new(error.to_string()))
+        })
+        .await
+    }
     async fn prepare(&self, extended: bool) -> ServiceResult<String> {
         self.ensure_running()?;
         let generation = self.generation();

@@ -35,6 +35,13 @@ fn defaults_and_persisted_column_ids_match_old_app() {
         ]
     );
     assert_eq!(cfg.appearance.terminal_visible_columns, vec![1, 2, 3]);
+    assert!(cfg.appearance.terminal_show_header);
+    assert!(cfg.appearance.terminal_show_borders);
+    assert!(!cfg.appearance.terminal_show_grid);
+    assert!(!cfg.appearance.terminal_bold);
+    assert!(cfg.appearance.terminal_color_enabled);
+    assert!(!cfg.appearance.terminal_disguise_enabled);
+    assert_eq!(cfg.appearance.terminal_disguise_mode, "blank");
     assert_eq!(cfg.appearance.terminal_column_widths[&1], 16);
     assert_eq!(
         cfg.appearance.terminal_tone_columns,
@@ -42,6 +49,13 @@ fn defaults_and_persisted_column_ids_match_old_app() {
     );
     let legacy: Config = serde_json::from_value(serde_json::json!({"appearance": {}})).unwrap();
     assert_eq!(legacy.appearance.terminal_visible_columns, vec![1, 2, 3]);
+    assert!(legacy.appearance.terminal_show_header);
+    assert!(legacy.appearance.terminal_show_borders);
+    assert!(!legacy.appearance.terminal_show_grid);
+    assert!(!legacy.appearance.terminal_bold);
+    assert!(legacy.appearance.terminal_color_enabled);
+    assert!(!legacy.appearance.terminal_disguise_enabled);
+    assert_eq!(legacy.appearance.terminal_disguise_mode, "blank");
     assert_eq!(
         legacy.appearance.terminal_tone_columns,
         (0..10).collect::<Vec<_>>()
@@ -205,6 +219,7 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     cfg.chart.daily_kline_ma_periods = vec![250, 10, 10, 99, 60];
     cfg.chart.timeline_chart_candle_style = "diagonal".into();
     cfg.chart.timeline_chart_adjustment = "Backward".into();
+    cfg.appearance.terminal_disguise_mode = "UNRECOGNIZED".into();
     cfg.tdx.quote_source = "eastmoney".into();
     cfg.watch.hot_rank_flip_secs = 0.1;
     cfg.watch.hot_sector_count = -4;
@@ -238,6 +253,7 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     assert_eq!(cfg.chart.daily_kline_ma_periods, vec![10, 60, 250]);
     assert_eq!(cfg.chart.timeline_chart_candle_style, "hollow");
     assert_eq!(cfg.chart.timeline_chart_adjustment, "backward");
+    assert_eq!(cfg.appearance.terminal_disguise_mode, "blank");
     assert_eq!(cfg.tdx.quote_source, "tdx");
     assert_eq!(cfg.watch.hot_rank_flip_secs, 0.5);
     assert_eq!(cfg.watch.hot_sector_count, 1);

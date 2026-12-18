@@ -127,6 +127,41 @@ pub struct WindowRect {
     pub height: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalDisguiseMode {
+    #[default]
+    Blank,
+    Processes,
+    Simple,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalStyle {
+    pub show_header: bool,
+    pub show_borders: bool,
+    pub show_grid: bool,
+    pub bold: bool,
+    pub color_enabled: bool,
+    pub disguise_enabled: bool,
+    pub disguise_mode: TerminalDisguiseMode,
+}
+
+impl Default for TerminalStyle {
+    fn default() -> Self {
+        Self {
+            show_header: true,
+            show_borders: true,
+            show_grid: false,
+            bold: false,
+            color_enabled: true,
+            disguise_enabled: false,
+            disguise_mode: TerminalDisguiseMode::Blank,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MarketSummary {
     pub up: Option<u32>,
@@ -542,6 +577,8 @@ pub struct AppSnapshot {
     #[serde(default)]
     pub terminal_tone_columns: Vec<i32>,
     pub floating_style: FloatingStyle,
+    #[serde(default)]
+    pub terminal_style: TerminalStyle,
     pub committed_settings: Vec<SettingsSection>,
     pub floating_rect: Option<WindowRect>,
     #[serde(default)]

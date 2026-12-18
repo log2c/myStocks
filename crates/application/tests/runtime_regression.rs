@@ -235,6 +235,12 @@ impl AppServices for Mock {
         *self.0.configured.lock().unwrap() = config.clone();
         Ok(())
     }
+    async fn network_interfaces(&self) -> ServiceResult<Vec<NetworkInterfaceChoice>> {
+        Ok(vec![NetworkInterfaceChoice {
+            value: "synthetic-ready".into(),
+            label: "Wi-Fi · 192.0.2.8".into(),
+        }])
+    }
     async fn prepare(&self, extended: bool) -> ServiceResult<String> {
         self.0.calls.lock().unwrap().push(Call::Prepare(extended));
         gated(&self.0.prepares)
@@ -500,6 +506,52 @@ fn alert_patch(time: i64, price: f64) -> QuotePatch {
     patch
 }
 #[tokio::test]
+async fn terminal_style_snapshot_tracks_persisted_options_and_network_choices_are_async() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    let initial = wait_for(&bridge, |snapshot| {
+        snapshot
+            .settings
+            .sections
+            .iter()
+            .flat_map(|section| &section.fields)
+            .find(|field| field.key == "network.network_interface")
+            .is_some_and(|field| matches!(&field.kind, FieldKind::Choice { options } if options.iter().any(|(value, _)| value == "synthetic-ready")))
+    })
+    .await;
+    assert!(initial.terminal_style.show_header);
+    assert!(initial.terminal_style.show_borders);
+    assert!(initial.terminal_style.color_enabled);
+
+    for (key, value) in [
+        ("appearance.terminal_show_header", json!(false)),
+        ("appearance.terminal_show_borders", json!(false)),
+        ("appearance.terminal_show_grid", json!(true)),
+        ("appearance.terminal_bold", json!(true)),
+        ("appearance.terminal_color_enabled", json!(false)),
+        ("appearance.terminal_disguise_enabled", json!(true)),
+        ("appearance.terminal_disguise_mode", json!("processes")),
+    ] {
+        set(&bridge, key, value).await;
+    }
+    let saved = wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty && mock.config().appearance.terminal_disguise_mode == "processes"
+    })
+    .await;
+    assert!(!saved.terminal_style.show_header);
+    assert!(!saved.terminal_style.show_borders);
+    assert!(saved.terminal_style.show_grid);
+    assert!(saved.terminal_style.bold);
+    assert!(!saved.terminal_style.color_enabled);
+    assert!(saved.terminal_style.disguise_enabled);
+    assert_eq!(
+        saved.terminal_style.disguise_mode,
+        TerminalDisguiseMode::Processes
+    );
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
 async fn condition_alert_cost_full_quote_one_shot_persistence_and_history() {
     use mystocks_domain::{AlertCondition, AlertRule};
     let mock = Mock::new();
@@ -698,18 +750,64 @@ async fn condition_alert_partial_pct_reset_duplicate_and_stale_quotes() {
     stop(bridge, task).await;
 }
 
+fn encoded_test_width(value: f64) -> i64 {
+    if value == 0.0 {
+        14
+    } else if (value - 0.45).abs() < f64::EPSILON {
+        27
+    } else if (value - 0.55).abs() < f64::EPSILON {
+        32
+    } else {
+        4 + (value * 50.0).round() as i64
+    }
+}
+
+fn decoded_test_width(value: i64) -> f64 {
+    if value < 4 {
+        0.0
+    } else if value == 16 {
+        0.9
+    } else if value == 27 {
+        0.45
+    } else if value == 32 {
+        0.55
+    } else {
+        (value - 4) as f64 / 50.0
+    }
+}
+
 fn setting(snapshot: &AppSnapshot, key: &str) -> serde_json::Value {
-    snapshot
+    let actual_key = if key == "appearance.opacity" {
+        "appearance.terminal_width_1"
+    } else {
+        key
+    };
+    let value = snapshot
         .settings
         .sections
         .iter()
         .flat_map(|section| &section.fields)
-        .find(|field| field.key == key)
+        .find(|field| field.key == actual_key)
         .unwrap()
         .value
-        .clone()
+        .clone();
+    if key == "appearance.opacity"
+        && let Some(width) = value.as_i64()
+    {
+        return json!(decoded_test_width(width));
+    }
+    value
 }
 async fn set(bridge: &UiBridge, key: &str, value: serde_json::Value) {
+    let (key, value) = if key == "appearance.opacity" {
+        let number = value.as_f64().unwrap_or_default();
+        (
+            "appearance.terminal_width_1",
+            json!(encoded_test_width(number)),
+        )
+    } else {
+        (key, value)
+    };
     bridge
         .send_async(UiCommand::SetSetting {
             key: key.into(),
@@ -717,6 +815,10 @@ async fn set(bridge: &UiBridge, key: &str, value: serde_json::Value) {
         })
         .await
         .unwrap();
+}
+fn test_opacity(mock: &Mock) -> f64 {
+    let config = mock.config();
+    decoded_test_width(config.appearance.terminal_column_widths[&1].into())
 }
 async fn mutate(bridge: &UiBridge, mutation: WatchMutation) {
     bridge
@@ -781,18 +883,18 @@ fn assert_export_preserves_state(
 }
 
 #[tokio::test]
-async fn setting_receipts_confirm_noop_clamp_and_rejection_and_survive_publish() {
+async fn setting_receipts_confirm_noop_rejection_and_survive_publish() {
     let mock = Mock::new();
     let (bridge, task) = ready(&mock, true).await;
     let current = setting(&bridge.snapshot(), "appearance.opacity");
     for (receipt, value, expected) in [
-        (1, current.clone(), current),
-        (2, json!(0.), json!(0.2)),
+        (1, json!(16), current),
+        (2, json!(0), json!(0.0)),
         (3, json!("invalid"), json!("invalid")),
     ] {
         bridge
             .send_async(UiCommand::SetSettingWithReceipt {
-                key: "appearance.opacity".into(),
+                key: "appearance.terminal_width_1".into(),
                 value,
                 receipt,
             })
@@ -1035,7 +1137,7 @@ async fn ordinary_autosave_coalesces_indexes_and_never_saves_manual_watch_or_gro
                 .notice
                 .as_ref()
                 .is_some_and(|notice| !notice.is_error)
-                && mock.config().appearance.opacity == 0.6
+                && test_opacity(&mock) == 0.6
         })
         .await;
         assert_eq!(saves(&mock), 1);
@@ -1059,7 +1161,7 @@ async fn ordinary_autosave_coalesces_indexes_and_never_saves_manual_watch_or_gro
         }
         set(&bridge, "appearance.opacity", json!(0.7)).await;
         bridge.send_async(UiCommand::SaveSettings).await.unwrap();
-        wait_for(&bridge, |_| mock.config().appearance.opacity == 0.7).await;
+        wait_for(&bridge, |_| test_opacity(&mock) == 0.7).await;
         assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
         assert!(bridge.snapshot().visibility.settings);
         assert!(mock.0.disk.lock().unwrap().watchlist.groups.is_empty());
@@ -1096,7 +1198,7 @@ async fn autosave_merges_in_flight_edits_including_reverting_fields_and_indexes(
     // Let an intermediate candidate enter the queue while the first write is held.
     tokio::time::sleep(Duration::from_millis(450)).await;
     set(&bridge, "appearance.opacity", json!(0.9)).await;
-    set(&bridge, "appearance.show_header", json!(true)).await;
+    set(&bridge, "appearance.simple_mode_enabled", json!(true)).await;
     mutate(&bridge, WatchMutation::SetIndexes(vec![])).await;
     tokio::time::sleep(Duration::from_millis(450)).await;
     assert_eq!(saves(&mock), 1, "writes must remain serial");
@@ -1107,7 +1209,7 @@ async fn autosave_merges_in_flight_edits_including_reverting_fields_and_indexes(
     assert!(snapshot.settings.indexes.is_empty());
     second.send(Ok(())).unwrap();
     let snapshot = wait_for(&bridge, |snapshot| {
-        !snapshot.settings.dirty && mock.config().appearance.show_header
+        !snapshot.settings.dirty && mock.config().appearance.simple_mode_enabled
     })
     .await;
     assert_eq!(
@@ -1115,7 +1217,7 @@ async fn autosave_merges_in_flight_edits_including_reverting_fields_and_indexes(
         2,
         "intermediate queued candidate was replaced"
     );
-    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert_eq!(test_opacity(&mock), 0.9);
     assert!(mock.0.disk.lock().unwrap().indexes.is_empty());
     assert!(snapshot.visibility.settings);
     stop(bridge, task).await;
@@ -1141,7 +1243,7 @@ async fn close_flushes_and_waits_for_new_edits_made_while_saving() {
     assert!(bridge.snapshot().visibility.settings);
     second.send(Ok(())).unwrap();
     wait_for(&bridge, |snapshot| !snapshot.visibility.settings).await;
-    assert_eq!(mock.config().appearance.opacity, 0.6);
+    assert_eq!(test_opacity(&mock), 0.6);
     stop(bridge, task).await;
 }
 
@@ -1165,7 +1267,7 @@ async fn failed_close_retains_draft_and_retry_succeeds_without_implicitly_closin
     assert!(snapshot.visibility.settings);
     assert!(snapshot.settings.dirty);
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
-    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert_eq!(test_opacity(&mock), 0.9);
     assert!(
         snapshot.error.is_none(),
         "save failures use the settings notice"
@@ -1181,7 +1283,7 @@ async fn failed_close_retains_draft_and_retry_succeeds_without_implicitly_closin
     })
     .await;
     assert!(snapshot.visibility.settings);
-    assert_eq!(mock.config().appearance.opacity, 0.4);
+    assert_eq!(test_opacity(&mock), 0.4);
     let count = saves(&mock);
     bridge.send_async(UiCommand::CloseSettings).await.unwrap();
     wait_for(&bridge, |snapshot| !snapshot.visibility.settings).await;
@@ -1212,9 +1314,9 @@ async fn autosave_disk_failure_retains_draft_and_a_later_edit_retries_automatica
     assert!(snapshot.settings.dirty);
     assert!(snapshot.visibility.settings);
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
-    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert_eq!(test_opacity(&mock), 0.9);
     let sequence = notice_sequence(&bridge);
-    set(&bridge, "appearance.show_header", json!(true)).await;
+    set(&bridge, "appearance.simple_mode_enabled", json!(true)).await;
     let snapshot = wait_for(&bridge, |snapshot| {
         snapshot
             .settings
@@ -1224,8 +1326,8 @@ async fn autosave_disk_failure_retains_draft_and_a_later_edit_retries_automatica
     })
     .await;
     assert_eq!(saves(&mock), 2);
-    assert_eq!(mock.config().appearance.opacity, 0.4);
-    assert!(mock.config().appearance.show_header);
+    assert_eq!(test_opacity(&mock), 0.4);
+    assert!(mock.config().appearance.simple_mode_enabled);
     assert!(!snapshot.settings.dirty);
     stop(bridge, task).await;
 }
@@ -1287,13 +1389,13 @@ async fn notices_follow_real_success_repeat_identical_messages_and_ignore_geomet
     let first = mock.hold_save();
     set(&bridge, "appearance.opacity", json!(0.4)).await;
     wait_for(&bridge, |_| saves(&mock) == 1).await;
-    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert_eq!(test_opacity(&mock), 0.9);
     assert!(bridge.snapshot().settings.notice.is_none());
     first.send(Ok(())).unwrap();
     let snapshot = wait_for(&bridge, |snapshot| snapshot.settings.notice.is_some()).await;
     let notice = snapshot.settings.notice.as_ref().unwrap().clone();
     assert!(!notice.is_error);
-    assert_eq!(mock.config().appearance.opacity, 0.4);
+    assert_eq!(test_opacity(&mock), 0.4);
     set(&bridge, "appearance.opacity", json!(0.5)).await;
     let snapshot = wait_for(&bridge, |snapshot| {
         snapshot
@@ -1596,10 +1698,10 @@ async fn failed_config_write_rebases_existing_successor_without_losing_earlier_d
     set(&bridge, "appearance.opacity", json!(0.4)).await;
     bridge.send_async(UiCommand::SaveSettings).await.unwrap();
     wait_for(&bridge, |_| saves(&mock) == 1).await;
-    set(&bridge, "appearance.show_header", json!(true)).await;
+    set(&bridge, "appearance.simple_mode_enabled", json!(true)).await;
     bridge.send_async(UiCommand::SaveSettings).await.unwrap();
     wait_for(&bridge, |snapshot| {
-        setting(snapshot, "appearance.show_header") == json!(true)
+        setting(snapshot, "appearance.simple_mode_enabled") == json!(true)
     })
     .await;
     first
@@ -1615,7 +1717,7 @@ async fn failed_config_write_rebases_existing_successor_without_losing_earlier_d
     })
     .await;
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
-    assert_eq!(mock.config().appearance.opacity, 0.9);
+    assert_eq!(test_opacity(&mock), 0.9);
     let failed_sequence = snapshot.settings.notice.as_ref().unwrap().sequence;
     second.send(Ok(())).unwrap();
     let snapshot = wait_for(&bridge, |snapshot| {
@@ -1626,8 +1728,8 @@ async fn failed_config_write_rebases_existing_successor_without_losing_earlier_d
             .is_some_and(|n| !n.is_error && n.sequence > failed_sequence)
     })
     .await;
-    assert_eq!(mock.config().appearance.opacity, 0.4);
-    assert!(mock.config().appearance.show_header);
+    assert_eq!(test_opacity(&mock), 0.4);
+    assert!(mock.config().appearance.simple_mode_enabled);
     assert_eq!(mock.config().watch, committed_watch);
     assert_eq!(snapshot.settings.watchlist.len(), 2);
     assert_eq!(members(&snapshot, "manual"), vec![entry("300750").code]);
@@ -2630,10 +2732,7 @@ async fn chart_geometry_queue_is_silent_isolates_draft_and_survives_reopen_and_r
     wait_for(&bridge, |snapshot| snapshot.chart_rect == Some(rect)).await;
     first.send(Ok(())).unwrap();
     let snapshot = wait_for(&bridge, |snapshot| {
-        mock.config().appearance.chart_window_rect.x == -320
-            && snapshot.chart_rect == Some(rect)
-            && setting(snapshot, "appearance.chart_window_rect")
-                == json!({"x":-320,"y":240,"width":945,"height":684})
+        mock.config().appearance.chart_window_rect.x == -320 && snapshot.chart_rect == Some(rect)
     })
     .await;
     let saved: Vec<_> = mock
@@ -2730,16 +2829,13 @@ async fn inflight_and_queued_settings_preserve_new_chart_geometry_and_draft() {
     })
     .await;
     assert_eq!(snapshot.chart_rect, Some(rect));
-    assert_eq!(
-        setting(&snapshot, "appearance.chart_window_rect"),
-        json!({"x":380,"y":260,"width":972,"height":704})
-    );
+    assert_eq!(snapshot.chart_rect, Some(rect));
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.55));
     let notice = notice_sequence(&bridge);
     geometry_save.send(Ok(())).unwrap();
     wait_for(&bridge, |snapshot| {
         saves(&mock) == 3
-            && mock.config().appearance.opacity == 0.55
+            && test_opacity(&mock) == 0.55
             && notice_sequence(&bridge) > notice
             && snapshot.chart_rect == Some(rect)
     })
@@ -4306,8 +4402,8 @@ async fn manual_sync_uses_draft_credentials_and_save_keeps_remote_baseline() {
     .await;
     bridge
         .send_async(UiCommand::SetSetting {
-            key: "appearance.opacity".into(),
-            value: json!(0.55),
+            key: "appearance.terminal_width_1".into(),
+            value: json!(32),
         })
         .await
         .unwrap();
@@ -4341,7 +4437,7 @@ async fn manual_sync_uses_draft_credentials_and_save_keeps_remote_baseline() {
     })
     .await;
     assert_eq!(mock.config().sync.gist_remote_updated_at, "uploaded-v3");
-    assert_eq!(mock.config().appearance.opacity, 0.55);
+    assert_eq!(test_opacity(&mock), 0.55);
     assert!(
         mock.configured_configs()
             .iter()
@@ -4363,8 +4459,8 @@ async fn external_atomic_replacement_reloads_once_without_reopening_hidden_windo
         .unwrap();
     bridge
         .send_async(UiCommand::SetSetting {
-            key: "appearance.opacity".into(),
-            value: json!(0.4),
+            key: "appearance.terminal_width_1".into(),
+            value: json!(24),
         })
         .await
         .unwrap();

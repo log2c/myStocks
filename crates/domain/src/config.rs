@@ -338,6 +338,13 @@ pub struct AppearanceConfig {
     #[serde(with = "int_key_map")]
     pub terminal_column_widths: BTreeMap<i32, i32>,
     pub terminal_tone_columns: Vec<i32>,
+    pub terminal_show_header: bool,
+    pub terminal_show_borders: bool,
+    pub terminal_show_grid: bool,
+    pub terminal_bold: bool,
+    pub terminal_color_enabled: bool,
+    pub terminal_disguise_enabled: bool,
+    pub terminal_disguise_mode: String,
     pub floating_window_padding_px: f64,
     pub tray_icon_path: String,
     pub window_rect: Rect,
@@ -383,6 +390,13 @@ impl Default for AppearanceConfig {
             terminal_column_order: QuoteColumn::ALL.into_iter().map(QuoteColumn::id).collect(),
             terminal_column_widths: BTreeMap::from([(1, 16), (2, 12), (3, 12)]),
             terminal_tone_columns: QuoteColumn::ALL.into_iter().map(QuoteColumn::id).collect(),
+            terminal_show_header: true,
+            terminal_show_borders: true,
+            terminal_show_grid: false,
+            terminal_bold: false,
+            terminal_color_enabled: true,
+            terminal_disguise_enabled: false,
+            terminal_disguise_mode: "blank".into(),
             floating_window_padding_px: f64::from(FLOATING_WINDOW_PADDING_PX),
             tray_icon_path: String::new(),
             window_rect: Rect::new(120, 120, 760, 280),
@@ -399,6 +413,17 @@ impl AppearanceConfig {
         self.chart_window_rect = crate::normalize_chart_window_rect(self.chart_window_rect);
         self.opacity = clamp_finite(self.opacity, 0.2, 1.0, 0.9);
         self.language = normalize_language(&self.language).into();
+        self.terminal_disguise_mode = match self
+            .terminal_disguise_mode
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "processes" => "processes",
+            "simple" => "simple",
+            _ => "blank",
+        }
+        .into();
         self.transparent_background_opacity = self.transparent_background_opacity.clamp(0, 100);
         self.floating_window_font_family = self.floating_window_font_family.trim().into();
         self.floating_window_font_size = self.floating_window_font_size.clamp(0, 72);

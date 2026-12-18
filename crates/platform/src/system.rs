@@ -358,7 +358,11 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
         {
             windows::bundle_executable(&target)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            macos::bundle_executable(&target)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = &target;
             return Err(Error::unsupported("application bundle updates"));
@@ -429,7 +433,11 @@ fn wait_for_parent(pid: u32) -> Result<()> {
     {
         windows::wait_for_process_exit(pid)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::wait_for_process_exit(pid)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = pid;
         Ok(())
@@ -445,7 +453,7 @@ pub fn open_url_background(url: &str) -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        open_with_program("open", url.as_ref())
+        macos::open_url(url)
     }
     #[cfg(target_os = "linux")]
     {
@@ -467,14 +475,13 @@ pub fn open_path_background(path: impl AsRef<Path>) -> Result<()> {
     {
         windows::open_path(&path)
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        let program = if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        };
-        open_with_program(program, path.as_os_str())
+        macos::open_path(&path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        open_with_program("xdg-open", path.as_os_str())
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
@@ -492,7 +499,7 @@ pub fn open_directory_background(path: impl AsRef<Path>) -> Result<()> {
     open_path_background(path)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn open_with_program(program: &str, target: &OsStr) -> Result<()> {
     let output = Command::new(program)
         .arg(target)
@@ -535,6 +542,22 @@ fn validate_url(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn write_test_executable(destination: &Path, source: &Path) {
+        #[cfg(windows)]
+        {
+            std::fs::copy(source, destination).unwrap();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = source;
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(destination, b"#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(destination, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
     #[test]
     fn system_url_input_is_not_a_shell_command() {
         assert!(validate_url("https://example.com/a?q=$HOME").is_ok());
@@ -651,7 +674,7 @@ mod tests {
         let staged = staged_parent.join(target_name);
         let staged_executable = staged.join(executable_rel);
         std::fs::create_dir_all(staged_executable.parent().unwrap()).unwrap();
-        std::fs::copy(&source_executable, &staged_executable).unwrap();
+        write_test_executable(&staged_executable, &source_executable);
         std::fs::write(staged.join("new.txt"), b"new").unwrap();
         let parent_pid = {
             let mut parent = Command::new(parent_program)
@@ -671,7 +694,11 @@ mod tests {
             working_dir: None,
         })
         .unwrap();
-        assert!(child.wait().unwrap().success());
+        let status = child.wait().unwrap();
+        assert!(
+            status.success(),
+            "updated executable exited with {status:?}"
+        );
         assert_eq!(std::fs::read(target.join("new.txt")).unwrap(), b"new");
         assert!(!target.join("old.txt").exists());
         assert!(target.join(executable_rel).is_file());
@@ -739,7 +766,7 @@ mod tests {
         let staged = staged_parent.join(target_name);
         let staged_executable = staged.join(executable_rel);
         std::fs::create_dir_all(staged_executable.parent().unwrap()).unwrap();
-        std::fs::copy(&source_executable, &staged_executable).unwrap();
+        write_test_executable(&staged_executable, &source_executable);
         std::fs::write(staged.join("new.txt"), b"new").unwrap();
 
         let (_, module) = module_path!().split_once("::").unwrap();

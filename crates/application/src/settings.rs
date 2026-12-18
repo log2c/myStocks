@@ -4,16 +4,23 @@ use crate::ui::{FieldKind, SettingField, SettingsSection};
 use mystocks_domain::{Config, QuoteColumn};
 use serde_json::{Value, json};
 
+#[cfg(test)]
 pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
+    sections_with_network_interfaces(config, &[], None)
+}
+
+pub(crate) fn sections_with_network_interfaces(
+    config: &Config,
+    interfaces: &[crate::ports::NetworkInterfaceChoice],
+    interface_error: Option<&str>,
+) -> Vec<SettingsSection> {
     let value = serde_json::to_value(config).unwrap_or_default();
     let english = crate::presentation::resolved_language(&config.appearance.language) == "en_US";
     let definitions: &[(&str, &str)] = &[
         ("refresh", "刷新与交易时段"),
         ("network", "网络与代理"),
         ("tdx", "通达信节点"),
-        ("appearance", "悬浮窗外观"),
-        ("terminal", "终端显示"),
-        ("interaction", "交互与快捷键"),
+        ("style", "样式"),
         ("chart", "分时与 K 线"),
         ("watch", "自选与分组行为"),
         ("sync", "GitHub Gist 同步"),
@@ -23,30 +30,39 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
     definitions
         .iter()
         .map(|(id, title)| {
-            let source_id = if *id == "terminal" { "appearance" } else { id };
-            let terminal_section = *id == "terminal";
-            let fields = value
+            let source_id = if *id == "style" { "appearance" } else { id };
+            let style_section = *id == "style";
+            let mut fields: Vec<SettingField> = value
                 .get(source_id)
                 .and_then(Value::as_object)
                 .map(|object| {
                     object
                         .iter()
-                        .filter(|(leaf, _)| is_terminal_field(leaf) == terminal_section)
+                        .filter(|(leaf, _)| {
+                            leaf.as_str() != "terminal_column_widths"
+                                && !is_hidden_field(leaf)
+                                && is_terminal_field(leaf) == style_section
+                                && (source_id != "chart" || !is_style_chart_field(leaf))
+                        })
                         .map(|(leaf, current)| {
                             let key = format!("{source_id}.{leaf}");
-                            let choices = choices(leaf).map(|options| {
-                                options
-                                    .into_iter()
-                                    .map(|(value, label)| {
-                                        let label = if english {
-                                            english_choice(leaf, &value, &label)
-                                        } else {
-                                            label
-                                        };
-                                        (value, label)
-                                    })
-                                    .collect()
-                            });
+                            let choices = if leaf == "network_interface" {
+                                Some(network_interface_choices(config, interfaces))
+                            } else {
+                                choices(leaf).map(|options| {
+                                    options
+                                        .into_iter()
+                                        .map(|(value, label)| {
+                                            let label = if english {
+                                                english_choice(leaf, &value, &label)
+                                            } else {
+                                                label
+                                            };
+                                            (value, label)
+                                        })
+                                        .collect()
+                                })
+                            };
                             let kind = if leaf.ends_with("color") {
                                 FieldKind::Color
                             } else if current.is_boolean() {
@@ -60,6 +76,7 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
                                 FieldKind::Choice { options }
                             } else if leaf == "terminal_visible_columns"
                                 || leaf == "terminal_tone_columns"
+                                || leaf == "terminal_column_order"
                             {
                                 FieldKind::MultiChoice {
                                     options: QuoteColumn::ALL
@@ -96,7 +113,18 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
                                 } else {
                                     label(leaf).to_owned()
                                 },
-                                help: if english {
+                                help: if leaf == "network_interface" {
+                                    let base = if english {
+                                        english_help(leaf)
+                                    } else {
+                                        help(leaf)
+                                    };
+                                    interface_error
+                                        .map(|error| {
+                                            format!("{base} Interface enumeration failed: {error}")
+                                        })
+                                        .unwrap_or_else(|| base.to_owned())
+                                } else if english {
                                     english_help(leaf).to_owned()
                                 } else {
                                     help(leaf).to_owned()
@@ -109,6 +137,90 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
                         .collect()
                 })
                 .unwrap_or_default();
+            if style_section {
+                let widths = &config.appearance.terminal_column_widths;
+                for column in QuoteColumn::ALL {
+                    let id = column.id();
+                    let width = widths
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_else(|| default_terminal_width(column));
+                    fields.push(SettingField {
+                        key: format!("appearance.terminal_width_{id}"),
+                        label: if english {
+                            format!("{} column width", column_label(column, true))
+                        } else {
+                            format!("{}列宽", column_label(column, false))
+                        },
+                        help: if english {
+                            "4–60 characters; default shown when unset."
+                        } else {
+                            "范围 4–60 字符；未单独设置时采用推荐宽度。"
+                        }
+                        .into(),
+                        value: json!(width),
+                        kind: FieldKind::Number {
+                            min: 4.0,
+                            max: 60.0,
+                            step: 1.0,
+                        },
+                        enabled: true,
+                    });
+                }
+            }
+            if style_section && let Some(object) = value.get("chart").and_then(Value::as_object) {
+                for (leaf, current) in object {
+                    if !is_style_chart_field(leaf) {
+                        continue;
+                    }
+                    let kind = if leaf.ends_with("color") {
+                        FieldKind::Color
+                    } else if current.is_boolean() {
+                        FieldKind::Bool
+                    } else if let Some(options) = choices(leaf) {
+                        FieldKind::Choice {
+                            options: options
+                                .into_iter()
+                                .map(|(value, label)| {
+                                    let label = if english {
+                                        english_choice(leaf, &value, &label)
+                                    } else {
+                                        label
+                                    };
+                                    (value, label)
+                                })
+                                .collect(),
+                        }
+                    } else if leaf == "daily_kline_ma_periods" {
+                        FieldKind::MultiChoice {
+                            options: [5, 10, 20, 30, 60, 120, 250]
+                                .map(|n| (n.to_string(), format!("MA{n}")))
+                                .to_vec(),
+                        }
+                    } else if current.is_number() {
+                        let (min, max, step) = bounds(leaf);
+                        FieldKind::Number { min, max, step }
+                    } else {
+                        FieldKind::Text
+                    };
+                    fields.push(SettingField {
+                        key: format!("chart.{leaf}"),
+                        label: if english {
+                            english_label(leaf)
+                        } else {
+                            label(leaf).to_owned()
+                        },
+                        help: if english {
+                            english_help(leaf).to_owned()
+                        } else {
+                            help(leaf).to_owned()
+                        },
+                        value: current.clone(),
+                        kind,
+                        enabled: true,
+                    });
+                }
+            }
             SettingsSection {
                 id: id.to_string(),
                 title: if english {
@@ -123,6 +235,25 @@ pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
 }
 
 pub(crate) fn set_value(config: &mut Config, key: &str, mut value: Value) -> Result<(), String> {
+    if let Some(raw_id) = key.strip_prefix("appearance.terminal_width_") {
+        let id = raw_id.parse::<i32>().map_err(|_| "终端列 ID 无效")?;
+        if QuoteColumn::from_id(id).is_none() {
+            return Err("终端列 ID 无效".into());
+        }
+        let width = value
+            .as_i64()
+            .or_else(|| value.as_str()?.parse::<i64>().ok())
+            .ok_or("列宽必须是整数")?;
+        if !(4..=60).contains(&width) {
+            return Err("列宽范围为 4–60".into());
+        }
+        config
+            .appearance
+            .terminal_column_widths
+            .insert(id, width as i32);
+        config.normalize();
+        return Ok(());
+    }
     let (group, field) = key.split_once('.').ok_or("设置键格式无效")?;
     let mut document = serde_json::to_value(&*config).map_err(|e| e.to_string())?;
     let target = document
@@ -164,6 +295,40 @@ pub(crate) fn set_value(config: &mut Config, key: &str, mut value: Value) -> Res
     Ok(())
 }
 
+fn network_interface_choices(
+    config: &Config,
+    interfaces: &[crate::ports::NetworkInterfaceChoice],
+) -> Vec<(String, String)> {
+    let english = crate::presentation::resolved_language(&config.appearance.language) == "en_US";
+    let mut choices = vec![(
+        String::new(),
+        if english {
+            "System default"
+        } else {
+            "系统默认"
+        }
+        .into(),
+    )];
+    let mut seen = std::collections::BTreeSet::from([String::new()]);
+    for interface in interfaces {
+        if !interface.value.trim().is_empty() && seen.insert(interface.value.clone()) {
+            choices.push((interface.value.clone(), interface.label.clone()));
+        }
+    }
+    let selected = config.network.network_interface.trim();
+    if !selected.is_empty() && seen.insert(selected.to_owned()) {
+        choices.push((
+            selected.into(),
+            if crate::presentation::resolved_language(&config.appearance.language) == "en_US" {
+                format!("{selected} (currently unavailable)")
+            } else {
+                format!("{selected}（当前不可用）")
+            },
+        ));
+    }
+    choices
+}
+
 fn parse_color(text: &str) -> Result<Value, String> {
     let raw = text.trim().trim_start_matches('#');
     if !matches!(raw.len(), 6 | 8) {
@@ -178,13 +343,111 @@ fn parse_color(text: &str) -> Result<Value, String> {
     Ok(json!({"r":(rgba>>24) as u8,"g":(rgba>>16) as u8,"b":(rgba>>8) as u8,"a":rgba as u8}))
 }
 
+fn default_terminal_width(column: QuoteColumn) -> i32 {
+    match column {
+        QuoteColumn::Code => 10,
+        QuoteColumn::Name => 16,
+        QuoteColumn::Price => 12,
+        QuoteColumn::Pct => 12,
+        QuoteColumn::Change => 10,
+        QuoteColumn::Indicator => 10,
+        QuoteColumn::Cost => 10,
+        QuoteColumn::CostPct | QuoteColumn::BreakevenGain => 12,
+        QuoteColumn::RiseSpeed => 10,
+    }
+}
+
+fn is_style_chart_field(field: &str) -> bool {
+    matches!(
+        field,
+        "daily_kline_days"
+            | "daily_kline_ma_periods"
+            | "timeline_chart_fixed_range_enabled"
+            | "timeline_chart_candle_style"
+            | "timeline_chart_adjustment"
+            | "timeline_chart_bg_color"
+            | "timeline_chart_grid_color"
+            | "timeline_chart_price_line_color"
+            | "timeline_chart_avg_line_color"
+            | "timeline_chart_price_line_width"
+            | "timeline_chart_avg_line_width"
+            | "timeline_chart_text_color"
+            | "timeline_chart_up_color"
+            | "timeline_chart_down_color"
+    )
+}
+
 fn is_terminal_field(field: &str) -> bool {
     matches!(
         field,
-        "terminal_visible_columns"
+        "language"
+            | "simple_mode_enabled"
+            | "text_color"
+            | "up_color"
+            | "down_color"
+            | "flat_color"
+            | "terminal_visible_columns"
             | "terminal_column_order"
             | "terminal_column_widths"
             | "terminal_tone_columns"
+            | "terminal_show_header"
+            | "terminal_show_borders"
+            | "terminal_show_grid"
+            | "terminal_bold"
+            | "terminal_color_enabled"
+            | "terminal_disguise_enabled"
+            | "terminal_disguise_mode"
+    )
+}
+
+fn is_hidden_field(field: &str) -> bool {
+    matches!(
+        field,
+        "user_id"
+            | "token"
+            | "remember_token"
+            | "hotkey"
+            | "market_breadth_hotkey"
+            | "hover_reading_enabled"
+            | "hover_reading_delay_secs"
+            | "hover_reading_ui_mode"
+            | "hover_reading_transparent_background_enabled"
+            | "mouse_passthrough_enabled"
+            | "mouse_passthrough_activation_key"
+            | "global_right_click_close"
+            | "floating_window_double_click_stock_detail"
+            | "group_switch_hotkey_prefix"
+            | "privacy_hotkey"
+            | "peek_hotkey"
+            | "hot_rank_enabled"
+            | "hot_rank_flip_secs"
+            | "opacity"
+            | "startup_show_floating_window"
+            | "blink_reminder_enabled"
+            | "tray_tooltip_enabled"
+            | "floating_window_always_on_top"
+            | "transparent_background_enabled"
+            | "transparent_background_opacity"
+            | "floating_window_font_family"
+            | "floating_window_font_size"
+            | "floating_window_font_bold"
+            | "show_header"
+            | "show_grid"
+            | "grid_color"
+            | "bg_color"
+            | "cost_line_color"
+            | "visible_columns"
+            | "column_order"
+            | "column_max_widths"
+            | "column_widths"
+            | "floating_window_padding_px"
+            | "tray_icon_path"
+            | "window_rect"
+            | "market_breadth_window_rect"
+            | "chart_window_rect"
+            | "window_rect_display"
+            | "market_breadth_window_rect_display"
+            | "chart_window_rect_display"
     )
 }
 
@@ -238,6 +501,11 @@ fn choices(field: &str) -> Option<Vec<(String, String)>> {
             ("forward", "前复权"),
             ("none", "除权"),
             ("backward", "后复权"),
+        ],
+        "terminal_disguise_mode" => &[
+            ("blank", "空白"),
+            ("processes", "top/ps"),
+            ("simple", "简洁模式"),
         ],
         "hot_sector_sort_field" | "hot_concept_sort_field" => {
             &[("mainnetinflow", "主力净流入"), ("pct", "涨跌幅")]
@@ -299,9 +567,11 @@ fn help(field: &str) -> &'static str {
         "auto_check_updates" => "启动后自动检查更新；发现新版本会下载、安装并重启应用。",
         "visible_columns" => "JSON 对象的键为稳定列 ID 0–9，值为是否显示。",
         "terminal_visible_columns" => "选择终端行情表中显示的列；默认显示股票名称、价格、涨跌幅。",
-        "terminal_column_order" => "按稳定列 ID 输入 JSON 数组，决定终端行情表的列顺序。",
+        "terminal_column_order" => "勾选终端列及其顺序；取消后重新勾选会移到末尾。",
         "terminal_column_widths" => "终端列宽 JSON；缺省宽度按内容适配。",
         "terminal_tone_columns" => "选择按涨跌颜色显示的列；未选择的列使用终端默认文字色。",
+        "terminal_disguise_enabled" => "摸鱼伪装：以空白、top/ps 或简洁模式替换行情内容。",
+        "terminal_disguise_mode" => "选择伪装时显示的替代内容；按住空格可临时显示真实页面。",
         "column_order" => "按稳定列 ID 输入 JSON 数组，调整悬浮窗列顺序。",
         "column_max_widths" => "JSON 对象的键为列 ID，值 0 表示内容自适应。",
         "window_rect" | "market_breadth_window_rect" | "chart_window_rect" => {
@@ -354,10 +624,8 @@ fn label(field: &str) -> &str {
         "opacity" => "窗口透明度",
         "startup_show_floating_window" => "启动显示悬浮窗",
         "language" => "语言",
-        "simple_mode_enabled" => "简洁模式",
         "blink_reminder_enabled" => "价格变动闪烁",
         "tray_tooltip_enabled" => "托盘行情提示",
-        "floating_window_always_on_top" => "悬浮窗置顶",
         "transparent_background_enabled" => "透明背景",
         "transparent_background_opacity" => "背景透明度",
         "floating_window_font_family" => "悬浮窗字体",
@@ -367,25 +635,26 @@ fn label(field: &str) -> &str {
         "show_grid" => "显示行网格",
         "grid_color" => "网格颜色",
         "bg_color" => "背景颜色",
-        "text_color" => "文字颜色",
-        "cost_line_color" => "成本线颜色",
-        "up_color" => "上涨颜色（终端及悬浮窗）",
-        "down_color" => "下跌颜色（终端及悬浮窗）",
-        "flat_color" => "平盘颜色",
         "visible_columns" => "显示列",
         "column_order" => "列顺序",
         "column_max_widths" => "列最大宽度",
         "column_widths" => "保存的列宽",
+        "text_color" => "终端文字颜色",
+        "up_color" => "上涨颜色",
+        "down_color" => "下跌颜色",
+        "flat_color" => "平盘颜色",
+        "simple_mode_enabled" => "简洁显示模式",
         "terminal_visible_columns" => "终端显示列",
         "terminal_column_order" => "终端列顺序",
         "terminal_column_widths" => "终端列宽（JSON）",
         "terminal_tone_columns" => "终端涨跌颜色列",
-        "floating_window_padding_px" => "内边距",
-        "tray_icon_path" => "托盘图标",
-        "window_rect" => "悬浮窗位置",
-        "market_breadth_window_rect" => "大盘位置",
-        "chart_window_rect" => "图表位置与大小",
-        "hotkey" => "悬浮窗全局快捷键",
+        "terminal_show_header" => "显示表头",
+        "terminal_show_borders" => "显示边框",
+        "terminal_show_grid" => "显示网格",
+        "terminal_bold" => "粗体文字",
+        "terminal_color_enabled" => "启用终端颜色",
+        "terminal_disguise_enabled" => "摸鱼伪装",
+        "terminal_disguise_mode" => "伪装样式",
         "market_breadth_hotkey" => "大盘全局快捷键",
         "hover_reading_enabled" => "悬停阅读增强",
         "hover_reading_delay_secs" => "阅读增强等待（秒）",
@@ -444,10 +713,9 @@ fn english_section(id: &str) -> &str {
         "refresh" => "Refresh and trading hours",
         "network" => "Network and proxy",
         "tdx" => "TDX servers",
-        "appearance" => "Floating window appearance",
-        "terminal" => "Terminal display",
-        "interaction" => "Interaction and shortcuts",
+        "style" => "Style",
         "chart" => "Timeline and candles",
+        "interaction" => "Interaction and shortcuts",
         "watch" => "Watchlist and groups",
         "sync" => "GitHub Gist sync",
         "update" => "Updates",
@@ -462,9 +730,16 @@ fn english_label(field: &str) -> String {
         "daily_kline_ma_periods" => "Moving average periods".into(),
         "daily_kline_days" => "Visible candle count".into(),
         "terminal_visible_columns" => "Terminal visible columns".into(),
-        "terminal_column_order" => "Terminal column order (JSON)".into(),
+        "terminal_column_order" => "Terminal column order".into(),
         "terminal_column_widths" => "Terminal column widths (JSON)".into(),
         "terminal_tone_columns" => "Columns using change colors".into(),
+        "terminal_show_header" => "Show header".into(),
+        "terminal_show_borders" => "Show borders".into(),
+        "terminal_show_grid" => "Show grid".into(),
+        "terminal_bold" => "Bold text".into(),
+        "terminal_color_enabled" => "Enable terminal colors".into(),
+        "terminal_disguise_enabled" => "Disguise".into(),
+        "terminal_disguise_mode" => "Disguise style".into(),
         "timeline_chart_adjustment" => "K-line adjustment".into(),
         "timeline_chart_price_line_width" => "Timeline price line width (px)".into(),
         "timeline_chart_avg_line_width" => "Average line width (px)".into(),
@@ -527,6 +802,9 @@ fn english_choice(field: &str, value: &str, fallback: &str) -> String {
         ("timeline_chart_adjustment", "forward") => "Forward adjusted",
         ("timeline_chart_adjustment", "none") => "Ex-rights",
         ("timeline_chart_adjustment", "backward") => "Backward adjusted",
+        ("terminal_disguise_mode", "blank") => "Blank",
+        ("terminal_disguise_mode", "processes") => "top/ps",
+        ("terminal_disguise_mode", "simple") => "Simple mode",
         (_, "mainnetinflow") => "Main net inflow",
         (_, "pct") => "Change %",
         (_, "desc") => "Highest first",
@@ -545,21 +823,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opacity_fields_keep_numeric_schema_and_domain_bounds() {
+    fn terminal_settings_hide_desktop_only_fields_and_preserve_terminal_options() {
         let fields: Vec<_> = sections(&Config::default())
             .into_iter()
             .flat_map(|section| section.fields)
             .collect();
-        for (key, expected) in [
-            ("appearance.opacity", (0.2, 1., 0.05)),
-            ("appearance.transparent_background_opacity", (0., 100., 1.)),
-        ] {
-            let field = fields.iter().find(|field| field.key == key).unwrap();
-            let FieldKind::Number { min, max, step } = &field.kind else {
-                panic!("opacity schema must stay Number");
-            };
-            assert_eq!((*min, *max, *step), expected);
-        }
+        assert!(
+            !fields
+                .iter()
+                .any(|field| field.key.starts_with("interaction."))
+        );
+        assert!(!fields.iter().any(|field| field.key == "appearance.opacity"));
+        assert!(
+            !fields
+                .iter()
+                .any(|field| field.key == "appearance.window_rect")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.key == "appearance.language")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.key == "appearance.up_color")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.key == "appearance.terminal_width_1")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.key == "appearance.terminal_tone_columns")
+        );
     }
 
     #[test]
@@ -590,29 +889,106 @@ mod tests {
     }
 
     #[test]
-    fn terminal_settings_are_in_a_sibling_section() {
+    fn style_settings_are_grouped_and_chart_visual_fields_move_without_key_changes() {
         let sections = sections(&Config::default());
-        let appearance = sections
+        assert!(!sections.iter().any(|section| section.id == "appearance"));
+        assert!(!sections.iter().any(|section| section.id == "interaction"));
+        let style = sections
             .iter()
-            .find(|section| section.id == "appearance")
+            .find(|section| section.id == "style")
             .unwrap();
-        let terminal = sections
+        assert_eq!(style.title, "样式");
+        assert!(style.fields.iter().all(|field| {
+            field.key.starts_with("appearance.") || field.key.starts_with("chart.")
+        }));
+        for key in [
+            "appearance.language",
+            "appearance.terminal_visible_columns",
+            "appearance.terminal_show_header",
+            "appearance.terminal_show_borders",
+            "appearance.terminal_show_grid",
+            "appearance.terminal_bold",
+            "appearance.terminal_color_enabled",
+            "appearance.terminal_disguise_enabled",
+            "appearance.terminal_disguise_mode",
+            "chart.daily_kline_ma_periods",
+            "chart.timeline_chart_fixed_range_enabled",
+            "chart.timeline_chart_candle_style",
+            "chart.timeline_chart_adjustment",
+            "chart.timeline_chart_price_line_color",
+        ] {
+            assert!(style.fields.iter().any(|field| field.key == key), "{key}");
+        }
+        let chart = sections
             .iter()
-            .find(|section| section.id == "terminal")
+            .find(|section| section.id == "chart")
             .unwrap();
         assert!(
-            appearance
+            chart
                 .fields
                 .iter()
-                .all(|field| !is_terminal_field(field.key.rsplit('.').next().unwrap_or_default()))
+                .any(|field| { field.key == "chart.timeline_chart_hover_delay_ms" })
         );
-        assert_eq!(terminal.title, "终端显示");
+        assert!(!chart.fields.iter().any(|field| {
+            field.key == "chart.timeline_chart_adjustment"
+                || field.key == "chart.timeline_chart_price_line_color"
+        }));
+    }
+
+    #[test]
+    fn terminal_style_snapshot_is_typed_and_defaults_when_older_snapshots_omit_it() {
+        let default = crate::ui::TerminalStyle::default();
+        assert!(default.show_header && default.show_borders && default.color_enabled);
+        assert!(!default.show_grid && !default.bold && !default.disguise_enabled);
+        assert_eq!(
+            default.disguise_mode,
+            crate::ui::TerminalDisguiseMode::Blank
+        );
+
+        let mut value = serde_json::to_value(crate::ui::AppSnapshot::default()).unwrap();
+        value.as_object_mut().unwrap().remove("terminal_style");
+        let old_snapshot: crate::ui::AppSnapshot = serde_json::from_value(value).unwrap();
+        assert_eq!(old_snapshot.terminal_style, default);
+
+        let partial: crate::ui::TerminalStyle =
+            serde_json::from_value(json!({"show_grid": true})).unwrap();
+        assert!(partial.show_grid);
+        assert!(partial.show_header && partial.show_borders && partial.color_enabled);
+        assert_eq!(
+            serde_json::to_value(crate::ui::TerminalDisguiseMode::Processes).unwrap(),
+            json!("processes")
+        );
+    }
+
+    #[test]
+    fn network_choice_contains_default_discovered_and_stale_values_and_exposes_error() {
+        let mut config = Config::default();
+        config.network.network_interface = "removed0".into();
+        let interfaces = vec![crate::ports::NetworkInterfaceChoice {
+            value: "en0".into(),
+            label: "en0 · 192.0.2.1".into(),
+        }];
+        let sections = sections_with_network_interfaces(
+            &config,
+            &interfaces,
+            Some("system enumeration unavailable"),
+        );
+        let field = sections
+            .iter()
+            .flat_map(|section| &section.fields)
+            .find(|field| field.key == "network.network_interface")
+            .unwrap();
+        let FieldKind::Choice { options } = &field.kind else {
+            panic!("network interface must be a single-choice field");
+        };
+        assert_eq!(options[0], (String::new(), "系统默认".into()));
+        assert!(options.iter().any(|(value, _)| value == "en0"));
         assert!(
-            terminal
-                .fields
+            options
                 .iter()
-                .all(|field| field.key.starts_with("appearance.terminal_"))
+                .any(|(value, label)| { value == "removed0" && label.contains("当前不可用") })
         );
+        assert!(field.help.contains("system enumeration unavailable"));
     }
 
     #[test]
@@ -642,6 +1018,8 @@ mod tests {
         .unwrap();
         assert_eq!(config.appearance.terminal_visible_columns, vec![1, 2, 3, 9]);
         assert_eq!(config.appearance.terminal_column_widths[&1], 18);
+        set_value(&mut config, "appearance.terminal_width_1", json!(20)).unwrap();
+        assert_eq!(config.appearance.terminal_column_widths[&1], 20);
         set_value(
             &mut config,
             "appearance.terminal_tone_columns",

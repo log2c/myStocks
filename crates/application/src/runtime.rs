@@ -170,6 +170,7 @@ enum Event {
     Market(u64, ServiceResult<Box<MarketView>>),
     Constituents(u64, ServiceResult<ConstituentView>),
     Search(u64, ServiceResult<Vec<WatchEntry>>),
+    NetworkInterfaces(u64, ServiceResult<Vec<NetworkInterfaceChoice>>),
     Probe(u64, ServiceResult<Vec<RankedRow>>, ServiceResult<()>),
     TradingDay {
         generation: u64,
@@ -220,6 +221,7 @@ impl Event {
             Self::Market(_, result) => log_service_failure("market", result),
             Self::Constituents(_, result) => log_service_failure("constituents", result),
             Self::Search(_, result) => log_service_failure("search", result),
+            Self::NetworkInterfaces(_, result) => log_service_failure("network_interfaces", result),
             Self::Probe(_, result, restore) => {
                 log_service_failure("probe_servers", result);
                 log_service_failure("probe_restore_config", restore);
@@ -302,6 +304,9 @@ struct Runtime {
     search_generation: u64,
     constituent_generation: u64,
     probe_generation: u64,
+    network_interfaces_generation: u64,
+    network_interfaces: Vec<NetworkInterfaceChoice>,
+    network_interface_error: Option<String>,
     /// 当前测速的方向；None 表示空闲。用于让按钮显示对应状态。
     probe_extended: Option<bool>,
     chart_generation: u64,
@@ -409,6 +414,9 @@ impl Runtime {
             search_generation: 0,
             constituent_generation: 0,
             probe_generation: 0,
+            network_interfaces_generation: 0,
+            network_interfaces: Vec::new(),
+            network_interface_error: None,
             probe_extended: None,
             chart_generation: 0,
             hover_generation: 0,
@@ -535,8 +543,25 @@ impl Runtime {
         self.state.columns = presentation::columns(&self.config);
         self.state.terminal_columns = presentation::terminal_columns(&self.config);
         self.state.terminal_tone_columns = self.config.appearance.terminal_tone_columns.clone();
+        self.state.terminal_style = TerminalStyle {
+            show_header: self.config.appearance.terminal_show_header,
+            show_borders: self.config.appearance.terminal_show_borders,
+            show_grid: self.config.appearance.terminal_show_grid,
+            bold: self.config.appearance.terminal_bold,
+            color_enabled: self.config.appearance.terminal_color_enabled,
+            disguise_enabled: self.config.appearance.terminal_disguise_enabled,
+            disguise_mode: match self.config.appearance.terminal_disguise_mode.as_str() {
+                "processes" => TerminalDisguiseMode::Processes,
+                "simple" => TerminalDisguiseMode::Simple,
+                _ => TerminalDisguiseMode::Blank,
+            },
+        };
         self.state.floating_style = presentation::floating_style(&self.config);
-        self.state.committed_settings = settings::sections(&self.config);
+        self.state.committed_settings = settings::sections_with_network_interfaces(
+            &self.config,
+            &self.network_interfaces,
+            self.network_interface_error.as_deref(),
+        );
         self.state.floating_rect = presentation::rect(self.config.appearance.window_rect);
         self.state.floating_display = self.config.appearance.window_rect_display.clone();
         self.state.market_rect =
@@ -551,7 +576,11 @@ impl Runtime {
         self.state.chart.style = presentation::chart_style(&self.config);
         self.state.hover_chart.style = self.state.chart.style.clone();
         self.refresh_chart_names();
-        self.state.settings.sections = settings::sections(&self.draft);
+        self.state.settings.sections = settings::sections_with_network_interfaces(
+            &self.draft,
+            &self.network_interfaces,
+            self.network_interface_error.as_deref(),
+        );
         self.state.settings.alert_rules = self.draft.alert_rules.clone();
         self.state.alert_events = self.alerts.events().cloned().collect();
         self.state.alert_sequence = self.alerts.sequence();
@@ -699,6 +728,19 @@ impl Runtime {
         });
         self.dirty = true;
     }
+    fn refresh_network_interfaces(&mut self) {
+        self.network_interfaces_generation = self.network_interfaces_generation.wrapping_add(1);
+        let generation = self.network_interfaces_generation;
+        let services = self.services.clone();
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let result = services.network_interfaces().await;
+            let _ = events
+                .send(Event::NetworkInterfaces(generation, result))
+                .await;
+        });
+    }
+
     fn startup_network_editable(&self) -> bool {
         self.ever_loaded
             && !self.loaded
@@ -1352,6 +1394,7 @@ impl Runtime {
                 if visible && !self.state.visibility.settings {
                     self.settings_session = self.settings_session.wrapping_add(1);
                     self.reset_draft();
+                    self.refresh_network_interfaces();
                 }
                 if !visible && self.state.visibility.settings {
                     self.closing_settings = true;
@@ -2773,6 +2816,9 @@ impl Runtime {
                         };
                     }
                     self.ever_loaded = true;
+                    if self.state.visibility.settings {
+                        self.refresh_network_interfaces();
+                    }
                     self.state.status = loaded.notices.join("；");
                     self.refresh_quote_items();
                     if let Ok(modified) = modified {
@@ -2992,6 +3038,21 @@ impl Runtime {
                         self.state.settings.search_error = Some(error.message);
                     }
                 }
+            }
+            Event::NetworkInterfaces(generation, result)
+                if generation == self.network_interfaces_generation =>
+            {
+                match result {
+                    Ok(interfaces) => {
+                        self.network_interfaces = interfaces;
+                        self.network_interface_error = None;
+                    }
+                    Err(error) => {
+                        self.network_interfaces.clear();
+                        self.network_interface_error = Some(error.message);
+                    }
+                }
+                self.dirty = true;
             }
             Event::Probe(generation, result, restore) if generation == self.probe_generation => {
                 self.probe_pending = false;

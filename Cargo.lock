@@ -1100,6 +1100,7 @@ version = "1.0.1-beta.10"
 dependencies = [
  "crossterm",
  "mystocks-application",
+ "mystocks-domain",
  "ratatui",
  "serde_json",
 ]

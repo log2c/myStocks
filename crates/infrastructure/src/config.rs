@@ -110,8 +110,12 @@ impl ConfigStore {
         let bytes = read_optional(&self.path)?;
         let doc =
             parse_config(bytes.as_deref().unwrap_or_default()).map_err(|e| self.corrupt(e))?;
-        let missing = bytes.is_none() || doc.watch_indexes.is_none();
-        let source = doc.watch_indexes.unwrap_or_else(default_indexes);
+        let missing = bytes.is_none();
+        let source = match doc.watch_indexes {
+            Some(items) => items,
+            None if missing => default_indexes(),
+            None => Vec::new(),
+        };
         let (items, hidden): (Vec<_>, Vec<_>) = source
             .into_iter()
             .partition(|i| i.security.is_supported() && i.security.is_predefined_index());
@@ -188,8 +192,7 @@ fn default_indexes() -> Vec<WatchItem> {
     [
         ("tdx:main:1:000001", "上证指数"),
         ("tdx:main:0:399006", "创业板指"),
-        ("1.000680", "科创综指"),
-        ("tdx:ex:27:HZ5017", "恒生科技指数"),
+        ("tdx:main:1:000688", "科创50"),
     ]
     .into_iter()
     .filter_map(|(code, name)| {
@@ -222,6 +225,37 @@ mod tests {
         let text = fs::read_to_string(store.path()).unwrap();
         assert!(text.contains("[config."));
     }
+    #[test]
+    fn first_run_indexes_are_seeded_only_when_the_config_file_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let store = ConfigStore::new(&path);
+
+        let initial = store.load_watch_indexes().unwrap();
+        assert!(initial.missing);
+        assert_eq!(
+            initial
+                .items
+                .iter()
+                .map(|item| (item.security.canonical(), item.name.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("tdx:main:1:000001".into(), "上证指数"),
+                ("tdx:main:0:399006".into(), "创业板指"),
+                ("tdx:main:1:000688".into(), "科创50"),
+            ]
+        );
+
+        store.save(&Config::default()).unwrap();
+        let existing_without_indexes = store.load_watch_indexes().unwrap();
+        assert!(!existing_without_indexes.missing);
+        assert!(existing_without_indexes.items.is_empty());
+
+        store.save_watch_indexes(&[]).unwrap();
+        let explicitly_empty = store.load_watch_indexes().unwrap();
+        assert!(explicitly_empty.items.is_empty());
+    }
+
     #[test]
     fn rejects_ini_without_compatibility_and_preserves_corrupt_file() {
         let dir = tempfile::tempdir().unwrap();

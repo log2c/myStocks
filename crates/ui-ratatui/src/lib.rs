@@ -6,29 +6,32 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use mystocks_application::ui::{
-    AppSnapshot, ChartPeriod, FieldKind, FloatingStyle, QuoteRow, SettingField, Tone, UiBridge,
-    UiCommand, WatchMutation,
+    AppSnapshot, ChartPeriod, FieldKind, FloatingStyle, QuoteRow, SettingField,
+    TerminalDisguiseMode, Tone, UiBridge, UiCommand, WatchMutation,
 };
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
-    symbols,
     text::{Line, Span},
-    widgets::{
-        Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph, Row, Table,
-        canvas::{Canvas, Line as CanvasLine, Rectangle},
-    },
+    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
 };
 use serde_json::{Value, json};
-use std::{io, time::Duration};
+use std::{
+    io,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+mod market;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
     Quotes,
     Market,
+    Constituents,
     Settings,
     Watchlist,
     Indexes,
@@ -76,6 +79,139 @@ impl CandleViewport {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditorBuffer {
+    text: String,
+    cursor: usize,
+    error: Option<String>,
+}
+
+impl Default for EditorBuffer {
+    fn default() -> Self {
+        String::new().into()
+    }
+}
+
+impl From<String> for EditorBuffer {
+    fn from(text: String) -> Self {
+        Self {
+            cursor: text.len(),
+            text,
+            error: None,
+        }
+    }
+}
+
+impl From<&str> for EditorBuffer {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl EditorBuffer {
+    fn insert(&mut self, character: char) {
+        self.text.insert(self.cursor, character);
+        self.cursor += character.len_utf8();
+        self.error = None;
+    }
+
+    fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let previous = self.text[..self.cursor]
+            .char_indices()
+            .last()
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        self.text.drain(previous..self.cursor);
+        self.cursor = previous;
+        self.error = None;
+    }
+
+    fn delete(&mut self) {
+        if self.cursor >= self.text.len() {
+            return;
+        }
+        let next = self.text[self.cursor..]
+            .char_indices()
+            .nth(1)
+            .map(|(index, _)| self.cursor + index)
+            .unwrap_or(self.text.len());
+        self.text.drain(self.cursor..next);
+        self.error = None;
+    }
+
+    fn move_left(&mut self) {
+        if self.cursor > 0 {
+            self.cursor = self.text[..self.cursor]
+                .char_indices()
+                .last()
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+        }
+    }
+
+    fn move_right(&mut self) {
+        if self.cursor < self.text.len() {
+            self.cursor += self.text[self.cursor..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(0);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FunctionMenuItem {
+    key: &'static str,
+    label: &'static str,
+}
+
+const FUNCTION_MENU: [FunctionMenuItem; 10] = [
+    FunctionMenuItem {
+        key: "F1",
+        label: "行情",
+    },
+    FunctionMenuItem {
+        key: "F2",
+        label: "设置",
+    },
+    FunctionMenuItem {
+        key: "F3",
+        label: "市场",
+    },
+    FunctionMenuItem {
+        key: "F4",
+        label: "自选",
+    },
+    FunctionMenuItem {
+        key: "F5",
+        label: "分组",
+    },
+    FunctionMenuItem {
+        key: "F6",
+        label: "提醒",
+    },
+    FunctionMenuItem {
+        key: "F7",
+        label: "更新",
+    },
+    FunctionMenuItem {
+        key: "F8",
+        label: "同步",
+    },
+    FunctionMenuItem {
+        key: "F9",
+        label: "诊断",
+    },
+    FunctionMenuItem {
+        key: "F10",
+        label: "指数",
+    },
+];
+
 struct TerminalSession;
 
 impl TerminalSession {
@@ -104,26 +240,63 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
     let mut page = initial_page;
     let mut selected = 0usize;
     let mut section = 0usize;
-    let mut editing: Option<String> = None;
+    let mut editing: Option<EditorBuffer> = None;
+    let mut option_focus = option_focus_for(&snapshot, page, section, selected);
+    let mut temporary_reveal_until: Option<Instant> = None;
+    let mut process_lines = Vec::new();
+    let mut next_process_refresh = Instant::now();
     let mut candle_view = CandleViewport {
         start: usize::MAX,
         count: 60,
     };
+    let mut market_state = market::MarketState::default();
+    let mut constituent_state = market::ConstituentState::default();
+    let menu_visible_until = Instant::now() + Duration::from_secs(8);
+    let shell_prompt = disguise_prompt();
 
     loop {
+        if temporary_reveal_until.is_some_and(|until| Instant::now() >= until) {
+            temporary_reveal_until = None;
+        }
+        if snapshot.terminal_style.disguise_enabled
+            && snapshot.terminal_style.disguise_mode == TerminalDisguiseMode::Processes
+            && Instant::now() >= next_process_refresh
+        {
+            process_lines = system_process_lines();
+            next_process_refresh = Instant::now() + Duration::from_secs(2);
+        }
         terminal.draw(|frame| {
-            draw(
-                frame,
-                &snapshot,
-                page,
-                selected,
-                section,
-                editing.as_deref(),
-                candle_view,
-            )
+            if snapshot.terminal_style.disguise_enabled && temporary_reveal_until.is_none() {
+                draw_disguise(frame, &snapshot, &process_lines, &shell_prompt);
+            } else {
+                draw(
+                    frame,
+                    &snapshot,
+                    page,
+                    selected,
+                    section,
+                    editing.as_ref(),
+                    option_focus,
+                    candle_view,
+                    Instant::now() < menu_visible_until,
+                    &mut market_state,
+                    &mut constituent_state,
+                )
+            }
         })?;
         if event::poll(Duration::from_millis(100))? {
             match event::read()? {
+                Event::Key(key)
+                    if snapshot.terminal_style.disguise_enabled
+                        && key.code == KeyCode::Char(' ') =>
+                {
+                    match key.kind {
+                        KeyEventKind::Release => temporary_reveal_until = None,
+                        KeyEventKind::Press | KeyEventKind::Repeat => {
+                            temporary_reveal_until = Some(Instant::now() + Duration::from_secs(10));
+                        }
+                    }
+                }
                 Event::Key(key)
                     if key.kind == KeyEventKind::Press
                         && handle_key(
@@ -135,7 +308,10 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                             &mut selected,
                             &mut section,
                             &mut editing,
+                            &mut option_focus,
                             &mut candle_view,
+                            &mut market_state,
+                            &mut constituent_state,
                         ) =>
                 {
                     break;
@@ -173,71 +349,130 @@ fn handle_key(
     page: &mut Page,
     selected: &mut usize,
     section: &mut usize,
-    editing: &mut Option<String>,
+    editing: &mut Option<EditorBuffer>,
+    option_focus: &mut usize,
     candle_view: &mut CandleViewport,
+    market_state: &mut market::MarketState,
+    constituent_state: &mut market::ConstituentState,
 ) -> bool {
     if let Some(buffer) = editing.as_mut() {
         match key {
             KeyCode::Esc => *editing = None,
-            KeyCode::Enter => {
-                match *page {
-                    Page::Settings => {
-                        if let Some(field) = snapshot
-                            .settings
-                            .sections
-                            .get(*section)
-                            .and_then(|s| s.fields.get(*selected))
-                            && let Ok(value) = setting_value(field, buffer)
-                        {
-                            let _ = bridge.send(UiCommand::SetSetting {
-                                key: field.key.clone(),
-                                value,
-                            });
+            KeyCode::Left => buffer.move_left(),
+            KeyCode::Right => buffer.move_right(),
+            KeyCode::Home => buffer.cursor = 0,
+            KeyCode::End => buffer.cursor = buffer.text.len(),
+            KeyCode::Delete => buffer.delete(),
+            KeyCode::Backspace => buffer.backspace(),
+            KeyCode::Enter => match *page {
+                Page::Settings => {
+                    if let Some(field) = snapshot
+                        .settings
+                        .sections
+                        .get(*section)
+                        .and_then(|s| s.fields.get(*selected))
+                    {
+                        match setting_value(field, &buffer.text) {
+                            Ok(value) => {
+                                if bridge
+                                    .send(UiCommand::SetSetting {
+                                        key: field.key.clone(),
+                                        value,
+                                    })
+                                    .is_ok()
+                                {
+                                    *editing = None;
+                                }
+                            }
+                            Err(error) => buffer.error = Some(error),
                         }
                     }
-                    Page::Diagnostics => {
-                        let path = buffer.trim().trim_matches('"');
-                        if path.is_empty() {
-                            return false;
-                        }
-                        if bridge
-                            .send(UiCommand::ImportLegacyWatchlist { path: path.into() })
-                            .is_err()
-                        {
-                            return false;
-                        }
-                    }
-                    Page::Watchlist => {
-                        let _ = bridge.send(UiCommand::Search(buffer.clone()));
-                    }
-                    Page::Groups => {
-                        let mut groups = snapshot.settings.groups.clone();
-                        groups.push(mystocks_application::ui::GroupView {
-                            name: buffer.clone(),
-                            ..Default::default()
-                        });
-                        let all_position =
-                            groups.iter().position(|group| group.is_all).unwrap_or(0);
-                        let _ =
-                            bridge.send(UiCommand::MutateWatchlist(WatchMutation::SaveGroups {
-                                groups,
-                                all_position,
-                                ungrouped_only: true,
-                            }));
-                    }
-                    _ => {}
                 }
-                *editing = None;
-            }
-            KeyCode::Backspace => {
-                buffer.pop();
-            }
+                Page::Diagnostics => {
+                    let path = buffer.text.trim().trim_matches('"');
+                    if path.is_empty() {
+                        return false;
+                    }
+                    if bridge
+                        .send(UiCommand::ImportLegacyWatchlist { path: path.into() })
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    *editing = None;
+                }
+                Page::Watchlist => {
+                    let _ = bridge.send(UiCommand::Search(buffer.text.clone()));
+                    *editing = None;
+                }
+                Page::Groups => {
+                    let mut groups = snapshot.settings.groups.clone();
+                    groups.push(mystocks_application::ui::GroupView {
+                        name: buffer.text.clone(),
+                        ..Default::default()
+                    });
+                    let all_position = groups.iter().position(|group| group.is_all).unwrap_or(0);
+                    let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::SaveGroups {
+                        groups,
+                        all_position,
+                        ungrouped_only: true,
+                    }));
+                    *editing = None;
+                }
+                _ => *editing = None,
+            },
             KeyCode::Char(character) if !modifiers.contains(KeyModifiers::CONTROL) => {
-                buffer.push(character)
+                buffer.insert(character)
             }
             _ => {}
         }
         return false;
+    }
+    if *page == Page::Market {
+        if let Some(navigation) = market::handle_key(key, modifiers, snapshot, bridge, market_state)
+        {
+            *page = match navigation {
+                market::Navigation::Chart => Page::Chart,
+                market::Navigation::Constituents => Page::Constituents,
+            };
+            *selected = 0;
+            return false;
+        }
+        if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
+            switch_page(bridge, *page, Page::Quotes, selected);
+            *page = Page::Quotes;
+            return false;
+        }
+        if matches!(key, KeyCode::F(1..=10))
+            || (modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(key, KeyCode::Char('q' | 'c')))
+        {
+            // Fall through to shared page switches or the global quit shortcut.
+        } else {
+            return false;
+        }
+    }
+    if *page == Page::Constituents {
+        if let Some(navigation) =
+            market::handle_constituents_key(key, modifiers, snapshot, bridge, constituent_state)
+        {
+            if navigation == market::Navigation::Chart {
+                *page = Page::Chart;
+                *selected = 0;
+            }
+            return false;
+        }
+        if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
+            *page = Page::Market;
+            *selected = 0;
+            return false;
+        }
+        if !(matches!(key, KeyCode::F(1..=10))
+            || (modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(key, KeyCode::Char('q' | 'c'))))
+        {
+            return false;
+        }
     }
     match key {
         KeyCode::Char('q') | KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
@@ -354,6 +589,11 @@ fn handle_key(
             *page = Page::Indexes;
             false
         }
+        KeyCode::Char('i') if *page == Page::Quotes => {
+            switch_page(bridge, *page, Page::Indexes, selected);
+            *page = Page::Indexes;
+            false
+        }
         KeyCode::Char(' ') if *page == Page::Indexes => {
             let mut codes: Vec<String> = snapshot
                 .settings
@@ -376,25 +616,34 @@ fn handle_key(
             false
         }
         KeyCode::Char('/') if *page == Page::Watchlist => {
-            *editing = Some(String::new());
+            *editing = Some(EditorBuffer::default());
             false
         }
         KeyCode::Char('a') if *page == Page::Watchlist => {
-            if let Some(item) = snapshot.settings.search_results.get(*selected) {
+            if *selected < snapshot.settings.search_results.len()
+                && let Some(item) = snapshot.settings.search_results.get(*selected)
+            {
                 let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::Add(item.clone())));
             }
             false
         }
         KeyCode::Char('x') if *page == Page::Watchlist => {
-            if let Some(item) = snapshot.settings.watchlist.get(*selected) {
+            let index = selected.saturating_sub(snapshot.settings.search_results.len());
+            if *selected >= snapshot.settings.search_results.len()
+                && let Some(item) = snapshot.settings.watchlist.get(index)
+            {
                 let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::Remove(
                     item.code.clone(),
                 )));
+                *selected = snapshot.settings.search_results.len()
+                    + index
+                        .saturating_sub(1)
+                        .min(snapshot.settings.watchlist.len().saturating_sub(2));
             }
             false
         }
         KeyCode::Char('n') if *page == Page::Groups => {
-            *editing = Some(String::new());
+            *editing = Some(EditorBuffer::default());
             false
         }
         KeyCode::Char('x') if *page == Page::Groups => {
@@ -458,7 +707,7 @@ fn handle_key(
             false
         }
         KeyCode::Char('i') if *page == Page::Diagnostics => {
-            *editing = Some(String::new());
+            *editing = Some(EditorBuffer::default());
             false
         }
         KeyCode::Char('e') if *page == Page::Diagnostics => {
@@ -492,6 +741,7 @@ fn handle_key(
         KeyCode::Tab if *page == Page::Settings => {
             *section = (*section + 1) % snapshot.settings.sections.len().max(1);
             *selected = 0;
+            *option_focus = option_focus_for(snapshot, *page, *section, *selected);
             false
         }
         KeyCode::BackTab if *page == Page::Settings => {
@@ -499,6 +749,7 @@ fn handle_key(
                 .checked_sub(1)
                 .unwrap_or_else(|| snapshot.settings.sections.len().saturating_sub(1));
             *selected = 0;
+            *option_focus = option_focus_for(snapshot, *page, *section, *selected);
             false
         }
         KeyCode::Char('s') if *page == Page::Watchlist => {
@@ -520,13 +771,75 @@ fn handle_key(
             let _ = bridge.send(UiCommand::ClearAlertEvents);
             false
         }
+        KeyCode::Char('+') | KeyCode::Char('=') if *page == Page::Settings => {
+            adjust_selected_number(snapshot, bridge, *section, *selected, 1.0);
+            false
+        }
+        KeyCode::Char('-') if *page == Page::Settings => {
+            adjust_selected_number(snapshot, bridge, *section, *selected, -1.0);
+            false
+        }
+        KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if *page == Page::Settings => {
+            if let Some(field) = snapshot
+                .settings
+                .sections
+                .get(*section)
+                .and_then(|s| s.fields.get(*selected))
+                && field.enabled
+            {
+                match &field.kind {
+                    FieldKind::MultiChoice { options } if !options.is_empty() => {
+                        if key == KeyCode::Left {
+                            *option_focus = option_focus.saturating_sub(1);
+                        } else if key == KeyCode::Right {
+                            *option_focus = (*option_focus + 1).min(options.len() - 1);
+                        } else {
+                            toggle_multi_choice(field, *option_focus, bridge);
+                        }
+                    }
+                    FieldKind::Choice { options } if !options.is_empty() => {
+                        if key == KeyCode::Left {
+                            *option_focus = option_focus.saturating_sub(1);
+                        } else if key == KeyCode::Right {
+                            *option_focus = (*option_focus + 1).min(options.len() - 1);
+                        } else if let Some((value, _)) = options.get(*option_focus % options.len())
+                        {
+                            let _ = bridge.send(UiCommand::SetSetting {
+                                key: field.key.clone(),
+                                value: json!(value),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        KeyCode::Char(' ') if *page == Page::Settings => {
+            if let Some(field) = snapshot
+                .settings
+                .sections
+                .get(*section)
+                .and_then(|s| s.fields.get(*selected))
+                && field.enabled
+                && matches!(field.kind, FieldKind::Bool)
+            {
+                let _ = bridge.send(UiCommand::SetSetting {
+                    key: field.key.clone(),
+                    value: json!(!field.value.as_bool().unwrap_or(false)),
+                });
+            }
+            false
+        }
         KeyCode::Down | KeyCode::Char('j') => {
             let count = page_item_count(snapshot, *page, *section);
             *selected = selected.saturating_add(1).min(count.saturating_sub(1));
+            *option_focus = option_focus_for(snapshot, *page, *section, *selected);
             false
         }
         KeyCode::Up | KeyCode::Char('k') => {
             *selected = selected.saturating_sub(1);
+            *option_focus = option_focus_for(snapshot, *page, *section, *selected);
             false
         }
         KeyCode::Char('t') if *page == Page::Chart => set_period(bridge, ChartPeriod::Timeline),
@@ -534,7 +847,15 @@ fn handle_key(
         KeyCode::Char('d') if *page == Page::Chart => set_period(bridge, ChartPeriod::Day),
         KeyCode::Char('w') if *page == Page::Chart => set_period(bridge, ChartPeriod::Week),
         KeyCode::Char('m') if *page == Page::Chart => set_period(bridge, ChartPeriod::Month),
-        KeyCode::Enter => activate_selected(snapshot, bridge, page, selected, *section, editing),
+        KeyCode::Enter => activate_selected(
+            snapshot,
+            bridge,
+            page,
+            selected,
+            *section,
+            editing,
+            option_focus,
+        ),
         _ => false,
     }
 }
@@ -585,15 +906,14 @@ fn page_item_count(snapshot: &AppSnapshot, page: Page, section: usize) -> usize 
             .sections
             .get(section)
             .map_or(0, |s| s.fields.len()),
-        Page::Watchlist => snapshot.settings.watchlist.len(),
+        Page::Watchlist => {
+            snapshot.settings.search_results.len() + snapshot.settings.watchlist.len()
+        }
         Page::Indexes => snapshot.settings.available_indexes.len(),
         Page::Groups => snapshot.settings.groups.len(),
         Page::Alerts => snapshot.settings.alert_rules.len(),
-        Page::Market => snapshot
-            .market
-            .sectors
-            .len()
-            .max(snapshot.market.concepts.len()),
+        Page::Market => 0,
+        Page::Constituents => snapshot.constituents.rows.len(),
         Page::Update | Page::Diagnostics | Page::Sync | Page::Chart => 0,
     }
 }
@@ -604,7 +924,8 @@ fn activate_selected(
     page: &mut Page,
     selected: &usize,
     section: usize,
-    editing: &mut Option<String>,
+    editing: &mut Option<EditorBuffer>,
+    option_focus: &mut usize,
 ) -> bool {
     match *page {
         Page::Quotes => {
@@ -618,12 +939,20 @@ fn activate_selected(
                 *page = Page::Chart;
             }
         }
+        Page::Watchlist => {
+            if *selected < snapshot.settings.search_results.len()
+                && let Some(item) = snapshot.settings.search_results.get(*selected)
+            {
+                let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::Add(item.clone())));
+            }
+        }
         Page::Settings => {
             if let Some(field) = snapshot
                 .settings
                 .sections
                 .get(section)
                 .and_then(|s| s.fields.get(*selected))
+                && field.enabled
             {
                 match &field.kind {
                     FieldKind::Bool => {
@@ -634,12 +963,10 @@ fn activate_selected(
                     }
                     FieldKind::Choice { options } => {
                         if !options.is_empty() {
-                            let current = field.value.as_str().unwrap_or_default();
-                            let index = options
-                                .iter()
-                                .position(|(value, _)| value == current)
-                                .unwrap_or(0);
-                            let value = &options[(index + 1) % options.len()].0;
+                            let value = options
+                                .get(*option_focus % options.len())
+                                .map(|(value, _)| value.clone())
+                                .unwrap_or_default();
                             let _ = bridge.send(UiCommand::SetSetting {
                                 key: field.key.clone(),
                                 value: json!(value),
@@ -647,7 +974,8 @@ fn activate_selected(
                         }
                     }
                     FieldKind::MultiChoice { options } => {
-                        if let Some((value, _)) = options.first() {
+                        if let Some((value, _)) = options.get(*option_focus % options.len().max(1))
+                        {
                             let mut values = field.value.as_array().cloned().unwrap_or_default();
                             let candidate = value
                                 .parse::<i64>()
@@ -665,26 +993,106 @@ fn activate_selected(
                         }
                     }
                     _ => {
-                        *editing = Some(
+                        let text = if matches!(field.kind, FieldKind::Color) {
+                            color_hex(&field.value).unwrap_or_default()
+                        } else {
                             field
                                 .value
                                 .as_str()
                                 .map(str::to_owned)
-                                .unwrap_or_else(|| field.value.to_string()),
-                        )
+                                .unwrap_or_else(|| field.value.to_string())
+                        };
+                        *editing = Some(text.into());
                     }
                 }
             }
         }
-        Page::Market => {
-            *page = Page::Quotes;
-        }
+        Page::Market | Page::Constituents => {}
         Page::Update => {
             let _ = bridge.send(UiCommand::DownloadUpdate { accelerated: false });
         }
         _ => {}
     }
     false
+}
+
+fn option_focus_for(snapshot: &AppSnapshot, page: Page, section: usize, selected: usize) -> usize {
+    if page != Page::Settings {
+        return 0;
+    }
+    let Some(field) = snapshot
+        .settings
+        .sections
+        .get(section)
+        .and_then(|section| section.fields.get(selected))
+    else {
+        return 0;
+    };
+    if let FieldKind::Choice { options } = &field.kind {
+        let current = field.value.as_str().unwrap_or_default();
+        return options
+            .iter()
+            .position(|(value, _)| value == current)
+            .unwrap_or(0);
+    }
+    0
+}
+
+fn adjust_selected_number(
+    snapshot: &AppSnapshot,
+    bridge: &UiBridge,
+    section: usize,
+    selected: usize,
+    direction: f64,
+) {
+    if let Some(field) = snapshot
+        .settings
+        .sections
+        .get(section)
+        .and_then(|section| section.fields.get(selected))
+        && field.enabled
+        && let FieldKind::Number { min, max, step } = &field.kind
+        && let Some(current) = field.value.as_f64()
+    {
+        let value = (current + direction * step).clamp(*min, *max);
+        let value = if field.value.is_i64() || field.value.is_u64() {
+            json!(value.round() as i64)
+        } else {
+            json!(value)
+        };
+        let _ = bridge.send(UiCommand::SetSetting {
+            key: field.key.clone(),
+            value,
+        });
+    }
+}
+
+fn toggle_multi_choice(field: &SettingField, focus: usize, bridge: &UiBridge) {
+    if let FieldKind::MultiChoice { options } = &field.kind
+        && let Some((value, _)) = options.get(focus)
+    {
+        let mut values = field.value.as_array().cloned().unwrap_or_default();
+        let candidate = value
+            .parse::<i64>()
+            .map(|n| json!(n))
+            .unwrap_or_else(|_| json!(value));
+        if values.contains(&candidate) {
+            values.retain(|v| v != &candidate);
+        } else {
+            values.push(candidate);
+        }
+        let _ = bridge.send(UiCommand::SetSetting {
+            key: field.key.clone(),
+            value: Value::Array(values),
+        });
+    }
+}
+
+fn color_hex(value: &Value) -> Option<String> {
+    let r = value.get("r")?.as_u64()?;
+    let g = value.get("g")?.as_u64()?;
+    let b = value.get("b")?.as_u64()?;
+    Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
 
 fn setting_value(field: &SettingField, text: &str) -> Result<Value, String> {
@@ -702,34 +1110,80 @@ fn setting_value(field: &SettingField, text: &str) -> Result<Value, String> {
                     .map_err(|_| "请输入数字".into())
             }
         }
-        FieldKind::Secret | FieldKind::Text => Ok(json!(text)),
+        FieldKind::Text | FieldKind::Secret => Ok(json!(text)),
         FieldKind::Color => Ok(json!(text)),
         _ => Err("此设置类型不能文本编辑".into()),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     frame: &mut Frame<'_>,
     snapshot: &AppSnapshot,
     page: Page,
     selected: usize,
     section: usize,
-    editing: Option<&str>,
+    editing: Option<&EditorBuffer>,
+    option_focus: usize,
     candle_view: CandleViewport,
+    show_function_menu: bool,
+    market_state: &mut market::MarketState,
+    constituent_state: &mut market::ConstituentState,
 ) {
     let area = frame.area();
+    let show_function_menu = show_function_menu && area.height > 0;
+    let content = Rect {
+        height: area.height.saturating_sub(u16::from(show_function_menu)),
+        ..area
+    };
     match page {
-        Page::Quotes => draw_quotes(frame, area, snapshot, selected),
-        Page::Chart => draw_chart(frame, area, snapshot, candle_view),
-        Page::Settings => draw_settings(frame, area, snapshot, selected, section, editing),
-        Page::Market => draw_market(frame, area, snapshot, selected),
-        Page::Watchlist => draw_watchlist(frame, area, snapshot, selected),
-        Page::Indexes => draw_indexes(frame, area, snapshot, selected),
-        Page::Groups => draw_groups(frame, area, snapshot, selected),
-        Page::Alerts => draw_alerts(frame, area, snapshot, selected),
-        Page::Sync => draw_sync(frame, area, snapshot),
-        Page::Update => draw_update(frame, area, snapshot),
-        Page::Diagnostics => draw_diagnostics(frame, area, snapshot, editing),
+        Page::Quotes => draw_quotes(frame, content, snapshot, selected),
+        Page::Chart => draw_chart(frame, content, snapshot, candle_view),
+        Page::Settings => draw_settings(
+            frame,
+            content,
+            snapshot,
+            selected,
+            section,
+            editing,
+            option_focus,
+        ),
+        Page::Market => market::draw_with_styles(
+            frame,
+            content,
+            snapshot,
+            market_state,
+            market_styles(snapshot),
+        ),
+        Page::Constituents => market::draw_constituents_with_styles(
+            frame,
+            content,
+            snapshot,
+            constituent_state,
+            market_styles(snapshot),
+        ),
+        Page::Watchlist => draw_watchlist(frame, content, snapshot, selected, editing),
+        Page::Indexes => draw_indexes(frame, content, snapshot, selected),
+        Page::Groups => draw_groups(frame, content, snapshot, selected),
+        Page::Alerts => draw_alerts(frame, content, snapshot, selected),
+        Page::Sync => draw_sync(frame, content, snapshot),
+        Page::Update => draw_update(frame, content, snapshot),
+        Page::Diagnostics => draw_diagnostics(frame, content, snapshot, editing),
+    }
+    if show_function_menu {
+        draw_function_menu(frame, area, page);
+    }
+    if !snapshot.terminal_style.show_borders {
+        remove_border_glyphs(frame);
+    }
+}
+
+fn remove_border_glyphs(frame: &mut Frame<'_>) {
+    let border_symbols = ["┌", "┐", "└", "┘", "├", "┤", "┬", "┴", "┼", "│", "─"];
+    for cell in &mut frame.buffer_mut().content {
+        if border_symbols.contains(&cell.symbol()) {
+            cell.set_symbol(" ");
+        }
     }
 }
 
@@ -739,7 +1193,8 @@ fn draw_settings(
     snapshot: &AppSnapshot,
     selected: usize,
     section_index: usize,
-    editing: Option<&str>,
+    editing: Option<&EditorBuffer>,
+    option_focus: usize,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -774,39 +1229,122 @@ fn draw_settings(
     let fields = section.map(|s| s.fields.as_slice()).unwrap_or_default();
     let rows = fields.iter().enumerate().map(|(index, field)| {
         let marker = if index == selected { "›" } else { " " };
-        let value = editing
-            .filter(|_| index == selected)
-            .map(|text| format!("{text}_"))
-            .unwrap_or_else(|| setting_display_value(field));
-        let style = if index == selected {
+        let value = if index == selected {
+            editing
+                .map(|editor| editor_display(editor, field))
+                .unwrap_or_else(|| setting_display_value(field, option_focus))
+        } else {
+            setting_display_value(field, 0)
+        };
+        let state = if index == selected {
             Style::default().add_modifier(Modifier::REVERSED)
+        } else if !field.enabled {
+            Style::default().fg(Color::DarkGray)
         } else {
             Style::default()
         };
-        Row::new(vec![format!("{marker} {}", field.label), value]).style(style)
+        Row::new(vec![format!("{marker} {}", field.label), value]).style(state)
     });
     let table = Table::new(
         rows,
-        [Constraint::Percentage(36), Constraint::Percentage(64)],
+        [Constraint::Percentage(38), Constraint::Percentage(62)],
     )
     .header(Row::new(vec!["设置项", "当前值"]).style(Style::default().add_modifier(Modifier::BOLD)))
     .block(Block::default().borders(Borders::ALL));
-    frame.render_widget(table, chunks[1]);
+    let mut table_state = TableState::default();
+    if !fields.is_empty() {
+        table_state.select(Some(selected.min(fields.len() - 1)));
+    }
+    if let Some(field) = fields.get(selected)
+        && matches!(
+            field.kind,
+            FieldKind::MultiChoice { .. } | FieldKind::Choice { .. }
+        )
+    {
+        let panes = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+            .split(chunks[1]);
+        frame.render_stateful_widget(table, panes[0], &mut table_state);
+        draw_choice_options(frame, panes[1], field, option_focus);
+    } else {
+        frame.render_stateful_widget(table, chunks[1], &mut table_state);
+    }
     let hint = if let Some(field) = fields.get(selected) {
+        let control = match &field.kind {
+            FieldKind::Bool => "Enter/Space 勾选",
+            FieldKind::MultiChoice { .. } | FieldKind::Choice { .. } => {
+                "←/→ 选择选项  Space/Enter 勾选"
+            }
+            _ => "Enter 编辑  ←/→ 移动光标",
+        };
         format!(
-            "Enter 编辑/切换 · Tab/Shift-Tab 切换分类 · {} · {}",
+            "{control} · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {} · {}",
             field.help, snapshot.settings.status
         )
     } else {
-        "Enter 编辑  Tab 切换分类  Esc 返回".into()
+        "↑/↓ 选择  Tab 切换分类  Esc 返回".into()
     };
+    let footer_text = editing
+        .and_then(|editor| editor.error.as_deref())
+        .unwrap_or(&hint);
     frame.render_widget(
-        Paragraph::new(hint).wrap(ratatui::widgets::Wrap { trim: true }),
+        Paragraph::new(footer_text).wrap(ratatui::widgets::Wrap { trim: true }),
         chunks[2],
     );
 }
 
-fn setting_display_value(field: &SettingField) -> String {
+fn draw_choice_options(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    field: &SettingField,
+    option_focus: usize,
+) {
+    let options: &[(String, String)] = match &field.kind {
+        FieldKind::MultiChoice { options } | FieldKind::Choice { options } => options,
+        _ => return,
+    };
+    let rows = options.iter().map(|(value, label)| {
+        let checked = match &field.kind {
+            FieldKind::MultiChoice { .. } => {
+                let values = field.value.as_array().cloned().unwrap_or_default();
+                let candidate = value
+                    .parse::<i64>()
+                    .map(|number| json!(number))
+                    .unwrap_or_else(|_| json!(value));
+                values.contains(&candidate)
+            }
+            FieldKind::Choice { .. } => field.value.as_str() == Some(value.as_str()),
+            _ => false,
+        };
+        let marker = if checked { "[x]" } else { "[ ]" };
+        Row::new(vec![marker, label.as_str()])
+    });
+    let table = Table::new(rows, [Constraint::Length(5), Constraint::Percentage(95)])
+        .header(Row::new(vec!["", "选项"]).style(Style::default().add_modifier(Modifier::BOLD)))
+        .block(
+            Block::default()
+                .title(field.label.as_str())
+                .borders(Borders::ALL),
+        )
+        .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    let mut state = TableState::default();
+    if !options.is_empty() {
+        state.select(Some(option_focus.min(options.len() - 1)));
+    }
+    frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn editor_display(editor: &EditorBuffer, field: &SettingField) -> String {
+    if matches!(field.kind, FieldKind::Secret) {
+        return format!("{}|", "•".repeat(editor.text.chars().count()));
+    }
+    let before = &editor.text[..editor.cursor];
+    let after = &editor.text[editor.cursor..];
+    format!("{before}|{after}")
+}
+
+fn setting_display_value(field: &SettingField, _option_focus: usize) -> String {
     match &field.kind {
         FieldKind::Secret => {
             if field.value.as_str().is_some_and(|s| !s.is_empty()) {
@@ -815,27 +1353,25 @@ fn setting_display_value(field: &SettingField) -> String {
                 "(空)".into()
             }
         }
-        FieldKind::Bool => {
-            if field.value.as_bool().unwrap_or(false) {
-                "开启".into()
-            } else {
-                "关闭".into()
-            }
+        FieldKind::Bool => if field.value.as_bool().unwrap_or(false) {
+            "[x]"
+        } else {
+            "[ ]"
         }
-        FieldKind::MultiChoice { options } => {
-            let values = field.value.as_array().cloned().unwrap_or_default();
+        .into(),
+        FieldKind::MultiChoice { .. } => {
+            let count = field.value.as_array().map_or(0, Vec::len);
+            format!("{count} 项已勾选")
+        }
+        FieldKind::Choice { options } => {
+            let current = field.value.as_str().unwrap_or_default();
             options
                 .iter()
-                .filter(|(value, _)| {
-                    value
-                        .parse::<i64>()
-                        .map(|n| values.contains(&json!(n)))
-                        .unwrap_or_else(|_| values.contains(&json!(value)))
-                })
-                .map(|(_, label)| label.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+                .find(|(value, _)| value == current)
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| current.to_owned())
         }
+        FieldKind::Color => color_hex(&field.value).unwrap_or_else(|| field.value.to_string()),
         _ => field
             .value
             .as_str()
@@ -844,71 +1380,131 @@ fn setting_display_value(field: &SettingField) -> String {
     }
 }
 
-fn draw_market(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selected: usize) {
-    let rows = snapshot.market.sectors.iter().take(40).map(|row| {
-        Row::new(vec![
-            row.name.clone(),
-            row.pct
-                .map(|v| format!("{v:+.2}%"))
-                .unwrap_or_else(|| "--".into()),
-            row.net_inflow
-                .map(|v| format!("{v:.0}"))
-                .unwrap_or_else(|| "--".into()),
-        ])
-    });
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Percentage(45),
-            Constraint::Percentage(20),
-            Constraint::Percentage(35),
-        ],
-    )
-    .header(
-        Row::new(vec!["行业", "涨跌幅", "主力流入"])
-            .style(Style::default().add_modifier(Modifier::BOLD)),
-    )
-    .block(
-        Block::default()
-            .title("市场概览 · m 返回行情 · r 刷新")
-            .borders(Borders::ALL),
-    )
-    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    let mut state = ratatui::widgets::TableState::default();
-    if !snapshot.market.sectors.is_empty() {
-        state.select(Some(selected.min(snapshot.market.sectors.len() - 1)));
+fn market_styles(snapshot: &AppSnapshot) -> market::MarketStyles {
+    let accent = if snapshot.terminal_style.bold {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    let selected = Style::default().add_modifier(Modifier::REVERSED);
+    if !snapshot.terminal_style.color_enabled {
+        let base = Style::default();
+        return market::MarketStyles {
+            base,
+            muted: base,
+            up: base,
+            down: base,
+            flat: base,
+            limit_up: base,
+            limit_down: base,
+            accent,
+            error: base,
+            selected,
+        };
     }
-    frame.render_stateful_widget(table, area, &mut state);
+    let style = &snapshot.floating_style;
+    market::MarketStyles {
+        base: Style::default(),
+        muted: Style::default().fg(Color::DarkGray),
+        up: Style::default().fg(packed_color(style.up)),
+        down: Style::default().fg(packed_color(style.down)),
+        flat: Style::default().fg(packed_color(style.flat)),
+        limit_up: Style::default()
+            .fg(packed_color(style.up))
+            .add_modifier(Modifier::BOLD),
+        limit_down: Style::default()
+            .fg(packed_color(style.down))
+            .add_modifier(Modifier::BOLD),
+        accent,
+        error: Style::default().fg(Color::Yellow),
+        selected,
+    }
 }
 
-fn draw_watchlist(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selected: usize) {
-    let rows = snapshot.settings.watchlist.iter().map(|item| {
+fn draw_watchlist(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    selected: usize,
+    editing: Option<&EditorBuffer>,
+) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Min(3),
+        ])
+        .split(area);
+    let query = editing
+        .map(|editor| format!("搜索: {}|  Enter 搜索  Esc 取消", editor.text))
+        .unwrap_or_else(|| "按 / 输入代码或名称，Enter 搜索".into());
+    frame.render_widget(
+        Paragraph::new(query).block(Block::default().title("自选管理").borders(Borders::BOTTOM)),
+        chunks[0],
+    );
+    let status = snapshot
+        .settings
+        .search_error
+        .as_deref()
+        .or_else(|| {
+            (!snapshot.settings.status.is_empty()).then_some(snapshot.settings.status.as_str())
+        })
+        .unwrap_or("a/Enter 添加搜索结果  x 删除自选  s 保存");
+    frame.render_widget(Paragraph::new(status), chunks[1]);
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(chunks[2]);
+    let results = snapshot
+        .settings
+        .search_results
+        .iter()
+        .map(|item| Row::new(vec![item.name.clone(), item.code.clone()]));
+    let results_table = Table::new(
+        results,
+        [Constraint::Percentage(55), Constraint::Percentage(45)],
+    )
+    .header(Row::new(vec!["搜索结果", "代码"]))
+    .block(Block::default().title("搜索结果").borders(Borders::ALL))
+    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    let mut results_state = TableState::default();
+    if !snapshot.settings.search_results.is_empty()
+        && selected < snapshot.settings.search_results.len()
+    {
+        results_state.select(Some(selected));
+    }
+    frame.render_stateful_widget(results_table, panes[0], &mut results_state);
+
+    let entries = snapshot.settings.watchlist.iter().map(|item| {
         Row::new(vec![
             item.name.clone(),
             item.code.clone(),
-            item.cost.map(|v| format!("{v:.3}")).unwrap_or_default(),
+            item.cost
+                .map(|value| format!("{value:.3}"))
+                .unwrap_or_default(),
         ])
     });
-    let table = Table::new(
-        rows,
+    let watchlist_table = Table::new(
+        entries,
         [
-            Constraint::Percentage(35),
             Constraint::Percentage(40),
-            Constraint::Percentage(25),
+            Constraint::Percentage(40),
+            Constraint::Percentage(20),
         ],
     )
-    .header(Row::new(vec!["名称", "代码", "成本"]))
-    .block(
-        Block::default()
-            .title("自选 · / 搜索 · a 添加 · x 删除 · s 保存 · Esc 返回")
-            .borders(Borders::ALL),
-    )
+    .header(Row::new(vec!["自选", "代码", "成本"]))
+    .block(Block::default().title("已添加").borders(Borders::ALL))
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    let mut state = ratatui::widgets::TableState::default();
-    if !snapshot.settings.watchlist.is_empty() {
-        state.select(Some(selected.min(snapshot.settings.watchlist.len() - 1)));
+    let watchlist_index = selected.saturating_sub(snapshot.settings.search_results.len());
+    let mut watchlist_state = TableState::default();
+    if selected >= snapshot.settings.search_results.len() && !snapshot.settings.watchlist.is_empty()
+    {
+        watchlist_state.select(Some(
+            watchlist_index.min(snapshot.settings.watchlist.len() - 1),
+        ));
     }
-    frame.render_stateful_widget(table, area, &mut state);
+    frame.render_stateful_widget(watchlist_table, panes[1], &mut watchlist_state);
 }
 
 fn draw_indexes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selected: usize) {
@@ -941,7 +1537,7 @@ fn draw_indexes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selec
     .header(Row::new(vec!["选中", "指数", "代码"]))
     .block(
         Block::default()
-            .title("指数 · Space 切换 · Esc 返回")
+            .title("指数显示选择 · Space 勾选/取消 · Esc 返回")
             .borders(Borders::ALL),
     )
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
@@ -1035,7 +1631,7 @@ fn draw_diagnostics(
     frame: &mut Frame<'_>,
     area: Rect,
     snapshot: &AppSnapshot,
-    editing: Option<&str>,
+    editing: Option<&EditorBuffer>,
 ) {
     let notice = snapshot
         .settings
@@ -1047,7 +1643,7 @@ fn draw_diagnostics(
         Line::from("导入旧版 data.yaml (i) · 合并到当前自选，源文件保持不变"),
         Line::from(
             editing
-                .map(|path| format!("文件路径: {path}_  [Enter 导入 / Esc 取消]"))
+                .map(|editor| format!("文件路径: {}|  [Enter 导入 / Esc 取消]", editor.text))
                 .unwrap_or_default(),
         ),
         Line::from("导出诊断信息 (e)"),
@@ -1106,6 +1702,179 @@ fn draw_update(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot) {
     );
 }
 
+fn draw_disguise(
+    frame: &mut Frame<'_>,
+    snapshot: &AppSnapshot,
+    process_lines: &[String],
+    prompt: &str,
+) {
+    let area = frame.area();
+    match snapshot.terminal_style.disguise_mode {
+        TerminalDisguiseMode::Blank => {
+            frame.render_widget(Paragraph::new(prompt.to_owned()), area);
+        }
+        TerminalDisguiseMode::Processes => {
+            let lines = process_lines
+                .iter()
+                .take(area.height as usize)
+                .map(|line| Line::from(line.as_str()))
+                .collect::<Vec<_>>();
+            frame.render_widget(Paragraph::new(lines), area);
+        }
+        TerminalDisguiseMode::Simple => draw_plain_quotes(frame, area, snapshot),
+    }
+}
+
+fn disguise_prompt() -> String {
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "user".into());
+    let host = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .or_else(|| {
+            #[cfg(target_os = "macos")]
+            {
+                Command::new("scutil")
+                    .args(["--get", "ComputerName"])
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+                    .filter(|name| !name.is_empty())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                None
+            }
+        })
+        .unwrap_or_else(|| "localhost".into());
+    format!("{user}@{host}:~$ ")
+}
+
+fn system_process_lines() -> Vec<String> {
+    #[cfg(unix)]
+    let output = Command::new("ps")
+        .args(["-axo", "pid,ppid,stat,%cpu,%mem,comm"])
+        .output();
+    #[cfg(windows)]
+    let output = Command::new("tasklist")
+        .args(["/FO", "TABLE", "/NH"])
+        .output();
+    #[cfg(not(any(unix, windows)))]
+    let output: io::Result<std::process::Output> = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "process listing is unsupported",
+    ));
+
+    output
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .take(40)
+                .map(str::to_owned)
+                .collect()
+        })
+        .filter(|lines: &Vec<String>| !lines.is_empty())
+        .unwrap_or_else(|| {
+            vec![
+                "PID  PPID STAT %CPU %MEM COMMAND".into(),
+                "  1     0 S     0.0  0.1 /sbin/launchd".into(),
+                " 42     1 S     0.0  0.2 /usr/libexec/UserEventAgent".into(),
+                "108     1 S     0.1  0.3 /System/Library/CoreServices".into(),
+            ]
+        })
+}
+
+fn draw_plain_quotes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot) {
+    let visible: Vec<_> = snapshot
+        .terminal_columns
+        .iter()
+        .filter(|column| column.visible)
+        .collect();
+    let header = visible
+        .iter()
+        .map(|column| column.title.clone())
+        .collect::<Vec<_>>()
+        .join("  ");
+    let mut lines = vec![Line::from(header)];
+    lines.extend(
+        snapshot
+            .rows
+            .iter()
+            .take(area.height.saturating_sub(1) as usize)
+            .map(|row| {
+                Line::from(
+                    visible
+                        .iter()
+                        .map(|column| {
+                            row.cells
+                                .get(column.id)
+                                .map_or("—", |cell| cell.text.as_str())
+                        })
+                        .collect::<Vec<_>>()
+                        .join("  "),
+                )
+            }),
+    );
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_function_menu(frame: &mut Frame<'_>, area: Rect, page: Page) {
+    if area.height == 0 {
+        return;
+    }
+    let compact = area.width < 112;
+    let active_key = match page {
+        Page::Quotes | Page::Chart => "F1",
+        Page::Settings => "F2",
+        Page::Market | Page::Constituents => "F3",
+        Page::Watchlist => "F4",
+        Page::Groups => "F5",
+        Page::Alerts => "F6",
+        Page::Update => "F7",
+        Page::Sync => "F8",
+        Page::Diagnostics => "F9",
+        Page::Indexes => "F10",
+    };
+    let menu = FUNCTION_MENU.iter().map(|item| {
+        let label = if compact {
+            match item.key {
+                "F1" => "行",
+                "F2" => "设",
+                "F3" => "市",
+                "F4" => "自",
+                "F5" => "组",
+                "F6" => "提",
+                "F7" => "更",
+                "F8" => "同",
+                "F9" => "诊",
+                _ => "指",
+            }
+        } else {
+            item.label
+        };
+        let style = if item.key == active_key {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        Span::styled(format!("{}:{} ", item.key, label), style)
+    });
+    frame.render_widget(
+        Paragraph::new(Line::from_iter(menu)),
+        Rect {
+            y: area.y + area.height - 1,
+            height: 1,
+            ..area
+        },
+    );
+}
+
 fn draw_quotes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selected: usize) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1145,31 +1914,55 @@ fn draw_quotes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, select
         .iter()
         .filter(|column| column.visible)
         .collect();
-    let header = Row::new(visible.iter().map(|column| column.title.clone()))
-        .style(Style::default().add_modifier(Modifier::BOLD));
-    let rows = snapshot
-        .rows
-        .iter()
-        .map(|row| quote_table_row(row, &visible, &snapshot.floating_style));
-    let widths: Vec<_> = visible
-        .iter()
-        .map(|column| {
-            let preferred = if column.max_width > 0.0 {
-                column.max_width.round() as u16
-            } else {
-                default_column_width(column.id)
-            };
-            Constraint::Length(preferred.clamp(4, 60))
-        })
-        .collect();
+    let widths = terminal_column_widths(&visible, chunks[0].width);
+    let header = Row::new(
+        visible
+            .iter()
+            .map(|column| Cell::from(column.title.clone())),
+    )
+    .style(if snapshot.terminal_style.bold {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    });
+    let rows = snapshot.rows.iter().flat_map(|row| {
+        let rendered = quote_table_row_with_colors(
+            row,
+            &visible,
+            &snapshot.floating_style,
+            snapshot.terminal_style.color_enabled,
+        );
+        let separator = snapshot.terminal_style.show_grid.then(|| {
+            Row::new(std::iter::repeat_n("─", visible.len()))
+                .style(Style::default().fg(Color::DarkGray))
+        });
+        std::iter::once(rendered).chain(separator)
+    });
     let table = Table::new(rows, widths)
-        .header(header)
-        .block(Block::default().borders(Borders::ALL))
+        .block(
+            Block::default().borders(if snapshot.terminal_style.show_borders {
+                Borders::ALL
+            } else {
+                Borders::NONE
+            }),
+        )
         .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol("› ");
+    let table = if snapshot.terminal_style.show_header {
+        table.header(header)
+    } else {
+        table
+    };
     let mut state = ratatui::widgets::TableState::default();
     if !snapshot.rows.is_empty() {
-        state.select(Some(selected.min(snapshot.rows.len() - 1)));
+        let row_index = if snapshot.terminal_style.show_grid {
+            selected.saturating_mul(2)
+        } else {
+            selected
+        };
+        state.select(Some(
+            row_index.min(snapshot.rows.len().saturating_mul(2).saturating_sub(1)),
+        ));
     }
     frame.render_stateful_widget(table, chunks[0], &mut state);
     frame.render_widget(Paragraph::new(Line::from_iter(groups)), chunks[1]);
@@ -1187,23 +1980,68 @@ fn default_column_width(id: usize) -> u16 {
         1 => 16,
         2 => 12,
         3 => 10,
-        _ => 12,
+        4 => 10,
+        5 => 10,
+        6 => 10,
+        7 => 12,
+        8 => 12,
+        9 => 10,
+        _ => 10,
     }
 }
 
-fn quote_table_row<'a>(
+fn terminal_column_widths(
+    columns: &[&mystocks_application::ui::ColumnView],
+    area_width: u16,
+) -> Vec<Constraint> {
+    if columns.is_empty() {
+        return Vec::new();
+    }
+    let mut widths: Vec<u16> = columns
+        .iter()
+        .map(|column| {
+            let preferred = if column.max_width > 0.0 {
+                column.max_width.round() as u16
+            } else {
+                default_column_width(column.id)
+            };
+            preferred.clamp(4, 60)
+        })
+        .collect();
+    let cell_overhead = 4u16.saturating_add((columns.len() as u16).saturating_mul(2));
+    let budget = area_width.saturating_sub(cell_overhead);
+    while widths.iter().map(|width| u32::from(*width)).sum::<u32>() > u32::from(budget) {
+        let Some((index, _)) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, width)| **width > 4)
+            .max_by_key(|(_, width)| **width)
+        else {
+            break;
+        };
+        widths[index] -= 1;
+    }
+    widths.into_iter().map(Constraint::Length).collect()
+}
+
+fn quote_table_row_with_colors<'a>(
     row: &'a QuoteRow,
     columns: &[&mystocks_application::ui::ColumnView],
     style: &FloatingStyle,
+    color_enabled: bool,
 ) -> Row<'a> {
     Row::new(columns.iter().map(|column| {
         row.cells
             .get(column.id)
             .map(|cell| {
-                let cell_style = column_style(column, cell.tone, style);
-                Span::styled(cell.text.clone(), cell_style)
+                let cell_style = if color_enabled {
+                    column_style(column, cell.tone, style)
+                } else {
+                    Style::default()
+                };
+                Cell::from(cell.text.clone()).style(cell_style)
             })
-            .unwrap_or_else(|| Span::raw("—".to_owned()))
+            .unwrap_or_else(|| Cell::from("—"))
     }))
 }
 
@@ -1219,386 +2057,11 @@ fn column_style(
     }
 }
 
-fn draw_chart(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    snapshot: &AppSnapshot,
-    candle_view: CandleViewport,
-) {
-    let chart = &snapshot.chart;
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2),
-            Constraint::Min(8),
-            Constraint::Length(1),
-        ])
-        .split(area);
-    let period_name = period_name(chart.period);
-    let quote = snapshot.rows.iter().find(|row| row.code == chart.code);
-    let change = quote
-        .and_then(|row| row.cells.get(3))
-        .map(|cell| cell.text.as_str())
-        .unwrap_or("--");
-    let last_price = if chart.period.is_timeline() {
-        chart.timeline.last().map(|point| point.price)
-    } else {
-        chart.candles.last().map(|candle| candle.close)
-    };
-    let title = format!(
-        "{} ({})  {}  最新 {}  涨跌 {}",
-        chart.name,
-        chart.code,
-        period_name,
-        last_price
-            .map(|price| format!("{price:.2}"))
-            .unwrap_or_else(|| "--".into()),
-        change,
-    );
-    frame.render_widget(
-        Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
-    );
-    if chart.loading {
-        frame.render_widget(Paragraph::new("正在加载图表数据…"), chunks[1]);
-    } else if let Some(error) = &chart.error {
-        frame.render_widget(Paragraph::new(error.as_str()), chunks[1]);
-    } else if chart.period.is_timeline() {
-        if chart.timeline.is_empty() {
-            frame.render_widget(Paragraph::new("暂无分时数据"), chunks[1]);
-        } else {
-            draw_timeline(frame, chunks[1], chart);
-        }
-    } else if chart.candles.is_empty() {
-        frame.render_widget(Paragraph::new("暂无 K 线数据"), chunks[1]);
-    } else {
-        draw_candles(frame, chunks[1], chart, candle_view);
-    }
-    frame.render_widget(
-        Paragraph::new("t 分时 5 五日 d 日K w 周K m 月K  + 放大 - 缩小 ←/→ 平移 Esc 返回"),
-        chunks[2],
-    );
-}
-
-fn period_name(period: ChartPeriod) -> &'static str {
-    match period {
-        ChartPeriod::Timeline => "分时",
-        ChartPeriod::FiveDay => "五日分时",
-        ChartPeriod::Day => "日K",
-        ChartPeriod::Week => "周K",
-        ChartPeriod::Month => "月K",
-    }
-}
-
-fn trade_axis_length(periods: &[mystocks_application::ui::ChartTradePeriod]) -> f64 {
-    let total = periods
-        .iter()
-        .map(|period| period.end_ms.saturating_sub(period.begin_ms).max(0) as f64 / 60_000.0)
-        .sum::<f64>();
-    if total > 0.0 { total } else { 240.0 }
-}
-
-fn timeline_x(timestamp: i64, periods: &[mystocks_application::ui::ChartTradePeriod]) -> f64 {
-    let mut offset = 0.0;
-    for period in periods {
-        let duration = period.end_ms.saturating_sub(period.begin_ms).max(0) as f64 / 60_000.0;
-        if timestamp <= period.end_ms {
-            let elapsed = timestamp.saturating_sub(period.begin_ms).max(0) as f64 / 60_000.0;
-            return offset + elapsed.min(duration);
-        }
-        offset += duration;
-    }
-    offset
-}
-
-fn dense_line(points: &[(f64, f64)], subdivisions: usize) -> Vec<(f64, f64)> {
-    if points.len() < 2 || subdivisions <= 1 {
-        return points.to_vec();
-    }
-    let mut dense = Vec::with_capacity((points.len() - 1) * subdivisions + 1);
-    dense.push(points[0]);
-    for pair in points.windows(2) {
-        let (x0, y0) = pair[0];
-        let (x1, y1) = pair[1];
-        for step in 1..subdivisions {
-            let ratio = step as f64 / subdivisions as f64;
-            dense.push((x0 + (x1 - x0) * ratio, y0 + (y1 - y0) * ratio));
-        }
-        dense.push((x1, y1));
-    }
-    dense
-}
-
-fn timeline_axis_labels() -> Vec<Span<'static>> {
-    ["09:30", "10:30", "11:30 / 13:00", "14:00", "15:00"]
-        .into_iter()
-        .map(Span::from)
-        .collect()
-}
-
-fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &mystocks_application::ui::ChartView) {
-    let raw_points: Vec<(f64, f64)> = chart
-        .timeline
-        .iter()
-        .map(|point| {
-            (
-                timeline_x(point.timestamp, &chart.trade_periods),
-                point.price,
-            )
-        })
-        .collect();
-    let points = dense_line(&raw_points, 4);
-    let mut average_points = Vec::new();
-    for pair in chart.timeline.windows(2) {
-        if let (Some(a0), Some(a1)) = (pair[0].average, pair[1].average) {
-            let x0 = timeline_x(pair[0].timestamp, &chart.trade_periods);
-            let x1 = timeline_x(pair[1].timestamp, &chart.trade_periods);
-            average_points.extend(dense_line(&[(x0, a0), (x1, a1)], 4).into_iter().take(4));
-        }
-    }
-    if let Some(last) = chart
-        .timeline
-        .last()
-        .filter(|point| point.average.is_some())
-    {
-        average_points.push((
-            timeline_x(last.timestamp, &chart.trade_periods),
-            last.average.unwrap_or_default(),
-        ));
-    }
-    let averages = average_points;
-    let end_x =
-        trade_axis_length(&chart.trade_periods).max(raw_points.last().map(|p| p.0).unwrap_or(1.0));
-    let (low, high) = chart
-        .timeline_low
-        .zip(chart.timeline_high)
-        .unwrap_or_else(|| {
-            let low = chart
-                .timeline
-                .iter()
-                .map(|point| point.price)
-                .reduce(f64::min)
-                .unwrap_or(0.0);
-            let high = chart
-                .timeline
-                .iter()
-                .map(|point| point.price)
-                .reduce(f64::max)
-                .unwrap_or(1.0);
-            (low, high)
-        });
-    let (min_y, max_y) = padded_range(low, high);
-    let reference = chart
-        .pre_close
-        .map(|close| vec![(0.0, close), (end_x, close)])
-        .unwrap_or_default();
-    let datasets = vec![
-        Dataset::default()
-            .name("价格")
-            .marker(symbols::Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(Style::default().fg(packed_color(chart.style.price)))
-            .data(&points),
-        Dataset::default()
-            .name("均价")
-            .marker(symbols::Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(Style::default().fg(packed_color(chart.style.average)))
-            .data(&averages),
-        Dataset::default()
-            .name("昨收")
-            .marker(symbols::Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(Style::default().fg(Color::DarkGray))
-            .data(&reference),
-    ];
-    let labels = timeline_axis_labels();
-    let y_labels: Vec<Span<'_>> = vec![format!("{min_y:.2}").into(), format!("{max_y:.2}").into()];
-    let chart_areas = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
-        .split(area);
-    frame.render_widget(
-        Chart::new(datasets)
-            .block(
-                Block::default()
-                    .title("价格 / 均价 / 昨收")
-                    .borders(Borders::ALL),
-            )
-            .x_axis(Axis::default().bounds([0.0, end_x]).labels(labels))
-            .y_axis(Axis::default().bounds([min_y, max_y]).labels(y_labels)),
-        chart_areas[0],
-    );
-    let max_volume = chart
-        .timeline
-        .iter()
-        .map(|point| point.volume)
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-    let bars: Vec<_> = chart
-        .timeline
-        .iter()
-        .map(|point| {
-            let x = timeline_x(point.timestamp, &chart.trade_periods);
-            Rectangle {
-                x: x - 0.35,
-                y: 0.0,
-                width: 0.7,
-                height: point.volume.max(0.0),
-                color: Color::Magenta,
-            }
-        })
-        .collect();
-    frame.render_widget(
-        Canvas::default()
-            .block(Block::default().title("成交量").borders(Borders::ALL))
-            .x_bounds([0.0, end_x])
-            .y_bounds([0.0, max_volume])
-            .paint(|context| {
-                for bar in &bars {
-                    context.draw(bar);
-                }
-            }),
-        chart_areas[1],
-    );
-}
-
-fn draw_candles(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    chart: &mystocks_application::ui::ChartView,
-    candle_view: CandleViewport,
-) {
-    let valid: Vec<_> = chart
-        .candles
-        .iter()
-        .filter(|candle| {
-            candle.low <= candle.high
-                && candle.open >= candle.low
-                && candle.open <= candle.high
-                && candle.close >= candle.low
-                && candle.close <= candle.high
-        })
-        .collect();
-    if valid.is_empty() {
-        frame.render_widget(Paragraph::new("暂无有效 OHLC 数据"), area);
-        return;
-    }
-    let range = candle_view.range(valid.len());
-    let visible = &valid[range.clone()];
-    let low = visible
-        .iter()
-        .map(|candle| candle.low)
-        .fold(f64::INFINITY, f64::min);
-    let high = visible
-        .iter()
-        .map(|candle| candle.high)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let (min_y, max_y) = padded_range(low, high);
-    let volume_max = visible
-        .iter()
-        .map(|candle| candle.volume.max(0.0))
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-    let areas = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
-        .split(area);
-    let candles: Vec<_> = visible
-        .iter()
-        .enumerate()
-        .map(|(index, candle)| {
-            let x = index as f64;
-            let color = if candle.close >= candle.open {
-                packed_color(chart.style.up)
-            } else {
-                packed_color(chart.style.down)
-            };
-            let wick = CanvasLine {
-                x1: x,
-                y1: candle.low,
-                x2: x,
-                y2: candle.high,
-                color,
-            };
-            let body = Rectangle {
-                x: x - 0.3,
-                y: candle.open.min(candle.close),
-                width: 0.6,
-                height: (candle.close - candle.open)
-                    .abs()
-                    .max((max_y - min_y) / 240.0),
-                color,
-            };
-            (wick, body)
-        })
-        .collect();
-    let last_index = visible.len().saturating_sub(1) as f64;
-    frame.render_widget(
-        Canvas::default()
-            .block(
-                Block::default()
-                    .title(format!(
-                        "OHLC  {} — {}  ({}/{})",
-                        visible[0].label,
-                        visible[visible.len() - 1].label,
-                        visible.len(),
-                        valid.len()
-                    ))
-                    .borders(Borders::ALL),
-            )
-            .x_bounds([-0.5, last_index + 0.5])
-            .y_bounds([min_y, max_y])
-            .paint(|context| {
-                for (wick, body) in &candles {
-                    context.draw(wick);
-                    context.draw(body);
-                }
-            }),
-        areas[0],
-    );
-    let volumes: Vec<_> = visible
-        .iter()
-        .enumerate()
-        .map(|(index, candle)| {
-            let color = if candle.close >= candle.open {
-                packed_color(chart.style.up)
-            } else {
-                packed_color(chart.style.down)
-            };
-            Rectangle {
-                x: index as f64 - 0.3,
-                y: 0.0,
-                width: 0.6,
-                height: candle.volume.max(0.0),
-                color,
-            }
-        })
-        .collect();
-    frame.render_widget(
-        Canvas::default()
-            .block(Block::default().title("成交量").borders(Borders::ALL))
-            .x_bounds([-0.5, last_index + 0.5])
-            .y_bounds([0.0, volume_max])
-            .paint(|context| {
-                for volume in &volumes {
-                    context.draw(volume);
-                }
-            }),
-        areas[1],
-    );
-}
-
-fn padded_range(low: f64, high: f64) -> (f64, f64) {
-    let span = (high - low).abs();
-    let padding = if span == 0.0 {
-        low.abs().max(1.0) * 0.01
-    } else {
-        span * 0.05
-    };
-    (low - padding, high + padding)
-}
-
+#[path = "charts.rs"]
+mod charts;
+use charts::draw_chart;
+#[cfg(test)]
+use charts::{dense_line, padded_range, timeline_axis_labels, timeline_x, trade_axis_length};
 fn tone_style(tone: Tone, style: &FloatingStyle) -> Style {
     let color = match tone {
         Tone::Up => packed_color(style.up),
@@ -1619,6 +2082,46 @@ fn packed_color(rgba: u32) -> Color {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn editor_buffer_moves_and_edits_utf8_at_the_cursor() {
+        let mut editor: EditorBuffer = "甲乙".into();
+        editor.move_left();
+        editor.insert('中');
+        assert_eq!(editor.text, "甲中乙");
+        editor.backspace();
+        assert_eq!(editor.text, "甲乙");
+        editor.cursor = 0;
+        editor.delete();
+        assert_eq!(editor.text, "乙");
+    }
+
+    #[test]
+    fn terminal_widths_shrink_to_fit_narrow_areas() {
+        let columns: Vec<_> = (0..5)
+            .map(|id| mystocks_application::ui::ColumnView {
+                id,
+                visible: true,
+                max_width: 16.0,
+                ..Default::default()
+            })
+            .collect();
+        let refs: Vec<_> = columns.iter().collect();
+        let widths = terminal_column_widths(&refs, 40);
+        let total: u16 = widths
+            .iter()
+            .map(|constraint| match constraint {
+                Constraint::Length(width) => *width,
+                _ => 0,
+            })
+            .sum();
+        assert!(total + 4 + refs.len() as u16 * 2 <= 40);
+        assert!(
+            widths
+                .iter()
+                .all(|constraint| matches!(constraint, Constraint::Length(width) if *width >= 4))
+        );
+    }
 
     #[test]
     fn draws_intraday_price_and_volume_chart() {
@@ -1652,7 +2155,11 @@ mod tests {
                     0,
                     0,
                     None,
+                    0,
                     CandleViewport::default(),
+                    true,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
                 )
             })
             .unwrap();
@@ -1681,7 +2188,10 @@ mod tests {
             &mut selected,
             &mut section,
             &mut editing,
+            &mut 0usize,
             &mut CandleViewport::default(),
+            &mut market::MarketState::default(),
+            &mut market::ConstituentState::default(),
         ));
         assert_eq!(page, Page::Chart);
         assert!(matches!(
@@ -1746,7 +2256,11 @@ mod tests {
                     0,
                     0,
                     None,
+                    0,
                     CandleViewport::default(),
+                    true,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
                 )
             })
             .unwrap();
@@ -1760,6 +2274,8 @@ mod tests {
             .collect();
         let title = lines.join("\n");
         assert!(!title.contains("myStocks 行情"));
+        assert!(title.contains("F1:行"));
+        assert!(title.contains("F10:指"));
         let compact_lines: Vec<String> = lines
             .iter()
             .map(|line| {
@@ -1798,7 +2314,10 @@ mod tests {
                 &mut selected,
                 &mut section,
                 &mut editing,
+                &mut 0usize,
                 &mut view,
+                &mut market::MarketState::default(),
+                &mut market::ConstituentState::default(),
             );
         }
         assert!(commands.try_recv().is_err());
@@ -1812,7 +2331,10 @@ mod tests {
             &mut selected,
             &mut section,
             &mut editing,
+            &mut 0usize,
             &mut view,
+            &mut market::MarketState::default(),
+            &mut market::ConstituentState::default(),
         );
         assert!(
             matches!(commands.try_recv(), Ok(UiCommand::ImportLegacyWatchlist { path }) if path == "C:\\old files\\data.yaml")
@@ -1850,7 +2372,10 @@ mod tests {
             &mut selected,
             &mut section,
             &mut editing,
+            &mut 0usize,
             &mut CandleViewport::default(),
+            &mut market::MarketState::default(),
+            &mut market::ConstituentState::default(),
         );
         assert!(matches!(commands.try_recv(), Ok(UiCommand::SelectGroup(name)) if name == "科技"));
     }
@@ -1872,7 +2397,10 @@ mod tests {
             &mut selected,
             &mut section,
             &mut editing,
+            &mut 0usize,
             &mut CandleViewport::default(),
+            &mut market::MarketState::default(),
+            &mut market::ConstituentState::default(),
         );
         assert!(matches!(
             commands.try_recv(),
@@ -1933,7 +2461,11 @@ mod tests {
                     0,
                     0,
                     None,
+                    0,
                     CandleViewport::default(),
+                    true,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
                 )
             })
             .unwrap();
@@ -1987,7 +2519,10 @@ mod tests {
                 &mut selected,
                 &mut section,
                 &mut editing,
-                &mut view
+                &mut 0usize,
+                &mut view,
+                &mut market::MarketState::default(),
+                &mut market::ConstituentState::default(),
             ));
         }
         assert_eq!(view.range(200), 140..200);
@@ -2025,6 +2560,243 @@ mod tests {
     }
 
     #[test]
+    fn settings_choice_options_are_selected_not_typed() {
+        let snapshot = AppSnapshot {
+            settings: mystocks_application::ui::SettingsView {
+                sections: vec![mystocks_application::ui::SettingsSection {
+                    id: "network".into(),
+                    title: "网络".into(),
+                    fields: vec![SettingField {
+                        key: "network.network_interface".into(),
+                        label: "绑定网卡".into(),
+                        help: String::new(),
+                        value: json!("en0"),
+                        kind: FieldKind::Choice {
+                            options: vec![
+                                (String::new(), "系统默认".into()),
+                                ("en0".into(), "en0".into()),
+                                ("en1".into(), "en1".into()),
+                            ],
+                        },
+                        enabled: true,
+                    }],
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 4);
+        let mut page = Page::Settings;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        for key in [KeyCode::Right, KeyCode::Right, KeyCode::Enter] {
+            handle_key(
+                key,
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                &mut page,
+                &mut selected,
+                &mut section,
+                &mut editing,
+                &mut option_focus,
+                &mut CandleViewport::default(),
+                &mut market::MarketState::default(),
+                &mut market::ConstituentState::default(),
+            );
+        }
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::SetSetting { key, value }) if key == "network.network_interface" && value == json!("en1")
+        ));
+    }
+
+    #[test]
+    fn watchlist_page_separates_search_results_and_watchlist_actions() {
+        let snapshot = AppSnapshot {
+            settings: mystocks_application::ui::SettingsView {
+                search_results: vec![mystocks_application::ui::WatchEntry {
+                    code: "tdx:main:1:600519".into(),
+                    name: "贵州茅台".into(),
+                    cost: None,
+                }],
+                watchlist: vec![mystocks_application::ui::WatchEntry {
+                    code: "tdx:main:1:600000".into(),
+                    name: "浦发银行".into(),
+                    cost: None,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 4);
+        let mut page = Page::Watchlist;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut market = market::MarketState::default();
+        let mut constituents = market::ConstituentState::default();
+        let mut press = |key| {
+            handle_key(
+                key,
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                &mut page,
+                &mut selected,
+                &mut section,
+                &mut editing,
+                &mut option_focus,
+                &mut CandleViewport::default(),
+                &mut market,
+                &mut constituents,
+            )
+        };
+        press(KeyCode::Char('a'));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::MutateWatchlist(WatchMutation::Add(entry))) if entry.code == "tdx:main:1:600519"
+        ));
+        press(KeyCode::Down);
+        press(KeyCode::Char('x'));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::MutateWatchlist(WatchMutation::Remove(code))) if code == "tdx:main:1:600000"
+        ));
+    }
+
+    #[test]
+    fn indexes_page_toggles_selected_index_codes() {
+        let snapshot = AppSnapshot {
+            settings: mystocks_application::ui::SettingsView {
+                available_indexes: vec![
+                    mystocks_application::ui::WatchEntry {
+                        code: "tdx:main:1:000001".into(),
+                        name: "上证指数".into(),
+                        cost: None,
+                    },
+                    mystocks_application::ui::WatchEntry {
+                        code: "tdx:main:0:399006".into(),
+                        name: "创业板指".into(),
+                        cost: None,
+                    },
+                ],
+                indexes: vec![mystocks_application::ui::WatchEntry {
+                    code: "tdx:main:1:000001".into(),
+                    name: "上证指数".into(),
+                    cost: None,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 4);
+        let mut page = Page::Indexes;
+        let mut selected = 1;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        handle_key(
+            KeyCode::Char(' '),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut CandleViewport::default(),
+            &mut market::MarketState::default(),
+            &mut market::ConstituentState::default(),
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::MutateWatchlist(WatchMutation::SetIndexes(codes)))
+                if codes == vec!["tdx:main:1:000001".to_owned(), "tdx:main:0:399006".to_owned()]
+        ));
+    }
+
+    #[test]
+    fn disguise_modes_render_plain_content_and_menu_can_be_hidden() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.terminal_style.disguise_mode = TerminalDisguiseMode::Blank;
+        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        terminal
+            .draw(|frame| draw_disguise(frame, &snapshot, &[], "chenshu@host:~$ "))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("chenshu@host"));
+
+        snapshot.terminal_style.disguise_mode = TerminalDisguiseMode::Simple;
+        snapshot.terminal_columns = vec![mystocks_application::ui::ColumnView {
+            id: 1,
+            title: "名称".into(),
+            visible: true,
+            ..Default::default()
+        }];
+        snapshot.rows = vec![QuoteRow {
+            name: "浦发银行".into(),
+            cells: vec![
+                mystocks_application::ui::Cell::default(),
+                mystocks_application::ui::Cell {
+                    text: "浦发银行".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+        terminal
+            .draw(|frame| draw_disguise(frame, &snapshot, &[], "chenshu@host:~$ "))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .filter(|symbol| !symbol.chars().all(char::is_whitespace))
+            .collect();
+        assert!(text.contains("浦发银行"));
+        assert!(!text.contains('┌'));
+
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &snapshot,
+                    Page::Quotes,
+                    0,
+                    0,
+                    None,
+                    0,
+                    CandleViewport::default(),
+                    false,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
+                )
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(!text.contains("F1:"));
+    }
+
+    #[test]
     fn draws_empty_quote_snapshot() {
         let backend = TestBackend::new(60, 12);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -2037,7 +2809,11 @@ mod tests {
                     0,
                     0,
                     None,
+                    0,
                     CandleViewport::default(),
+                    true,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
                 )
             })
             .unwrap();

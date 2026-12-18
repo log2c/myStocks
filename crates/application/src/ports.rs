@@ -35,6 +35,12 @@ impl ServiceError {
 
 pub type ServiceResult<T> = Result<T, ServiceError>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkInterfaceChoice {
+    pub value: String,
+    pub label: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct LoadedState {
     pub config: Config,
@@ -91,6 +97,9 @@ pub struct DownloadProgress {
 pub trait AppServices: Send + Sync + 'static {
     async fn load(&self) -> ServiceResult<LoadedState>;
     async fn configure(&self, config: &Config) -> ServiceResult<()>;
+    async fn network_interfaces(&self) -> ServiceResult<Vec<NetworkInterfaceChoice>> {
+        Ok(Vec::new())
+    }
     async fn prepare(&self, extended: bool) -> ServiceResult<String>;
     async fn save_config(&self, config: &Config, indexes: &[WatchItem]) -> ServiceResult<()>;
     async fn save_watchlist(&self, watchlist: &Watchlist) -> ServiceResult<()>;
