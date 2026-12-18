@@ -2,9 +2,11 @@
 
 ## 环境
 
-固定 Rust 1.100.0，edition 2024；界面固定 `gpui-kit = 0.13.0`，默认 GPUI Pre。`rust-toolchain.toml` 与 `Cargo.lock` 随项目提交，不追踪 UI 仓库 main。
+固定 Rust 1.100.0，edition 2024；终端界面使用 Ratatui/Crossterm，依赖由 `Cargo.lock` 锁定。`rust-toolchain.toml` 与 `Cargo.lock` 随项目提交。
 
-macOS 需要 Xcode（含 Metal 编译工具）及 Command Line Tools。Windows 使用 Visual Studio 2022 C++ Build Tools、Windows SDK 和 MSVC Rust target。GPUI 需要可用 GPU/图形驱动，系统框架属于正常原生构建依赖。当前发布与原生 CI 构建目标为 macOS arm64 和 Windows x86_64。
+macOS 需要 Command Line Tools；Windows 使用 Visual Studio 2022 C++ Build Tools、Windows SDK 和 MSVC Rust target。无需 GPU、Metal 或桌面 UI toolkit。运行时需要支持 Unicode 与 ANSI 转义序列的交互式终端；终端字体应覆盖中文与方框绘图字符。当前发布与原生 CI 构建目标为 macOS arm64 和 Windows x86_64；Linux 可从源码构建。
+
+macOS Terminal.app 默认页面快捷键依赖“设置 → 描述文件 → 键盘 → 将 Option 键用作 Meta 键”。终端或系统可能截获组合键；可在“样式 → 页面快捷键修饰键”改用 `Ctrl+Alt` 或功能键。功能键也可能需要系统设置或 `Fn` 键配合。字体、字号、窗口大小和透明度由终端设置控制。
 
 ## tdx 依赖
 
@@ -41,11 +43,20 @@ cargo run -p mystocks --locked -- --data-dir /tmp/mystocks-dev --market --no-clo
 cargo run -p mystocks --locked -- --data-dir /tmp/mystocks-dev --check
 ```
 
-`--check --offline` 只验证配置和自选；在线 `--check` 验证真实行情链路，不打开窗口。失败返回非零退出码。调试时不要把真实凭证复制到示例或日志。
+`--check --offline` 只验证配置和自选；在线 `--check` 验证真实行情链路，不进入 TUI。失败返回非零退出码。调试时不要把真实凭证复制到示例或日志。
 
-`--settings` 只打开原生设置窗口，不自动打开悬浮行情窗；设置页中的“终端显示”与“悬浮窗外观”是同级页面。普通启动仍遵循配置中的悬浮窗启动选项。
+`--settings` 在同一个终端会话中直接进入设置页，`--market` 进入市场页；普通启动进入行情首页。程序日志写入文件，不混入 TUI 输出。隔离路径为 `<目录>/config/config.toml`、`<目录>/data/watchlist.yaml` 与 `<目录>/logs/`。
 
-默认 TUI 快捷键：`1`–`9`/`0` 切换底部分组，方向键或 `j`/`k` 选择股票，Enter 打开图表；图表页用 `t`/`5`/`d`/`w`/`m` 切换分时/五日/日K/周K/月K，Esc 返回，`r` 刷新，`q` 退出。终端显示设置可逐列配置默认文字色或涨跌颜色。
+默认页面快捷键为 `Alt+1` 行情、`Alt+2` 设置、`Alt+3` 市场、`Alt+4` 自选、`Alt+5` 分组、`Alt+6` 提醒、`Alt+7` 更新、`Alt+8` 同步、`Alt+9` 诊断、`Alt+0` 指数。可在样式中改用 `Ctrl+Alt+数字` 或 `F1`–`F10`。
+
+其他常用操作：
+
+- 首页普通 `1`–`9`/`0` 切换分组，方向键或 `j`/`k` 选择股票，Enter 打开图表，`i` 进入指数显示选择。
+- 图表用 `t`/`5`/`d`/`w`/`m` 切换分时/五日/日K/周K/月K；K 线用 `+`/`-` 缩放、左右键平移。
+- 设置页 `Tab`/`Shift-Tab` 切换类别，方向键选择字段，Enter 编辑或确认，Esc 取消；勾选/选择项也可用空格和左右键操作。
+- `r` 刷新，Esc 或 `q` 返回首页；在首页按 Esc/`q` 退出，`Ctrl+q`/`Ctrl+c` 可从任意页面退出。
+
+“摸鱼伪装 / 简洁模式”是单个选择器：关闭、空白、top/ps、简洁模式。新配置默认空白，只遮蔽行情首页。首页按住空格可临时显示真实行情；支持松开事件的终端会立即恢复；传统终端通常不发送松开事件，会在最后一次空格输入后约 800 毫秒恢复，按住时由键盘重复输入续期。设置等其他页面不被遮蔽。主题可选自动、浅色、深色或自定义，显示列可配置默认文字色或涨跌颜色。
 
 ```sh
 cargo fmt --all -- --check
@@ -54,7 +65,7 @@ cargo test --workspace --locked
 cargo build -p mystocks --release --locked
 ```
 
-领域和网络服务可分别测试，不需要打开桌面窗口：
+领域和网络服务可分别测试，不需要交互式终端：
 
 ```sh
 cargo test -p mystocks-domain -p mystocks-application --locked
@@ -74,7 +85,7 @@ bash scripts/package-macos.sh x86_64
 pwsh -File scripts/package-windows.ps1
 ```
 
-脚本只生成本地产物，未运行发布或上传。macOS 默认 ad-hoc 签名，不代表 Developer ID 签名或公证。Windows 需要按实际运行环境检查系统运行库。发布资产保留 macos/windows 关键字，同时标识 CPU，避免下载错误架构。
+脚本只生成本地产物，未运行发布或上传。macOS `.app` 使用启动器在 Terminal.app 中运行 TUI，不创建 GPUI 窗口；默认 ad-hoc 签名，不代表 Developer ID 签名或公证。Windows 需要按实际运行环境检查系统运行库。发布资产保留 macos/windows 关键字，同时标识 CPU，避免下载错误架构。
 
 ## 发布
 
@@ -84,12 +95,17 @@ pwsh -File scripts/package-windows.ps1
 
 两个平台固定构建该提交；发布前再次检查标签，缺失时创建 annotated 标签，然后创建 Release 并上传两个 ZIP。附件同名且 SHA-256 相同则视为成功，内容不同则失败；Release 先以 draft 创建，确认资产齐全后公开。发布新版本需先提升 `Cargo.toml` 版本（同步 `Cargo.lock` 与 README），在根目录 `CHANGELOG.md` 添加对应 `## <版本>` 小节，再推送分支和 annotated 标签。发布脚本只将当前版本小节作为 Release notes；缺少时使用 GitHub 自动生成 notes。已发布版本不能复用。
 
-## 桌面验收
+## 终端验收
 
-在两种桌面上分别验证：透明/阅读主题、置顶/置底、托盘常驻、热键冲突、物理 Ctrl/Command、穿透点击、拖动/右键/双击/悬停、日周月切换、图表滚轮与 pinch、多屏负坐标及缩放、退出与重新启动。关闭窗口不等于退出应用。
+在 macOS Terminal.app 与 Windows Terminal 中分别验证：
 
-普通图表（分时、日/周/月等）共用 `ui/chartWindowRect` 的逻辑坐标位置和尺寸，默认 `(120,120,810,510)`，最小 `540×340`，内容比例固定为 `27:17`；旧尺寸在恢复时归一化，Windows 拖动通过原生候选矩形约束，macOS 使用内容比例约束；拖动或缩放经 Geometry 队列静默保存，关闭重开和重启后恢复，越界时沿用屏幕 clamp。缺少历史或尺寸无效时回退默认值。悬停图表默认 `540×340`，保持不可缩放及贴靠悬浮窗，不写入普通图表几何。几何保存与普通设置草稿隔离，在途设置保存完成时保留较新的图表几何，不产生保存提示或网络重配。
+- 调整终端行列数，检查窄布局、中文对齐、设置列表滚动及图表缩放。
+- 验证默认 `Alt+数字`、可配置的 `Ctrl+Alt`/功能键、首页数字分组键，确保输入框不会误触页面切换。
+- 验证主题、列显示/列宽、表头/边框/网格、普通设置即时保存，以及自选与分组显式保存。
+- 新隔离目录启动应默认空白伪装；按住空格显示行情，切换至设置和图表后不遮蔽；关闭、top/ps、简洁模式均可选。
+- 验证真实网络报价、分时/五日与日/周/月 K 线、量能、均线图例、成本线及无数据/断网提示。
+- 验证返回与退出、退出后终端回显和光标恢复；`--settings`/`--market` 直接进入对应页面。
 
-设置窗口默认 `840×595`、最小 `816×578`，允许按 `24:17` 内容比例拖动缩放；列表区域独立滚动。图表接近最小尺寸时使用紧凑布局，但保留普通详情的命令语义。多屏悬停预览优先读取浮窗实时所属显示器，在该屏工作区内先右后左摆放，并向 GPUI 显式传递同一 display ID。
+截图必须来自当前构建在真实终端内的运行结果，使用 `--data-dir` 隔离配置与公开证券演示自选，在线获取报价和图表；不要使用用户凭据、私有持仓或人工填充行情。当前终端截图以 `docs/screenshots/terminal-*.png` 命名，旧桌面 PNG 保留为历史资料。
 
-业务与数据兼容验收记录在 [behavior-parity.md](behavior-parity.md)，架构约束见 [architecture.md](architecture.md)。
+`docs/behavior-parity.md`、`docs/architecture.md` 与旧验证记录仍包含桌面版本历史，涉及 GPUI 窗口、托盘和全局热键的段落不适用于当前 Ratatui 运行时。

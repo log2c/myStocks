@@ -992,7 +992,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mystocks"
-version = "1.0.1-beta.10"
+version = "2.0.0-beta1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-application"
-version = "1.0.1-beta.10"
+version = "2.0.0-beta1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-domain"
-version = "1.0.1-beta.10"
+version = "2.0.0-beta1"
 dependencies = [
  "chrono",
  "serde",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-infrastructure"
-version = "1.0.1-beta.10"
+version = "2.0.0-beta1"
 dependencies = [
  "chrono",
  "futures",
@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-platform"
-version = "1.0.1-beta.10"
+version = "2.0.0-beta1"
 dependencies = [
  "block2",
  "if-addrs",
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-tdx"
-version = "1.0.1-beta.10"
+version = "2.0.0-beta1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "mystocks-ui-ratatui"
-version = "1.0.1-beta.10"
+version = "2.0.0-beta1"
 dependencies = [
  "crossterm",
  "mystocks-application",

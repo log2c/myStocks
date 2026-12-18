@@ -22,41 +22,43 @@
 
 myStocks 是面向 Windows、macOS 和 Linux 的 Ratatui 终端看盘工具。自选行情、分组、市场概览、分时与 K 线，以及 watchlist、提醒和设置均在同一终端界面中操作。
 
-当前版本：**1.0.1-beta.10**（测试版）。新配置保存在平台配置目录 `config.toml`，自选数据保存在 `~/.myStocks/watchlist.yaml`。新版不读取旧版 Qt INI 或旧结构 YAML。
+当前版本：**2.0.0-beta1**（测试版）。新配置保存在平台配置目录 `config.toml`，自选数据保存在 `~/.myStocks/watchlist.yaml`。新版不读取旧版 Qt INI 或旧结构 YAML。
 
 ## 终端界面
 
-启动后在 Ratatui 主界面中使用功能键切换页面：F1 行情、F2 设置、F3 市场、F4 自选、F5 分组、F6 提醒、F7 更新、F8 同步、F9 诊断、F10 指数（行情页也可按 `i` 打开指数显示选择）。底部功能键菜单启动后短暂显示并自动隐藏。方向键选择，Enter 打开/编辑，Esc 返回；在图表页使用 `t`/`5`/`d`/`w`/`m` 切换分时、五日、日K、周K、月K。设置页内 `Tab`/`Shift-Tab` 切换类别，选项使用勾选/选择列表，敏感字段输入时不会回显。
+启动后使用 `Alt+1` 行情、`Alt+2` 设置、`Alt+3` 市场、`Alt+4` 自选、`Alt+5` 分组、`Alt+6` 提醒、`Alt+7` 更新、`Alt+8` 同步、`Alt+9` 诊断、`Alt+0` 指数（行情页也可按 `i` 打开指数显示选择）。页面快捷键可在“样式”中改为 `Ctrl+Alt+数字` 或 `F1`–`F10`；普通数字键保留用于首页分组切换。底部快捷键菜单启动后短暂显示并自动隐藏。方向键选择，Enter 打开/编辑，Esc 返回；图表页用 `t`/`5`/`d`/`w`/`m` 切换分时、五日、日K、周K、月K，`+`/`-` 缩放 K 线，左右方向键平移。设置页用 `Tab`/`Shift-Tab` 切换类别，选项使用勾选/选择列表。
 
-终端图表和市场排行会根据终端尺寸布局；“样式”设置集中管理颜色、表头、边框、网格、列显示、图表样式和“摸鱼伪装”。伪装支持空白、top/ps 与简洁模式，按住空格可临时显示真实页面。旧桌面悬浮窗、托盘、全局热键、透明置顶等窗口专属功能不再提供。
+“样式”集中管理主题、颜色、表头、边框、网格、显示列、快捷键和单个“摸鱼伪装 / 简洁模式”选择器。新配置默认空白伪装，**只作用于行情首页**；首页按住空格临时显示真实行情。可选择关闭、空白、top/ps 或简洁模式。支持按键松开事件的终端会立即恢复伪装；多数传统终端不发送松开事件，会在最后一次空格输入后约 800 毫秒恢复（按住时依靠键盘重复输入续期）。设置和图表等页面正常显示。
+
+需要支持 Unicode 和 ANSI 转义序列的交互式终端。macOS Terminal.app 请在“设置 → 描述文件 → 键盘”启用“将 Option 键用作 Meta 键”，以发送默认 `Alt+数字`；若终端或系统截获快捷键，可选择其他修饰键。字体、字号、窗口透明度与窗口大小由终端控制。旧桌面的悬浮窗、托盘和全局热键不再提供。
 
 ## 界面预览
 
-以下为 Rust 版在 macOS 上的真实窗口截图，采集于 2026-12-13（周六，最近交易日为 12-11）；行情数字只反映截图当时的接口响应。截图使用独立的演示自选，不包含任何本地配置。
+以下为当前 Rust/Ratatui 终端版在 macOS Terminal.app 中的真实截图，采集于 2026-12-18。截图使用独立演示目录和公开证券自选；页面中的行情、分时与日 K 数据来自截图时的网络响应，数值会随交易日和接口响应变化。旧版桌面截图仍保留在仓库中，但不代表当前运行时。
 
-### 悬浮自选窗
+### 行情首页
 
-顶部是涨跌家数对比条和常用指数，下方是自选列表。窗口随内容自适应大小，背景透明、默认置顶。
+行情首页显示指数和演示自选，底部提示分组、选择、刷新和退出；页面快捷键菜单启动后短暂显示。默认页面切换为 `Alt+数字`；macOS Terminal.app 需要将 Option 键用作 Meta 键。
 
-![myStocks 悬浮窗：常用指数、自选行情与涨跌家数](docs/screenshots/main.png)
-
-### 分时与 K 线
-
-双击自选或点击大盘榜单即可打开。分时按整点分段并叠加均价线与量能；日、周、月 K 线支持均线、成本线、十字线和拖动缩放。
-
-![myStocks 分时窗口：寒武纪 688256](docs/screenshots/chart.png)
-
-### 大盘行情
-
-涨平跌、涨跌停、成交额与预测、全天涨跌趋势集中查看；左栏可切换涨跌分布和涨跌停池（含现价、成交额与封板形态），右侧是热门板块、热门概念、1 小时与 24 小时人气榜。
-
-![myStocks 大盘行情窗口：涨跌分布与热门板块](docs/screenshots/market.png)
+![myStocks Ratatui 终端行情首页，含指数与公开演示自选](docs/screenshots/terminal-home.png)
 
 ### 设置
 
-普通设置自动保存；自选股票、常用指数与自选分组在各自区域保存。各列表独立滚动。
+设置页在同一个交互式终端中编辑网络、刷新、图表、样式和同步选项；下图展示样式中的“摸鱼伪装 / 简洁模式”单个选择器，当前为关闭。
 
-![myStocks 设置窗口：刷新与交易时段](docs/screenshots/settings.png)
+![myStocks Ratatui 终端样式设置与摸鱼伪装选择器](docs/screenshots/terminal-settings.png)
+
+### 分时图
+
+分时页由首页选择证券后按 Enter 打开，显示价格、均价、昨收、交易时间轴和成交量。截图中的贵州茅台分时数据为实时网络请求结果。
+
+![myStocks Ratatui 终端贵州茅台分时图与成交量](docs/screenshots/terminal-timeline.png)
+
+### 日 K 图
+
+日 K 页按 `d` 切换，显示 OHLC、均线、成交量和可缩放平移的历史区间。截图中的蜡烛、均线和成交量均来自实际网络历史数据。
+
+![myStocks Ratatui 终端贵州茅台日 K 图、均线与成交量](docs/screenshots/terminal-daily.png)
 
 ## 功能
 
@@ -78,7 +80,7 @@ myStocks 是面向 Windows、macOS 和 Linux 的 Ratatui 终端看盘工具。�
 
 在 [GitHub Releases](https://github.com/log2c/myStocks/releases) 下载与系统及架构匹配的压缩包，解压后运行。macOS 本地打包默认采用 ad-hoc 签名，未做 Developer ID 公证。
 
-关闭功能窗口后，应用仍可通过系统托盘运行；退出请使用托盘菜单。
+解压后在终端中执行 `mystocks`（Windows 为 `mystocks.exe`），保持终端打开。macOS 打包的 `.app` 是终端启动器，双击会在 Terminal.app 中启动 TUI，而不是打开原生桌面界面。首页按 `q` 或 `Esc` 退出，任意页面可用 `Ctrl+q`/`Ctrl+c` 退出。
 
 ## 从源码构建
 
@@ -121,7 +123,7 @@ bash scripts/package-macos.sh arm64
 pwsh -File scripts/package-windows.ps1
 ```
 
-打包产物位于 `target/package/`。更多环境要求与桌面验收步骤见 [开发说明](docs/rust-development.md)，实际执行记录见 [验证记录](docs/rust-validation.md)。
+打包产物位于 `target/package/`。更多环境要求与终端验收步骤见 [开发说明](docs/rust-development.md)。
 
 ## 配置与自选数据
 
@@ -164,19 +166,19 @@ group_all_position: 0
 
 | 路径 | 职责 |
 |---|---|
-| `apps/mystocks` | 桌面入口、服务组装和启动诊断 |
+| `apps/mystocks` | 终端入口、服务组装和启动诊断 |
 | `crates/domain` | 证券、配置、交易时段、报价合并、金融及图表计算 |
 | `crates/application` | 业务端口、状态机、命令和 UI 快照 |
 | `crates/tdx` | 行情适配、连接池策略、证券目录、报价推送及行情聚合 |
-| `crates/infrastructure` | INI/YAML、HTTP（TDX 之外的同花顺/东方财富数据）、Gist、更新与日志 |
-| `crates/platform` | 托盘、热键、窗口、网卡和系统服务 |
-| `crates/ui-gpui` | GPUI 窗口、控件、图表绘制与输入 |
+| `crates/infrastructure` | TOML/YAML、HTTP（TDX 之外的同花顺/东方财富数据）、Gist、更新与日志 |
+| `crates/platform` | 网卡、进程实例、崩溃诊断和系统服务 |
+| `crates/ui-ratatui` | Ratatui 页面、表单、终端图表、主题与键盘输入 |
 
 MIT 许可的上游 Rust 行情协议库 [`log2c/tdx`](https://github.com/log2c/tdx/tree/rust-rewrite)（`rust-rewrite` 分支）作为 git 依赖引入，由 `Cargo.lock` 锁定到具体提交；升级使用 `cargo update -p tdx`。
 
-业务层与 UI 分离；界面通过 `Arc` 共享快照，更新视口时直接借用图表数据，避免每个窗口重复复制分时和 K 线数组。图表缓存最多保留 32 项，命令、事件及日志队列均有容量上限。
+业务层与 UI 分离；界面通过 `Arc` 共享快照，绘制时借用图表数据。图表缓存最多保留 32 项，命令、事件及日志队列均有容量上限。
 
-工程已移除不参与 Cargo 构建的旧 Qt/Go 源码、CMake 构建文件，以及未接入应用的文件监听模块；同时收紧 Tokio、Futures、tracing-subscriber 和 UI 后端特性。旧实现保留在 Git 历史中，托盘兼容素材仍保留供旧配置使用。源码和依赖清理会减少维护及构建负担；运行内存下降比例需要在相同负载下另行测量。
+当前 Cargo workspace 使用 Ratatui，不再依赖 GPUI 或桌面窗口运行时。旧 Qt/Go/GPUI 实现可在 Git 历史中查阅；`docs/screenshots/` 中未使用 `terminal-` 前缀的图片是旧桌面版本存档。
 
 架构见 [architecture.md](docs/architecture.md)，tdx 依赖的锁定与升级步骤见 [rust-development.md](docs/rust-development.md#tdx-依赖)。
 
