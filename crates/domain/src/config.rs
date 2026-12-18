@@ -343,8 +343,15 @@ pub struct AppearanceConfig {
     pub terminal_show_grid: bool,
     pub terminal_bold: bool,
     pub terminal_color_enabled: bool,
-    pub terminal_disguise_enabled: bool,
+    /// Optional new single-choice value; `None` means migrate legacy settings.
+    #[serde(default)]
+    pub terminal_disguise_choice: Option<String>,
+    /// Retained only to migrate configurations written before the single-choice setting.
+    pub terminal_disguise_enabled: Option<bool>,
+    /// Retained only to migrate configurations written before the single-choice setting.
     pub terminal_disguise_mode: String,
+    pub terminal_page_shortcut_modifier: String,
+    pub terminal_theme: String,
     pub floating_window_padding_px: f64,
     pub tray_icon_path: String,
     pub window_rect: Rect,
@@ -395,8 +402,11 @@ impl Default for AppearanceConfig {
             terminal_show_grid: false,
             terminal_bold: false,
             terminal_color_enabled: true,
-            terminal_disguise_enabled: false,
+            terminal_disguise_choice: Some("blank".into()),
+            terminal_disguise_enabled: None,
             terminal_disguise_mode: "blank".into(),
+            terminal_page_shortcut_modifier: "alt".into(),
+            terminal_theme: "auto".into(),
             floating_window_padding_px: f64::from(FLOATING_WINDOW_PADDING_PX),
             tray_icon_path: String::new(),
             window_rect: Rect::new(120, 120, 760, 280),
@@ -409,19 +419,39 @@ impl Default for AppearanceConfig {
     }
 }
 impl AppearanceConfig {
+    pub fn effective_terminal_disguise_choice(&self) -> &'static str {
+        if let Some(choice) = self.terminal_disguise_choice.as_deref() {
+            normalize_terminal_disguise_choice(choice)
+        } else if self.terminal_disguise_enabled == Some(false) {
+            "off"
+        } else {
+            normalize_terminal_disguise_choice(&self.terminal_disguise_mode)
+        }
+    }
+
     pub fn normalize(&mut self) {
         self.chart_window_rect = crate::normalize_chart_window_rect(self.chart_window_rect);
         self.opacity = clamp_finite(self.opacity, 0.2, 1.0, 0.9);
         self.language = normalize_language(&self.language).into();
-        self.terminal_disguise_mode = match self
-            .terminal_disguise_mode
+        self.terminal_disguise_mode =
+            normalize_terminal_disguise_choice(&self.terminal_disguise_mode).into();
+        self.terminal_disguise_choice = Some(self.effective_terminal_disguise_choice().into());
+        self.terminal_page_shortcut_modifier = match self
+            .terminal_page_shortcut_modifier
             .trim()
             .to_ascii_lowercase()
             .as_str()
         {
-            "processes" => "processes",
-            "simple" => "simple",
-            _ => "blank",
+            "ctrl_alt" => "ctrl_alt",
+            "function_keys" => "function_keys",
+            _ => "alt",
+        }
+        .into();
+        self.terminal_theme = match self.terminal_theme.trim().to_ascii_lowercase().as_str() {
+            "light" => "light",
+            "dark" => "dark",
+            "custom" => "custom",
+            _ => "auto",
         }
         .into();
         self.transparent_background_opacity = self.transparent_background_opacity.clamp(0, 100);
@@ -477,6 +507,15 @@ impl AppearanceConfig {
                     .unwrap_or(column.default_visible())
             })
             .collect()
+    }
+}
+
+fn normalize_terminal_disguise_choice(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "off" => "off",
+        "processes" => "processes",
+        "simple" => "simple",
+        _ => "blank",
     }
 }
 

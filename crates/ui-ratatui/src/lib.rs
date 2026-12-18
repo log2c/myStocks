@@ -1,12 +1,15 @@
 //! Ratatui terminal adapter for the application snapshot and command bridge.
 
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{
+        self, Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use mystocks_application::ui::{
-    AppSnapshot, ChartPeriod, FieldKind, FloatingStyle, QuoteRow, SettingField,
+    AppSnapshot, ChartPeriod, FieldKind, PageShortcutModifier, QuoteRow, SettingField,
     TerminalDisguiseMode, Tone, UiBridge, UiCommand, WatchMutation,
 };
 use ratatui::{
@@ -25,6 +28,8 @@ use std::{
 };
 
 mod market;
+mod theme;
+use theme::{Theme, ThemeEnvironment, ThemePreference};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -171,48 +176,77 @@ struct FunctionMenuItem {
 
 const FUNCTION_MENU: [FunctionMenuItem; 10] = [
     FunctionMenuItem {
-        key: "F1",
+        key: "1",
         label: "行情",
     },
     FunctionMenuItem {
-        key: "F2",
+        key: "2",
         label: "设置",
     },
     FunctionMenuItem {
-        key: "F3",
+        key: "3",
         label: "市场",
     },
     FunctionMenuItem {
-        key: "F4",
+        key: "4",
         label: "自选",
     },
     FunctionMenuItem {
-        key: "F5",
+        key: "5",
         label: "分组",
     },
     FunctionMenuItem {
-        key: "F6",
+        key: "6",
         label: "提醒",
     },
     FunctionMenuItem {
-        key: "F7",
+        key: "7",
         label: "更新",
     },
     FunctionMenuItem {
-        key: "F8",
+        key: "8",
         label: "同步",
     },
     FunctionMenuItem {
-        key: "F9",
+        key: "9",
         label: "诊断",
     },
     FunctionMenuItem {
-        key: "F10",
+        key: "0",
         label: "指数",
     },
 ];
 
-struct TerminalSession;
+#[derive(Default)]
+struct HomePeek {
+    until: Option<Instant>,
+}
+
+impl HomePeek {
+    fn active(&mut self, page: Page, now: Instant) -> bool {
+        if page != Page::Quotes || self.until.is_some_and(|until| now >= until) {
+            self.until = None;
+        }
+        self.until.is_some()
+    }
+
+    fn key(&mut self, kind: KeyEventKind, now: Instant, reports_release: bool) {
+        self.until = match kind {
+            KeyEventKind::Release => None,
+            KeyEventKind::Press | KeyEventKind::Repeat => Some(
+                now + if reports_release {
+                    Duration::from_secs(30)
+                } else {
+                    Duration::from_millis(800)
+                },
+            ),
+        };
+    }
+}
+
+struct TerminalSession {
+    enhanced_keyboard: bool,
+}
 
 impl TerminalSession {
     fn enter() -> io::Result<Self> {
@@ -221,28 +255,44 @@ impl TerminalSession {
             let _ = disable_raw_mode();
             return Err(error);
         }
-        Ok(Self)
+        let enhanced_keyboard = crossterm::terminal::supports_keyboard_enhancement()
+            .unwrap_or(false)
+            && execute!(
+                io::stdout(),
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                        | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+                )
+            )
+            .is_ok();
+        Ok(Self { enhanced_keyboard })
     }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
+        if self.enhanced_keyboard {
+            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), LeaveAlternateScreen);
     }
 }
 
 pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
-    let _session = TerminalSession::enter()?;
+    let theme_environment = ThemeEnvironment::capture();
+    let session = TerminalSession::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut snapshot = bridge.take_snapshot();
+    let mut theme = resolve_theme(theme_environment, &snapshot);
     let mut page = initial_page;
     let mut selected = 0usize;
     let mut section = 0usize;
     let mut editing: Option<EditorBuffer> = None;
     let mut option_focus = option_focus_for(&snapshot, page, section, selected);
-    let mut temporary_reveal_until: Option<Instant> = None;
+    let mut peek = HomePeek::default();
     let mut process_lines = Vec::new();
     let mut next_process_refresh = Instant::now();
     let mut candle_view = CandleViewport {
@@ -255,10 +305,8 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
     let shell_prompt = disguise_prompt();
 
     loop {
-        if temporary_reveal_until.is_some_and(|until| Instant::now() >= until) {
-            temporary_reveal_until = None;
-        }
-        if snapshot.terminal_style.disguise_enabled
+        let reveal = peek.active(page, Instant::now());
+        if page == Page::Quotes
             && snapshot.terminal_style.disguise_mode == TerminalDisguiseMode::Processes
             && Instant::now() >= next_process_refresh
         {
@@ -266,12 +314,16 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
             next_process_refresh = Instant::now() + Duration::from_secs(2);
         }
         terminal.draw(|frame| {
-            if snapshot.terminal_style.disguise_enabled && temporary_reveal_until.is_none() {
+            if snapshot.terminal_style.disguise_mode != TerminalDisguiseMode::Off
+                && page == Page::Quotes
+                && !reveal
+            {
                 draw_disguise(frame, &snapshot, &process_lines, &shell_prompt);
             } else {
-                draw(
+                draw_with_theme(
                     frame,
                     &snapshot,
+                    theme,
                     page,
                     selected,
                     section,
@@ -287,15 +339,11 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
         if event::poll(Duration::from_millis(100))? {
             match event::read()? {
                 Event::Key(key)
-                    if snapshot.terminal_style.disguise_enabled
+                    if snapshot.terminal_style.disguise_mode != TerminalDisguiseMode::Off
+                        && page == Page::Quotes
                         && key.code == KeyCode::Char(' ') =>
                 {
-                    match key.kind {
-                        KeyEventKind::Release => temporary_reveal_until = None,
-                        KeyEventKind::Press | KeyEventKind::Repeat => {
-                            temporary_reveal_until = Some(Instant::now() + Duration::from_secs(10));
-                        }
-                    }
+                    peek.key(key.kind, Instant::now(), session.enhanced_keyboard);
                 }
                 Event::Key(key)
                     if key.kind == KeyEventKind::Press
@@ -316,6 +364,7 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                 {
                     break;
                 }
+                Event::FocusLost => peek.until = None,
                 _ => {}
             }
         }
@@ -329,6 +378,7 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                 };
             }
             snapshot = next;
+            theme = resolve_theme(theme_environment, &snapshot);
             selected = selected.min(page_item_count(&snapshot, page, section).saturating_sub(1));
             let section_count = snapshot.settings.sections.len();
             section = section.min(section_count.saturating_sub(1));
@@ -338,6 +388,47 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn page_shortcut_target(
+    key: KeyCode,
+    modifiers: KeyModifiers,
+    preference: PageShortcutModifier,
+) -> Option<Page> {
+    let page_number = match preference {
+        PageShortcutModifier::Alt if modifiers == KeyModifiers::ALT => match key {
+            KeyCode::Char(character @ '1'..='9') => character.to_digit(10)? as usize - 1,
+            KeyCode::Char('0') => 9,
+            _ => return None,
+        },
+        PageShortcutModifier::CtrlAlt
+            if modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            match key {
+                KeyCode::Char(character @ '1'..='9') => character.to_digit(10)? as usize - 1,
+                KeyCode::Char('0') => 9,
+                _ => return None,
+            }
+        }
+        PageShortcutModifier::FunctionKeys if modifiers.is_empty() => match key {
+            KeyCode::F(number @ 1..=9) => usize::from(number - 1),
+            KeyCode::F(10) => 9,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(match page_number {
+        0 => Page::Quotes,
+        1 => Page::Settings,
+        2 => Page::Market,
+        3 => Page::Watchlist,
+        4 => Page::Groups,
+        5 => Page::Alerts,
+        6 => Page::Update,
+        7 => Page::Sync,
+        8 => Page::Diagnostics,
+        _ => Page::Indexes,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -355,6 +446,20 @@ fn handle_key(
     market_state: &mut market::MarketState,
     constituent_state: &mut market::ConstituentState,
 ) -> bool {
+    if let Some(next) = page_shortcut_target(
+        key,
+        modifiers,
+        snapshot.terminal_style.page_shortcut_modifier,
+    ) {
+        if next == Page::Update {
+            let _ = bridge.send(UiCommand::CheckUpdates);
+        }
+        switch_page(bridge, *page, next, selected);
+        *page = next;
+        *editing = None;
+        *option_focus = option_focus_for(snapshot, next, *section, *selected);
+        return false;
+    }
     if let Some(buffer) = editing.as_mut() {
         match key {
             KeyCode::Esc => *editing = None,
@@ -421,11 +526,20 @@ fn handle_key(
                 }
                 _ => *editing = None,
             },
-            KeyCode::Char(character) if !modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(character)
+                if !modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
+            {
                 buffer.insert(character)
             }
             _ => {}
         }
+        return false;
+    }
+    if modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
+        || (modifiers.contains(KeyModifiers::CONTROL) && !matches!(key, KeyCode::Char('q' | 'c')))
+    {
         return false;
     }
     if *page == Page::Market {
@@ -443,7 +557,8 @@ fn handle_key(
             *page = Page::Quotes;
             return false;
         }
-        if matches!(key, KeyCode::F(1..=10))
+        if matches!(key, KeyCode::Char('1'..='9' | '0'))
+            && modifiers.contains(KeyModifiers::CONTROL)
             || (modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(key, KeyCode::Char('q' | 'c')))
         {
@@ -467,7 +582,8 @@ fn handle_key(
             *selected = 0;
             return false;
         }
-        if !(matches!(key, KeyCode::F(1..=10))
+        if !(matches!(key, KeyCode::Char('1'..='9' | '0'))
+            && modifiers.contains(KeyModifiers::CONTROL)
             || (modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(key, KeyCode::Char('q' | 'c'))))
         {
@@ -497,7 +613,7 @@ fn handle_key(
             *page = Page::Quotes;
             false
         }
-        KeyCode::Char('q') | KeyCode::Esc => {
+        KeyCode::Char('q') => {
             let _ = bridge.send(UiCommand::Quit);
             true
         }
@@ -538,57 +654,6 @@ fn handle_key(
         KeyCode::Char('d') if *page == Page::Chart => set_period(bridge, ChartPeriod::Day),
         KeyCode::Char('w') if *page == Page::Chart => set_period(bridge, ChartPeriod::Week),
         KeyCode::Char('m') if *page == Page::Chart => set_period(bridge, ChartPeriod::Month),
-        KeyCode::F(1) => {
-            switch_page(bridge, *page, Page::Quotes, selected);
-            *page = Page::Quotes;
-            false
-        }
-        KeyCode::F(2) => {
-            switch_page(bridge, *page, Page::Settings, selected);
-            *page = Page::Settings;
-            false
-        }
-        KeyCode::F(3) => {
-            switch_page(bridge, *page, Page::Market, selected);
-            *page = Page::Market;
-            false
-        }
-        KeyCode::F(4) => {
-            switch_page(bridge, *page, Page::Watchlist, selected);
-            *page = Page::Watchlist;
-            false
-        }
-        KeyCode::F(5) => {
-            switch_page(bridge, *page, Page::Groups, selected);
-            *page = Page::Groups;
-            false
-        }
-        KeyCode::F(6) => {
-            switch_page(bridge, *page, Page::Alerts, selected);
-            *page = Page::Alerts;
-            false
-        }
-        KeyCode::F(7) => {
-            let _ = bridge.send(UiCommand::CheckUpdates);
-            switch_page(bridge, *page, Page::Update, selected);
-            *page = Page::Update;
-            false
-        }
-        KeyCode::F(8) => {
-            switch_page(bridge, *page, Page::Sync, selected);
-            *page = Page::Sync;
-            false
-        }
-        KeyCode::F(9) => {
-            switch_page(bridge, *page, Page::Diagnostics, selected);
-            *page = Page::Diagnostics;
-            false
-        }
-        KeyCode::F(10) => {
-            switch_page(bridge, *page, Page::Indexes, selected);
-            *page = Page::Indexes;
-            false
-        }
         KeyCode::Char('i') if *page == Page::Quotes => {
             switch_page(bridge, *page, Page::Indexes, selected);
             *page = Page::Indexes;
@@ -1116,6 +1181,22 @@ fn setting_value(field: &SettingField, text: &str) -> Result<Value, String> {
     }
 }
 
+fn resolve_theme(environment: ThemeEnvironment, snapshot: &AppSnapshot) -> Theme {
+    let preference = match snapshot.terminal_style.theme {
+        mystocks_application::ui::TerminalTheme::Auto => ThemePreference::Auto,
+        mystocks_application::ui::TerminalTheme::Light => ThemePreference::Light,
+        mystocks_application::ui::TerminalTheme::Dark => ThemePreference::Dark,
+        mystocks_application::ui::TerminalTheme::Custom => ThemePreference::Custom,
+    };
+    environment.resolve(
+        preference,
+        snapshot.terminal_style.color_enabled,
+        snapshot.terminal_style.bold,
+        &snapshot.floating_style,
+    )
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn draw(
     frame: &mut Frame<'_>,
@@ -1130,15 +1211,47 @@ fn draw(
     market_state: &mut market::MarketState,
     constituent_state: &mut market::ConstituentState,
 ) {
+    draw_with_theme(
+        frame,
+        snapshot,
+        resolve_theme(ThemeEnvironment::default(), snapshot),
+        page,
+        selected,
+        section,
+        editing,
+        option_focus,
+        candle_view,
+        show_function_menu,
+        market_state,
+        constituent_state,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_with_theme(
+    frame: &mut Frame<'_>,
+    snapshot: &AppSnapshot,
+    theme: Theme,
+    page: Page,
+    selected: usize,
+    section: usize,
+    editing: Option<&EditorBuffer>,
+    option_focus: usize,
+    candle_view: CandleViewport,
+    show_function_menu: bool,
+    market_state: &mut market::MarketState,
+    constituent_state: &mut market::ConstituentState,
+) {
     let area = frame.area();
+    frame.render_widget(Block::default().style(theme.base()), area);
     let show_function_menu = show_function_menu && area.height > 0;
     let content = Rect {
         height: area.height.saturating_sub(u16::from(show_function_menu)),
         ..area
     };
     match page {
-        Page::Quotes => draw_quotes(frame, content, snapshot, selected),
-        Page::Chart => draw_chart(frame, content, snapshot, candle_view),
+        Page::Quotes => draw_quotes(frame, content, snapshot, selected, theme),
+        Page::Chart => charts::draw_chart_with_theme(frame, content, snapshot, candle_view, theme),
         Page::Settings => draw_settings(
             frame,
             content,
@@ -1147,20 +1260,17 @@ fn draw(
             section,
             editing,
             option_focus,
+            theme,
         ),
-        Page::Market => market::draw_with_styles(
-            frame,
-            content,
-            snapshot,
-            market_state,
-            market_styles(snapshot),
-        ),
+        Page::Market => {
+            market::draw_with_styles(frame, content, snapshot, market_state, market_styles(theme))
+        }
         Page::Constituents => market::draw_constituents_with_styles(
             frame,
             content,
             snapshot,
             constituent_state,
-            market_styles(snapshot),
+            market_styles(theme),
         ),
         Page::Watchlist => draw_watchlist(frame, content, snapshot, selected, editing),
         Page::Indexes => draw_indexes(frame, content, snapshot, selected),
@@ -1171,10 +1281,31 @@ fn draw(
         Page::Diagnostics => draw_diagnostics(frame, content, snapshot, editing),
     }
     if show_function_menu {
-        draw_function_menu(frame, area, page);
+        draw_function_menu(
+            frame,
+            area,
+            page,
+            theme,
+            snapshot.terminal_style.page_shortcut_modifier,
+        );
     }
     if !snapshot.terminal_style.show_borders {
         remove_border_glyphs(frame);
+    }
+    // Enforce global controls even on widgets with their own default styles.
+    for cell in &mut frame.buffer_mut().content {
+        if cell.bg == Color::Reset {
+            cell.set_bg(theme.color(theme.background));
+        }
+        if cell.fg == Color::Reset {
+            cell.set_fg(theme.color(theme.foreground));
+        }
+        if !theme.enabled {
+            cell.set_fg(Color::Reset).set_bg(Color::Reset);
+        }
+        if !theme.bold {
+            cell.modifier.remove(Modifier::BOLD);
+        }
     }
 }
 
@@ -1187,6 +1318,7 @@ fn remove_border_glyphs(frame: &mut Frame<'_>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_settings(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1195,6 +1327,7 @@ fn draw_settings(
     section_index: usize,
     editing: Option<&EditorBuffer>,
     option_focus: usize,
+    theme: Theme,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1213,11 +1346,9 @@ fn draw_settings(
         .enumerate()
         .map(|(index, item)| {
             let style = if index == section_index {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
+                theme.heading()
             } else {
-                Style::default().fg(Color::Gray)
+                theme.text(theme.muted)
             };
             Span::styled(format!(" {}:{} ", index + 1, item.title), style)
         });
@@ -1239,7 +1370,7 @@ fn draw_settings(
         let state = if index == selected {
             Style::default().add_modifier(Modifier::REVERSED)
         } else if !field.enabled {
-            Style::default().fg(Color::DarkGray)
+            theme.text(theme.muted)
         } else {
             Style::default()
         };
@@ -1380,43 +1511,23 @@ fn setting_display_value(field: &SettingField, _option_focus: usize) -> String {
     }
 }
 
-fn market_styles(snapshot: &AppSnapshot) -> market::MarketStyles {
-    let accent = if snapshot.terminal_style.bold {
-        Style::default().add_modifier(Modifier::BOLD)
+fn market_styles(theme: Theme) -> market::MarketStyles {
+    let accent = if theme.bold {
+        theme.heading()
     } else {
-        Style::default()
+        theme.text(theme.accent)
     };
-    let selected = Style::default().add_modifier(Modifier::REVERSED);
-    if !snapshot.terminal_style.color_enabled {
-        let base = Style::default();
-        return market::MarketStyles {
-            base,
-            muted: base,
-            up: base,
-            down: base,
-            flat: base,
-            limit_up: base,
-            limit_down: base,
-            accent,
-            error: base,
-            selected,
-        };
-    }
-    let style = &snapshot.floating_style;
+    let selected = theme.selected();
     market::MarketStyles {
-        base: Style::default(),
-        muted: Style::default().fg(Color::DarkGray),
-        up: Style::default().fg(packed_color(style.up)),
-        down: Style::default().fg(packed_color(style.down)),
-        flat: Style::default().fg(packed_color(style.flat)),
-        limit_up: Style::default()
-            .fg(packed_color(style.up))
-            .add_modifier(Modifier::BOLD),
-        limit_down: Style::default()
-            .fg(packed_color(style.down))
-            .add_modifier(Modifier::BOLD),
+        base: theme.base(),
+        muted: theme.text(theme.muted),
+        up: theme.text(theme.up),
+        down: theme.text(theme.down),
+        flat: theme.text(theme.flat),
+        limit_up: theme.text(theme.up),
+        limit_down: theme.text(theme.down),
         accent,
-        error: Style::default().fg(Color::Yellow),
+        error: theme.text(theme.warning),
         selected,
     }
 }
@@ -1722,6 +1833,7 @@ fn draw_disguise(
             frame.render_widget(Paragraph::new(lines), area);
         }
         TerminalDisguiseMode::Simple => draw_plain_quotes(frame, area, snapshot),
+        TerminalDisguiseMode::Off => frame.render_widget(Paragraph::new(""), area),
     }
 }
 
@@ -1822,48 +1934,45 @@ fn draw_plain_quotes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot) 
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_function_menu(frame: &mut Frame<'_>, area: Rect, page: Page) {
+fn draw_function_menu(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    page: Page,
+    theme: Theme,
+    modifier: PageShortcutModifier,
+) {
     if area.height == 0 {
         return;
     }
     let compact = area.width < 112;
-    let active_key = match page {
-        Page::Quotes | Page::Chart => "F1",
-        Page::Settings => "F2",
-        Page::Market | Page::Constituents => "F3",
-        Page::Watchlist => "F4",
-        Page::Groups => "F5",
-        Page::Alerts => "F6",
-        Page::Update => "F7",
-        Page::Sync => "F8",
-        Page::Diagnostics => "F9",
-        Page::Indexes => "F10",
+    let active_index = match page {
+        Page::Quotes | Page::Chart => 0,
+        Page::Settings => 1,
+        Page::Market | Page::Constituents => 2,
+        Page::Watchlist => 3,
+        Page::Groups => 4,
+        Page::Alerts => 5,
+        Page::Update => 6,
+        Page::Sync => 7,
+        Page::Diagnostics => 8,
+        Page::Indexes => 9,
     };
-    let menu = FUNCTION_MENU.iter().map(|item| {
-        let label = if compact {
-            match item.key {
-                "F1" => "行",
-                "F2" => "设",
-                "F3" => "市",
-                "F4" => "自",
-                "F5" => "组",
-                "F6" => "提",
-                "F7" => "更",
-                "F8" => "同",
-                "F9" => "诊",
-                _ => "指",
-            }
-        } else {
-            item.label
+    let menu = FUNCTION_MENU.iter().enumerate().map(|(index, item)| {
+        let digit = item.key;
+        let label = match modifier {
+            PageShortcutModifier::Alt if compact => format!("A{digit}"),
+            PageShortcutModifier::Alt => format!("Alt+{digit}"),
+            PageShortcutModifier::CtrlAlt if compact => format!("CA{digit}"),
+            PageShortcutModifier::CtrlAlt => format!("Ctrl+Alt+{digit}"),
+            PageShortcutModifier::FunctionKeys if digit == "0" => "F10".to_owned(),
+            PageShortcutModifier::FunctionKeys => format!("F{}", digit),
         };
-        let style = if item.key == active_key {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
+        let style = if index == active_index {
+            theme.heading()
         } else {
-            Style::default().fg(Color::Gray)
+            theme.text(theme.muted)
         };
-        Span::styled(format!("{}:{} ", item.key, label), style)
+        Span::styled(format!("{label}:{} ", item.label), style)
     });
     frame.render_widget(
         Paragraph::new(Line::from_iter(menu)),
@@ -1875,7 +1984,13 @@ fn draw_function_menu(frame: &mut Frame<'_>, area: Rect, page: Page) {
     );
 }
 
-fn draw_quotes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selected: usize) {
+fn draw_quotes(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    selected: usize,
+    theme: Theme,
+) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1901,11 +2016,9 @@ fn draw_quotes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, select
                 group.name == snapshot.active_group
             };
             let style = if active {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                theme.heading().add_modifier(Modifier::UNDERLINED)
             } else {
-                Style::default().fg(Color::Gray)
+                theme.text(theme.muted)
             };
             Span::styled(format!(" {number}:{} ", group.name), style)
         });
@@ -1926,15 +2039,9 @@ fn draw_quotes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, select
         Style::default()
     });
     let rows = snapshot.rows.iter().flat_map(|row| {
-        let rendered = quote_table_row_with_colors(
-            row,
-            &visible,
-            &snapshot.floating_style,
-            snapshot.terminal_style.color_enabled,
-        );
+        let rendered = quote_table_row_with_colors(row, &visible, theme);
         let separator = snapshot.terminal_style.show_grid.then(|| {
-            Row::new(std::iter::repeat_n("─", visible.len()))
-                .style(Style::default().fg(Color::DarkGray))
+            Row::new(std::iter::repeat_n("─", visible.len())).style(theme.text(theme.grid))
         });
         std::iter::once(rendered).chain(separator)
     });
@@ -2027,61 +2134,295 @@ fn terminal_column_widths(
 fn quote_table_row_with_colors<'a>(
     row: &'a QuoteRow,
     columns: &[&mystocks_application::ui::ColumnView],
-    style: &FloatingStyle,
-    color_enabled: bool,
+    theme: Theme,
 ) -> Row<'a> {
     Row::new(columns.iter().map(|column| {
         row.cells
             .get(column.id)
             .map(|cell| {
-                let cell_style = if color_enabled {
-                    column_style(column, cell.tone, style)
-                } else {
-                    Style::default()
-                };
+                let cell_style = column_style(column, cell.tone, theme);
                 Cell::from(cell.text.clone()).style(cell_style)
             })
             .unwrap_or_else(|| Cell::from("—"))
     }))
 }
 
-fn column_style(
-    column: &mystocks_application::ui::ColumnView,
-    tone: Tone,
-    style: &FloatingStyle,
-) -> Style {
+fn column_style(column: &mystocks_application::ui::ColumnView, tone: Tone, theme: Theme) -> Style {
     if column.tone_enabled {
-        tone_style(tone, style)
+        theme.tone(tone)
     } else {
-        Style::default().fg(packed_color(style.foreground))
+        theme.base()
     }
 }
 
 #[path = "charts.rs"]
 mod charts;
-use charts::draw_chart;
 #[cfg(test)]
 use charts::{dense_line, padded_range, timeline_axis_labels, timeline_x, trade_axis_length};
-fn tone_style(tone: Tone, style: &FloatingStyle) -> Style {
-    let color = match tone {
-        Tone::Up => packed_color(style.up),
-        Tone::Down => packed_color(style.down),
-        Tone::Muted => Color::DarkGray,
-        Tone::Warning => Color::Yellow,
-        Tone::Neutral => packed_color(style.foreground),
-    };
-    Style::default().fg(color)
-}
-
-fn packed_color(rgba: u32) -> Color {
-    let [red, green, blue, _] = rgba.to_be_bytes();
-    Color::Rgb(red, green, blue)
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mystocks_application::ui::FloatingStyle;
     use ratatui::{Terminal, backend::TestBackend};
+
+    fn render_themed_page(
+        snapshot: &AppSnapshot,
+        page: Page,
+        environment: ThemeEnvironment,
+    ) -> ratatui::buffer::Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        let rendered = terminal
+            .draw(|frame| {
+                draw_with_theme(
+                    frame,
+                    snapshot,
+                    resolve_theme(environment, snapshot),
+                    page,
+                    0,
+                    0,
+                    None,
+                    0,
+                    CandleViewport::default(),
+                    true,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
+                );
+            })
+            .unwrap();
+        rendered.buffer.clone()
+    }
+
+    #[test]
+    fn terminal_palettes_apply_to_quotes_settings_market_and_function_menu() {
+        use mystocks_application::ui::TerminalTheme;
+        let mut snapshot = AppSnapshot::default();
+        snapshot.terminal_style.bold = false;
+        for page in [
+            Page::Quotes,
+            Page::Settings,
+            Page::Market,
+            Page::Constituents,
+        ] {
+            for (preference, background) in [
+                (TerminalTheme::Auto, Color::Reset),
+                (TerminalTheme::Light, Color::Rgb(250, 250, 250)),
+                (TerminalTheme::Dark, Color::Rgb(18, 18, 18)),
+            ] {
+                snapshot.terminal_style.theme = preference;
+                let theme = resolve_theme(ThemeEnvironment::default(), &snapshot);
+                let buffer = render_themed_page(&snapshot, page, ThemeEnvironment::default());
+                assert!(
+                    buffer.content.iter().all(|cell| cell.bg == background),
+                    "{page:?} {preference:?}"
+                );
+                assert!(buffer.content.iter().any(|cell| cell.fg == theme.accent));
+                assert!(
+                    buffer
+                        .content
+                        .iter()
+                        .all(|cell| !cell.modifier.contains(Modifier::BOLD))
+                );
+            }
+        }
+        snapshot.terminal_style.theme = TerminalTheme::Custom;
+        snapshot.floating_style.background = 0x203040ff;
+        snapshot.floating_style.foreground = 0x102030ff;
+        let buffer = render_themed_page(&snapshot, Page::Quotes, ThemeEnvironment::default());
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.bg == Color::Rgb(32, 48, 64))
+        );
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|cell| cell.fg == Color::Rgb(16, 32, 48))
+        );
+    }
+
+    #[test]
+    fn no_color_and_color_toggle_clear_every_page_without_removing_selection() {
+        use mystocks_application::ui::TerminalTheme;
+        let mut snapshot = AppSnapshot::default();
+        snapshot.terminal_style.theme = TerminalTheme::Custom;
+        snapshot.chart.timeline = vec![mystocks_application::ui::TimelinePoint {
+            price: 10.0,
+            average: Some(9.5),
+            volume: 100.0,
+            ..Default::default()
+        }];
+        snapshot.terminal_columns = vec![mystocks_application::ui::ColumnView {
+            id: 0,
+            visible: true,
+            tone_enabled: true,
+            ..Default::default()
+        }];
+        snapshot.rows = vec![QuoteRow {
+            cells: vec![mystocks_application::ui::Cell {
+                text: "+1.0".into(),
+                tone: Tone::Up,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        for environment in [
+            ThemeEnvironment {
+                no_color: true,
+                background: None,
+            },
+            ThemeEnvironment::default(),
+        ] {
+            snapshot.terminal_style.color_enabled = environment.no_color;
+            for page in [
+                Page::Quotes,
+                Page::Settings,
+                Page::Market,
+                Page::Constituents,
+                Page::Chart,
+                Page::Watchlist,
+                Page::Indexes,
+                Page::Groups,
+                Page::Alerts,
+                Page::Sync,
+                Page::Update,
+                Page::Diagnostics,
+            ] {
+                let buffer = render_themed_page(&snapshot, page, environment);
+                assert!(
+                    buffer
+                        .content
+                        .iter()
+                        .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset),
+                    "{page:?}"
+                );
+                if page == Page::Quotes {
+                    assert!(
+                        buffer
+                            .content
+                            .iter()
+                            .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn navigation_matches_exact_configured_modifier_and_all_pages() {
+        let expected = [
+            Page::Quotes,
+            Page::Settings,
+            Page::Market,
+            Page::Watchlist,
+            Page::Groups,
+            Page::Alerts,
+            Page::Update,
+            Page::Sync,
+            Page::Diagnostics,
+            Page::Indexes,
+        ];
+        for (index, page) in expected.into_iter().enumerate() {
+            let digit = char::from_digit(((index + 1) % 10) as u32, 10).unwrap();
+            assert_eq!(
+                page_shortcut_target(
+                    KeyCode::Char(digit),
+                    KeyModifiers::ALT,
+                    PageShortcutModifier::Alt
+                ),
+                Some(page)
+            );
+            assert_eq!(
+                page_shortcut_target(
+                    KeyCode::Char(digit),
+                    KeyModifiers::CONTROL | KeyModifiers::ALT,
+                    PageShortcutModifier::CtrlAlt
+                ),
+                Some(page)
+            );
+            assert_eq!(
+                page_shortcut_target(
+                    KeyCode::F((index + 1) as u8),
+                    KeyModifiers::NONE,
+                    PageShortcutModifier::FunctionKeys
+                ),
+                Some(page)
+            );
+            for modifiers in [
+                KeyModifiers::NONE,
+                KeyModifiers::CONTROL,
+                KeyModifiers::ALT | KeyModifiers::SHIFT,
+            ] {
+                assert_eq!(
+                    page_shortcut_target(
+                        KeyCode::Char(digit),
+                        modifiers,
+                        PageShortcutModifier::Alt
+                    ),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn alt_navigation_precedes_page_local_keys_and_discards_unsubmitted_editor() {
+        for origin in [
+            Page::Quotes,
+            Page::Chart,
+            Page::Market,
+            Page::Constituents,
+            Page::Settings,
+        ] {
+            let snapshot = AppSnapshot::default();
+            let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 16);
+            let mut page = origin;
+            let mut editing = Some(EditorBuffer::from("unsubmitted"));
+            let quit = handle_key(
+                KeyCode::Char('5'),
+                KeyModifiers::ALT,
+                &snapshot,
+                &bridge,
+                &mut page,
+                &mut 0,
+                &mut 0,
+                &mut editing,
+                &mut 0,
+                &mut CandleViewport::default(),
+                &mut market::MarketState::default(),
+                &mut market::ConstituentState::default(),
+            );
+            assert!(!quit);
+            assert_eq!(page, Page::Groups);
+            assert!(editing.is_none());
+            while let Ok(command) = commands.try_recv() {
+                assert!(!matches!(
+                    command,
+                    UiCommand::Quit
+                        | UiCommand::SetChartPeriod { .. }
+                        | UiCommand::SetSetting { .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn home_peek_release_expiry_and_page_change_are_safe() {
+        let now = Instant::now();
+        let mut peek = HomePeek::default();
+        peek.key(KeyEventKind::Press, now, true);
+        assert!(peek.active(Page::Quotes, now));
+        peek.key(KeyEventKind::Release, now, true);
+        assert!(!peek.active(Page::Quotes, now));
+        peek.key(KeyEventKind::Press, now, false);
+        assert!(!peek.active(Page::Quotes, now + Duration::from_secs(1)));
+        peek.key(KeyEventKind::Repeat, now, false);
+        assert!(peek.active(Page::Quotes, now));
+        assert!(!peek.active(Page::Settings, now));
+        assert!(!peek.active(Page::Quotes, now));
+    }
 
     #[test]
     fn editor_buffer_moves_and_edits_utf8_at_the_cursor() {
@@ -2220,8 +2561,10 @@ mod tests {
             down: 0x00ff00ff,
             ..Default::default()
         };
-        let foreground = column_style(&columns[0], Tone::Up, &style);
-        let tone = column_style(&columns[1], Tone::Down, &style);
+        let theme =
+            ThemeEnvironment::default().resolve(ThemePreference::Custom, true, false, &style);
+        let foreground = column_style(&columns[0], Tone::Up, theme);
+        let tone = column_style(&columns[1], Tone::Down, theme);
         assert_eq!(foreground.fg, Some(Color::Rgb(0x11, 0x22, 0x33)));
         assert_eq!(tone.fg, Some(Color::Rgb(0x00, 0xff, 0x00)));
     }
@@ -2274,8 +2617,7 @@ mod tests {
             .collect();
         let title = lines.join("\n");
         assert!(!title.contains("myStocks 行情"));
-        assert!(title.contains("F1:行"));
-        assert!(title.contains("F10:指"));
+        assert!(title.contains("A1:行"));
         let compact_lines: Vec<String> = lines
             .iter()
             .map(|line| {

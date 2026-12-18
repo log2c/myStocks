@@ -522,6 +522,15 @@ async fn terminal_style_snapshot_tracks_persisted_options_and_network_choices_ar
     assert!(initial.terminal_style.show_header);
     assert!(initial.terminal_style.show_borders);
     assert!(initial.terminal_style.color_enabled);
+    assert_eq!(
+        initial.terminal_style.page_shortcut_modifier,
+        PageShortcutModifier::Alt
+    );
+    assert_eq!(initial.terminal_style.theme, TerminalTheme::Auto);
+    assert_eq!(
+        initial.terminal_style.disguise_mode,
+        TerminalDisguiseMode::Blank
+    );
 
     for (key, value) in [
         ("appearance.terminal_show_header", json!(false)),
@@ -529,13 +538,18 @@ async fn terminal_style_snapshot_tracks_persisted_options_and_network_choices_ar
         ("appearance.terminal_show_grid", json!(true)),
         ("appearance.terminal_bold", json!(true)),
         ("appearance.terminal_color_enabled", json!(false)),
-        ("appearance.terminal_disguise_enabled", json!(true)),
-        ("appearance.terminal_disguise_mode", json!("processes")),
+        ("appearance.terminal_disguise_choice", json!("processes")),
+        (
+            "appearance.terminal_page_shortcut_modifier",
+            json!("ctrl_alt"),
+        ),
+        ("appearance.terminal_theme", json!("dark")),
     ] {
         set(&bridge, key, value).await;
     }
     let saved = wait_for(&bridge, |snapshot| {
-        !snapshot.settings.dirty && mock.config().appearance.terminal_disguise_mode == "processes"
+        !snapshot.settings.dirty
+            && mock.config().appearance.terminal_disguise_choice.as_deref() == Some("processes")
     })
     .await;
     assert!(!saved.terminal_style.show_header);
@@ -543,11 +557,60 @@ async fn terminal_style_snapshot_tracks_persisted_options_and_network_choices_ar
     assert!(saved.terminal_style.show_grid);
     assert!(saved.terminal_style.bold);
     assert!(!saved.terminal_style.color_enabled);
-    assert!(saved.terminal_style.disguise_enabled);
     assert_eq!(
         saved.terminal_style.disguise_mode,
         TerminalDisguiseMode::Processes
     );
+    assert_eq!(
+        saved.terminal_style.page_shortcut_modifier,
+        PageShortcutModifier::CtrlAlt
+    );
+    assert_eq!(saved.terminal_style.theme, TerminalTheme::Dark);
+    assert_eq!(
+        mock.config().appearance.terminal_page_shortcut_modifier,
+        "ctrl_alt"
+    );
+    assert_eq!(mock.config().appearance.terminal_theme, "dark");
+    stop(bridge, task).await;
+
+    let (bridge, task) = ready(&mock, true).await;
+    assert_eq!(bridge.snapshot().terminal_style, saved.terminal_style);
+    for (modifier, expected_modifier) in [
+        ("function_keys", PageShortcutModifier::FunctionKeys),
+        ("alt", PageShortcutModifier::Alt),
+    ] {
+        set(
+            &bridge,
+            "appearance.terminal_page_shortcut_modifier",
+            json!(modifier),
+        )
+        .await;
+        wait_for(&bridge, |snapshot| {
+            !snapshot.settings.dirty
+                && snapshot.terminal_style.page_shortcut_modifier == expected_modifier
+                && mock.config().appearance.terminal_page_shortcut_modifier == modifier
+        })
+        .await;
+    }
+    for (theme, expected_theme) in [
+        ("light", TerminalTheme::Light),
+        ("custom", TerminalTheme::Custom),
+        ("auto", TerminalTheme::Auto),
+    ] {
+        set(&bridge, "appearance.terminal_theme", json!(theme)).await;
+        wait_for(&bridge, |snapshot| {
+            !snapshot.settings.dirty
+                && snapshot.terminal_style.theme == expected_theme
+                && mock.config().appearance.terminal_theme == theme
+        })
+        .await;
+    }
+    set(&bridge, "appearance.terminal_disguise_choice", json!("off")).await;
+    wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty
+            && snapshot.terminal_style.disguise_mode == TerminalDisguiseMode::Off
+    })
+    .await;
     stop(bridge, task).await;
 }
 

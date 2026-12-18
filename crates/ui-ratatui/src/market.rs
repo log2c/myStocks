@@ -973,6 +973,7 @@ fn draw_trend(frame: &mut Frame<'_>, area: Rect, market: &MarketView, styles: Ma
         }
     }
     let chart = Chart::new(datasets)
+        .style(styles.base)
         .x_axis(
             Axis::default()
                 .style(styles.muted)

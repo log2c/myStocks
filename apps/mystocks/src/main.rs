@@ -22,7 +22,7 @@ fn main() -> Result<()> {
         .collect();
     if arguments.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "myStocks {}\n\n用法：mystocks [--data-dir PATH] [--offline] [--no-cloud-sync] [--settings] [--market] [--check] [--import-legacy PATH]\n\n默认在终端显示自选行情与分时图\n--settings 使用原生设置窗口（独立启动）\n--data-dir 使用隔离配置与自选目录，不访问已有配置\n--offline 离线打开界面\n--no-cloud-sync 禁用自动 Gist 同步与自动更新检查\n--check 仅验证配置及行情链路，不打开界面\n--import-legacy PATH 显式合并旧 data.yaml 到 watchlist.yaml 后退出，保留源文件及已有自选",
+            "myStocks {}\n\n用法：mystocks [--data-dir PATH] [--offline] [--no-cloud-sync] [--settings] [--market] [--check] [--import-legacy PATH]\n\n默认在交互式终端显示自选行情与分时图（需要 TTY）\n--settings 打开终端内设置页\n--market 打开终端内市场页\n--data-dir 使用隔离配置与自选目录，不访问已有配置\n--offline 离线打开界面\n--no-cloud-sync 禁用自动 Gist 同步与自动更新检查\n--check 仅验证配置及行情链路，不打开界面\n--import-legacy PATH 显式合并旧 data.yaml 到 watchlist.yaml 后退出，保留源文件及已有自选",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());

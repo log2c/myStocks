@@ -1,12 +1,15 @@
 //! Chart rendering and indicator preparation for the terminal adapter.
 
-use super::{CandleViewport, packed_color};
+use super::CandleViewport;
+#[cfg(test)]
+use super::theme::ThemeEnvironment;
+use super::theme::{ChartPalette, Theme};
 use mystocks_application::ui::{AppSnapshot, Candle, ChartPeriod, ChartTradePeriod, ChartView};
 use mystocks_domain::chart::{candle_body_filled, moving_average_color, moving_average_values};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     symbols,
     text::{Line, Span},
     widgets::{
@@ -19,13 +22,32 @@ use std::ops::Range;
 type Samples = Vec<(f64, f64)>;
 type Segments = Vec<Samples>;
 
+#[cfg(test)]
 pub(super) fn draw_chart(
     frame: &mut Frame<'_>,
     area: Rect,
     snapshot: &AppSnapshot,
     candle_view: CandleViewport,
 ) {
+    draw_chart_with_theme(
+        frame,
+        area,
+        snapshot,
+        candle_view,
+        super::resolve_theme(ThemeEnvironment::default(), snapshot),
+    );
+}
+
+pub(super) fn draw_chart_with_theme(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    candle_view: CandleViewport,
+    theme: Theme,
+) {
     let chart = &snapshot.chart;
+    let palette = theme.chart(&chart.style);
+    frame.render_widget(Paragraph::new("").style(palette.style()), area);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -55,7 +77,7 @@ pub(super) fn draw_chart(
             price_text(last_price),
             change,
         ))
-        .style(Style::default().add_modifier(Modifier::BOLD)),
+        .style(theme.heading()),
         chunks[0],
     );
     if chart.loading {
@@ -66,17 +88,34 @@ pub(super) fn draw_chart(
         if chart.timeline.is_empty() {
             frame.render_widget(Paragraph::new("暂无分时数据"), chunks[1]);
         } else {
-            draw_timeline(frame, chunks[1], chart);
+            draw_timeline(frame, chunks[1], chart, palette);
         }
     } else if chart.candles.is_empty() {
         frame.render_widget(Paragraph::new("暂无 K 线数据"), chunks[1]);
     } else {
-        draw_candles(frame, chunks[1], chart, candle_view);
+        draw_candles(frame, chunks[1], chart, candle_view, palette);
     }
     frame.render_widget(
-        Paragraph::new("t 分时 5 五日 d 日K w 周K m 月K  + 放大 - 缩小 ←/→ 平移 Esc 返回"),
+        Paragraph::new("t 分时 5 五日 d 日K w 周K m 月K  + 放大 - 缩小 ←/→ 平移 Esc 返回")
+            .style(palette.style()),
         chunks[2],
     );
+    // Wide glyph continuation cells and canvas internals can reset inherited
+    // colors. Restore only defaults inside this chart; Auto stays terminal-native.
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let cell = &mut frame.buffer_mut()[(x, y)];
+            if cell.bg == Color::Reset {
+                cell.set_bg(palette.background);
+            }
+            if cell.fg == Color::Reset {
+                cell.set_fg(palette.foreground);
+            }
+            if !palette.enabled {
+                cell.set_fg(Color::Reset);
+            }
+        }
+    }
 }
 
 fn period_name(period: ChartPeriod) -> &'static str {
@@ -282,7 +321,7 @@ fn legend_layout(frame: &mut Frame<'_>, area: Rect, spans: Vec<Span<'static>>) -
     chunks[1]
 }
 
-fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView) {
+fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, palette: ChartPalette) {
     let prices = timeline_segments(chart, false);
     let averages = timeline_segments(chart, true);
     let end_x = trade_axis_length(&chart.trade_periods).max(
@@ -305,26 +344,23 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView) {
         vec![
             Span::styled(
                 format!("价格 {}  ", price_text(last.map(|point| point.price))),
-                packed_color(chart.style.price),
+                palette.price,
             ),
             Span::styled(
                 format!(
                     "均价 {}  ",
                     price_text(last.and_then(|point| point.average))
                 ),
-                packed_color(chart.style.average),
+                palette.average,
             ),
             Span::styled(
                 format!("昨收 {}", price_text(chart.pre_close)),
-                Color::DarkGray,
+                palette.reference,
             ),
         ],
     );
     let mut datasets = Vec::new();
-    for (segments, color) in [
-        (&prices, packed_color(chart.style.price)),
-        (&averages, packed_color(chart.style.average)),
-    ] {
+    for (segments, color) in [(&prices, palette.price), (&averages, palette.average)] {
         for segment in segments {
             datasets.push(
                 Dataset::default()
@@ -339,7 +375,7 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView) {
         Dataset::default()
             .marker(symbols::Marker::Braille)
             .graph_type(GraphType::Line)
-            .style(Style::default().fg(Color::DarkGray))
+            .style(Style::default().fg(palette.reference))
             .data(&reference),
     );
     let areas =
@@ -354,11 +390,7 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView) {
         .collect::<Vec<_>>();
     frame.render_widget(
         Chart::new(datasets)
-            .style(
-                Style::default()
-                    .bg(packed_color(chart.style.background))
-                    .fg(packed_color(chart.style.foreground)),
-            )
+            .style(palette.style())
             .block(
                 Block::default()
                     .title("价格 / 均价 / 昨收")
@@ -384,20 +416,15 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView) {
         "成交量",
         (0.0, max_volume),
         &time_labels(chart),
-        chart,
+        palette,
     );
     frame.render_widget(
         Canvas::default()
-            .background_color(packed_color(chart.style.background))
+            .background_color(palette.background)
             .x_bounds([0.0, end_x])
             .y_bounds([0.0, max_volume])
             .paint(|context| {
-                draw_grid(
-                    context,
-                    (0.0, end_x),
-                    (0.0, max_volume),
-                    packed_color(chart.style.grid),
-                );
+                draw_grid(context, (0.0, end_x), (0.0, max_volume), palette.grid);
                 for point in &chart.timeline {
                     if point.volume.is_finite() && point.volume > 0.0 {
                         context.draw(&CanvasLine {
@@ -405,7 +432,7 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView) {
                             y1: 0.0,
                             x2: sample_x(chart, point.timestamp),
                             y2: point.volume,
-                            color: packed_color(chart.style.average),
+                            color: palette.average,
                         });
                     }
                 }
@@ -479,7 +506,7 @@ fn candle_legend(
     averages: &[MovingAverage],
     last_index: usize,
     cost: Option<f64>,
-    style: &mystocks_application::ui::ChartStyle,
+    palette: ChartPalette,
 ) -> Vec<Span<'static>> {
     let mut legend: Vec<_> = averages
         .iter()
@@ -490,14 +517,14 @@ fn candle_legend(
                     average.period,
                     price_text(average.values[last_index])
                 ),
-                average.color,
+                palette.indicator(average.color),
             )
         })
         .collect();
     if let Some(cost) = cost.filter(|value| value.is_finite()) {
         legend.push(Span::styled(
             format!("成本 {}  ", price_text(Some(cost))),
-            packed_color(style.cost),
+            palette.cost,
         ));
     }
     legend
@@ -510,11 +537,9 @@ fn canvas_axes(
     title: &str,
     bounds: (f64, f64),
     labels: &[Span<'_>],
-    chart: &ChartView,
+    palette: ChartPalette,
 ) -> Rect {
-    let style = Style::default()
-        .fg(packed_color(chart.style.foreground))
-        .bg(packed_color(chart.style.background));
+    let style = palette.style();
     let block = Block::default()
         .title(title.to_owned())
         .borders(Borders::ALL)
@@ -578,7 +603,13 @@ fn draw_grid(context: &mut Context<'_>, x: (f64, f64), y: (f64, f64), color: Col
     }
 }
 
-fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, candle_view: CandleViewport) {
+fn draw_candles(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    chart: &ChartView,
+    candle_view: CandleViewport,
+    palette: ChartPalette,
+) {
     let range = candle_view.range(chart.candles.len());
     let visible = &chart.candles[range.clone()];
     if visible.is_empty() {
@@ -596,7 +627,7 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, candle_vie
         .map(|candle| candle.volume)
         .filter(|value| value.is_finite() && *value >= 0.0)
         .fold(1.0_f64, f64::max);
-    let legend = candle_legend(&averages, range.end - 1, chart.cost, &chart.style);
+    let legend = candle_legend(&averages, range.end - 1, chart.cost, palette);
     let area = if legend.is_empty() {
         area
     } else {
@@ -616,19 +647,24 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, candle_vie
         visible.len(),
         chart.candles.len()
     );
-    let plot = canvas_axes(frame, areas[0], &title, bounds, &labels, chart);
+    let plot = canvas_axes(frame, areas[0], &title, bounds, &labels, palette);
     let x_bounds = (-0.5, visible.len() as f64 - 0.5);
     let segments: Vec<_> = averages
         .iter()
-        .map(|average| (average.color, visible_average(average, range.clone())))
+        .map(|average| {
+            (
+                palette.indicator(average.color),
+                visible_average(average, range.clone()),
+            )
+        })
         .collect();
     frame.render_widget(
         Canvas::default()
-            .background_color(packed_color(chart.style.background))
+            .background_color(palette.background)
             .x_bounds([x_bounds.0, x_bounds.1])
             .y_bounds([bounds.0, bounds.1])
             .paint(|context| {
-                draw_grid(context, x_bounds, bounds, packed_color(chart.style.grid));
+                draw_grid(context, x_bounds, bounds, palette.grid);
                 for (index, candle) in visible
                     .iter()
                     .enumerate()
@@ -636,9 +672,9 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, candle_vie
                 {
                     let x = index as f64;
                     let color = if candle.close >= candle.open {
-                        packed_color(chart.style.up)
+                        palette.up
                     } else {
-                        packed_color(chart.style.down)
+                        palette.down
                     };
                     let bottom = candle.open.min(candle.close);
                     let top = candle.open.max(candle.close);
@@ -696,7 +732,7 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, candle_vie
                         y1: cost,
                         x2: x_bounds.1,
                         y2: cost,
-                        color: packed_color(chart.style.cost),
+                        color: palette.cost,
                     });
                 }
                 context.layer();
@@ -725,25 +761,27 @@ fn draw_candles(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, candle_vie
             }),
         plot,
     );
-    let volume_plot = canvas_axes(frame, areas[1], "成交量", (0.0, volume_max), &labels, chart);
+    let volume_plot = canvas_axes(
+        frame,
+        areas[1],
+        "成交量",
+        (0.0, volume_max),
+        &labels,
+        palette,
+    );
     frame.render_widget(
         Canvas::default()
-            .background_color(packed_color(chart.style.background))
+            .background_color(palette.background)
             .x_bounds([x_bounds.0, x_bounds.1])
             .y_bounds([0.0, volume_max])
             .paint(|context| {
-                draw_grid(
-                    context,
-                    x_bounds,
-                    (0.0, volume_max),
-                    packed_color(chart.style.grid),
-                );
+                draw_grid(context, x_bounds, (0.0, volume_max), palette.grid);
                 for (index, candle) in visible.iter().enumerate() {
                     if valid_candle(candle) && candle.volume.is_finite() && candle.volume > 0.0 {
                         let color = if candle.close >= candle.open {
-                            packed_color(chart.style.up)
+                            palette.up
                         } else {
-                            packed_color(chart.style.down)
+                            palette.down
                         };
                         context.draw(&CanvasLine {
                             x1: index as f64,
@@ -780,6 +818,11 @@ mod tests {
     use mystocks_application::ui::TimelinePoint;
     use ratatui::{Terminal, backend::TestBackend};
 
+    fn test_palette(chart: &ChartView) -> ChartPalette {
+        super::super::resolve_theme(ThemeEnvironment::default(), &AppSnapshot::default())
+            .chart(&chart.style)
+    }
+
     fn candle(close: f64) -> Candle {
         Candle {
             open: close - 0.5,
@@ -788,6 +831,60 @@ mod tests {
             close,
             volume: 100.0,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn chart_axes_canvas_and_legends_share_the_resolved_surface() {
+        use super::super::theme::ThemePreference;
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart.timeline = vec![TimelinePoint {
+            price: 10.0,
+            average: Some(9.5),
+            volume: 100.0,
+            ..Default::default()
+        }];
+        snapshot.chart.candles = vec![candle(10.0); 10];
+        snapshot.floating_style.background = 0x102030ff;
+        snapshot.chart.style.background = 0x00000080;
+        for period in [ChartPeriod::Timeline, ChartPeriod::Day] {
+            snapshot.chart.period = period;
+            for (preference, background) in [
+                (ThemePreference::Auto, Color::Reset),
+                (ThemePreference::Light, Color::Rgb(250, 250, 250)),
+                (ThemePreference::Dark, Color::Rgb(18, 18, 18)),
+                (ThemePreference::Custom, Color::Rgb(8, 16, 24)),
+            ] {
+                let theme = ThemeEnvironment::default().resolve(
+                    preference,
+                    true,
+                    false,
+                    &snapshot.floating_style,
+                );
+                let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+                let rendered = terminal
+                    .draw(|frame| {
+                        draw_chart_with_theme(
+                            frame,
+                            frame.area(),
+                            &snapshot,
+                            CandleViewport::default(),
+                            theme,
+                        )
+                    })
+                    .unwrap();
+                // Inspect the completed frame: backend diffs intentionally skip the
+                // hidden second cells of wide Chinese glyphs.
+                for y in 2..29 {
+                    for x in 0..100 {
+                        assert_eq!(
+                            rendered.buffer[(x, y)].bg,
+                            background,
+                            "{period:?} {preference:?} at {x},{y}"
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -873,7 +970,7 @@ mod tests {
         assert_eq!(averages[0].values[249], Some(125.5));
         let visible = visible_average(&averages[0], 280..300);
         assert_eq!(visible[0][0], (0.0, 156.5));
-        let legend = candle_legend(&averages, 299, chart.cost, &chart.style);
+        let legend = candle_legend(&averages, 299, chart.cost, test_palette(&chart));
         assert_eq!(legend[0].content, "MA250 175.50  ");
         assert_eq!(legend[1].content, "MA5 298.00  ");
     }
@@ -890,7 +987,7 @@ mod tests {
         let (low, high) = candle_bounds(&chart, 19..20, &averages);
         assert!(low < 9.0 && high > 90.0);
         assert_eq!(
-            candle_legend(&averages, 19, chart.cost, &chart.style)
+            candle_legend(&averages, 19, chart.cost, test_palette(&chart))
                 .last()
                 .unwrap()
                 .content,
@@ -913,7 +1010,7 @@ mod tests {
         assert_eq!(segments[0].last().unwrap().0, 1.0);
         assert_eq!(segments[1][0].0, 5.0);
         assert_eq!(
-            candle_legend(&averages, 4, chart.cost, &chart.style)[0].content,
+            candle_legend(&averages, 4, chart.cost, test_palette(&chart))[0].content,
             "MA3 --  "
         );
     }

@@ -40,5 +40,5 @@ jobs:
       - name: Build native application
         run: cargo build -p mystocks --locked --target ${{ matrix.target }}
       # 业务与适配层回归统一在这里跑；发布任务只负责构建产物。
-      - name: Business regression
-        run: cargo test -p mystocks -p mystocks-domain -p mystocks-application -p mystocks-tdx -p mystocks-infrastructure -p mystocks-platform --locked --target ${{ matrix.target }}
+      - name: Business and terminal UI regression
+        run: cargo test -p mystocks -p mystocks-domain -p mystocks-application -p mystocks-tdx -p mystocks-infrastructure -p mystocks-platform -p mystocks-ui-ratatui --locked --target ${{ matrix.target }}

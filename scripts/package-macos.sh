@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建原生 macOS 包。每次在新 staging 目录工作，避免覆盖运行中的应用。
+# 构建终端 macOS 包。每次在新 staging 目录工作，避免覆盖运行中的应用。
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +23,47 @@ mkdir -p "$PACKAGE_ROOT"
 STAGING_DIR="$(mktemp -d "$PACKAGE_ROOT/macos-$CPU_ARCH-XXXXXX")"
 BUNDLE="$STAGING_DIR/MyStocks.app"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
-cp "$EXECUTABLE" "$BUNDLE/Contents/MacOS/MyStocks"
+# current_exe() must remain a real binary inside the bundle: it is copied as
+# the detached update helper. The updater restarts Contents/MacOS/MyStocks,
+# so that fixed path must also open Terminal when launched without a TTY.
+cp "$EXECUTABLE" "$BUNDLE/Contents/MacOS/mystocks-bin"
+python3 -I - "$BUNDLE/Contents/MacOS/MyStocks" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_text(r'''#!/bin/bash
+set -euo pipefail
+BINARY="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/mystocks-bin"
+
+# Helpers and noninteractive CLI operations must never open Terminal.
+if [[ "${1:-}" == --apply-update ]]; then
+  exec "$BINARY" "$@"
+fi
+for argument in "$@"; do
+  case "$argument" in
+    --help|-h|--check|--import-legacy) exec "$BINARY" "$@" ;;
+  esac
+done
+if [[ -t 0 && -t 1 ]]; then
+  exec "$BINARY" "$@"
+fi
+
+# Pass values as argv to AppleScript, never interpolate them into its source.
+# Quote each shell word separately, including empty arguments and the cwd.
+# Updater restarts arrive here with stdio deliberately set to /dev/null.
+exec /usr/bin/osascript - "$PWD" "$BINARY" "$@" <<'APPLESCRIPT'
+on run argv
+    set commandText to "cd -- " & quoted form of (item 1 of argv) & " && exec"
+    repeat with wordIndex from 2 to count of argv
+        set commandText to commandText & " " & quoted form of (item wordIndex of argv)
+    end repeat
+    tell application "Terminal"
+        do script ("/bin/bash -c " & quoted form of commandText)
+        activate
+    end tell
+end run
+APPLESCRIPT
+''')
+PY
+chmod 755 "$BUNDLE/Contents/MacOS/MyStocks" "$BUNDLE/Contents/MacOS/mystocks-bin"
 cp "$PROJECT_ROOT/LICENSE" "$BUNDLE/Contents/Resources/LICENSE"
 cp "$PROJECT_ROOT/crates/tdx/LICENSE" "$BUNDLE/Contents/Resources/gotdx-LICENSE.txt"
 cp "$PROJECT_ROOT/assets/icons/icon-runtime.png" "$BUNDLE/Contents/Resources/icon-runtime.png"
@@ -44,15 +84,15 @@ metadata = {
     'CFBundleDisplayName':'myStocks', 'CFBundlePackageType':'APPL',
     'CFBundleShortVersionString':sys.argv[2], 'CFBundleVersion':sys.argv[3],
     'MyStocksVersion':sys.argv[4], 'CFBundleIconFile':'MyStocks.icns',
-    'LSUIElement':True, 'NSHighResolutionCapable':True,
-    'LSMinimumSystemVersion':'12.0', 'NSPrincipalClass':'NSApplication',
+    'LSMinimumSystemVersion':'12.0',
 }
 with open(sys.argv[1], 'wb') as stream:
     plistlib.dump(metadata,stream)
 PY
 plutil -lint "$BUNDLE/Contents/Info.plist"
+codesign --force --sign - "$BUNDLE/Contents/MacOS/mystocks-bin"
 codesign --force --sign - "$BUNDLE"
-codesign --verify --strict "$BUNDLE"
+codesign --verify --deep --strict "$BUNDLE"
 RELEASE_LABEL="${MYSTOCKS_TAG:-v${WORKSPACE_VERSION}}"
 RELEASE_LABEL="${RELEASE_LABEL//\//-}"
 ARCHIVE="$PACKAGE_ROOT/MyStocks-macos-release-$RELEASE_LABEL-$CPU_ARCH.zip"
@@ -60,5 +100,7 @@ if [[ -e "$ARCHIVE" ]]; then
   printf 'Archive exists: %s. Move it before packaging again.\n' "$ARCHIVE" >&2
   exit 1
 fi
-ditto -c -k --sequesterRsrc --keepParent "$BUNDLE" "$ARCHIVE"
+# The updater accepts only MyStocks.app/ entries; AppleDouble/__MACOSX
+# resource-fork entries would make the release archive fail validation.
+ditto -c -k --norsrc --noextattr --keepParent "$BUNDLE" "$ARCHIVE"
 printf 'Bundle: %s\nArchive: %s\n' "$BUNDLE" "$ARCHIVE"

@@ -44,7 +44,12 @@ pub(crate) fn sections_with_network_interfaces(
                                 && is_terminal_field(leaf) == style_section
                                 && (source_id != "chart" || !is_style_chart_field(leaf))
                         })
-                        .map(|(leaf, current)| {
+                        .map(|(leaf, stored_current)| {
+                            let current = if leaf == "terminal_disguise_choice" {
+                                json!(config.appearance.effective_terminal_disguise_choice())
+                            } else {
+                                stored_current.clone()
+                            };
                             let key = format!("{source_id}.{leaf}");
                             let choices = if leaf == "network_interface" {
                                 Some(network_interface_choices(config, interfaces))
@@ -395,8 +400,9 @@ fn is_terminal_field(field: &str) -> bool {
             | "terminal_show_grid"
             | "terminal_bold"
             | "terminal_color_enabled"
-            | "terminal_disguise_enabled"
-            | "terminal_disguise_mode"
+            | "terminal_disguise_choice"
+            | "terminal_page_shortcut_modifier"
+            | "terminal_theme"
     )
 }
 
@@ -404,6 +410,8 @@ fn is_hidden_field(field: &str) -> bool {
     matches!(
         field,
         "user_id"
+            | "terminal_disguise_enabled"
+            | "terminal_disguise_mode"
             | "token"
             | "remember_token"
             | "hotkey"
@@ -502,10 +510,22 @@ fn choices(field: &str) -> Option<Vec<(String, String)>> {
             ("none", "除权"),
             ("backward", "后复权"),
         ],
-        "terminal_disguise_mode" => &[
+        "terminal_disguise_choice" => &[
+            ("off", "关闭"),
             ("blank", "空白"),
             ("processes", "top/ps"),
             ("simple", "简洁模式"),
+        ],
+        "terminal_page_shortcut_modifier" => &[
+            ("alt", "Alt"),
+            ("ctrl_alt", "Ctrl+Alt"),
+            ("function_keys", "功能键"),
+        ],
+        "terminal_theme" => &[
+            ("auto", "自动"),
+            ("light", "浅色"),
+            ("dark", "深色"),
+            ("custom", "自定义"),
         ],
         "hot_sector_sort_field" | "hot_concept_sort_field" => {
             &[("mainnetinflow", "主力净流入"), ("pct", "涨跌幅")]
@@ -570,8 +590,11 @@ fn help(field: &str) -> &'static str {
         "terminal_column_order" => "勾选终端列及其顺序；取消后重新勾选会移到末尾。",
         "terminal_column_widths" => "终端列宽 JSON；缺省宽度按内容适配。",
         "terminal_tone_columns" => "选择按涨跌颜色显示的列；未选择的列使用终端默认文字色。",
-        "terminal_disguise_enabled" => "摸鱼伪装：以空白、top/ps 或简洁模式替换行情内容。",
-        "terminal_disguise_mode" => "选择伪装时显示的替代内容；按住空格可临时显示真实页面。",
+        "terminal_disguise_choice" => {
+            "首页伪装样式。关闭显示正常行情；按住空格临时显示真实页面，松开恢复伪装。"
+        }
+        "terminal_page_shortcut_modifier" => "设置页面切换快捷键使用的修饰键。",
+        "terminal_theme" => "终端界面主题；自定义使用终端当前颜色设置。",
         "column_order" => "按稳定列 ID 输入 JSON 数组，调整悬浮窗列顺序。",
         "column_max_widths" => "JSON 对象的键为列 ID，值 0 表示内容自适应。",
         "window_rect" | "market_breadth_window_rect" | "chart_window_rect" => {
@@ -653,8 +676,9 @@ fn label(field: &str) -> &str {
         "terminal_show_grid" => "显示网格",
         "terminal_bold" => "粗体文字",
         "terminal_color_enabled" => "启用终端颜色",
-        "terminal_disguise_enabled" => "摸鱼伪装",
-        "terminal_disguise_mode" => "伪装样式",
+        "terminal_disguise_choice" => "摸鱼伪装 / 简洁模式",
+        "terminal_page_shortcut_modifier" => "页面快捷键修饰键",
+        "terminal_theme" => "终端主题",
         "market_breadth_hotkey" => "大盘全局快捷键",
         "hover_reading_enabled" => "悬停阅读增强",
         "hover_reading_delay_secs" => "阅读增强等待（秒）",
@@ -738,8 +762,9 @@ fn english_label(field: &str) -> String {
         "terminal_show_grid" => "Show grid".into(),
         "terminal_bold" => "Bold text".into(),
         "terminal_color_enabled" => "Enable terminal colors".into(),
-        "terminal_disguise_enabled" => "Disguise".into(),
-        "terminal_disguise_mode" => "Disguise style".into(),
+        "terminal_disguise_choice" => "Disguise / simple mode".into(),
+        "terminal_page_shortcut_modifier" => "Page shortcut modifier".into(),
+        "terminal_theme" => "Terminal theme".into(),
         "timeline_chart_adjustment" => "K-line adjustment".into(),
         "timeline_chart_price_line_width" => "Timeline price line width (px)".into(),
         "timeline_chart_avg_line_width" => "Average line width (px)".into(),
@@ -761,6 +786,11 @@ fn english_label(field: &str) -> String {
 }
 fn english_help(field: &str) -> &'static str {
     match field {
+        "terminal_disguise_choice" => {
+            "Home page disguise. Off shows quotes; hold Space to peek and release to restore."
+        }
+        "terminal_page_shortcut_modifier" => "Choose the modifier for page switching shortcuts.",
+        "terminal_theme" => "Terminal theme; Custom uses the configured terminal colors.",
         "network_interface" => {
             "Leave empty for system routing. A selected interface disables the remote proxy."
         }
@@ -802,9 +832,17 @@ fn english_choice(field: &str, value: &str, fallback: &str) -> String {
         ("timeline_chart_adjustment", "forward") => "Forward adjusted",
         ("timeline_chart_adjustment", "none") => "Ex-rights",
         ("timeline_chart_adjustment", "backward") => "Backward adjusted",
-        ("terminal_disguise_mode", "blank") => "Blank",
-        ("terminal_disguise_mode", "processes") => "top/ps",
-        ("terminal_disguise_mode", "simple") => "Simple mode",
+        ("terminal_disguise_choice", "off") => "Off",
+        ("terminal_disguise_choice", "blank") => "Blank",
+        ("terminal_disguise_choice", "processes") => "top/ps",
+        ("terminal_disguise_choice", "simple") => "Simple mode",
+        ("terminal_page_shortcut_modifier", "alt") => "Alt",
+        ("terminal_page_shortcut_modifier", "ctrl_alt") => "Ctrl+Alt",
+        ("terminal_page_shortcut_modifier", "function_keys") => "Function keys",
+        ("terminal_theme", "auto") => "Automatic",
+        ("terminal_theme", "light") => "Light",
+        ("terminal_theme", "dark") => "Dark",
+        ("terminal_theme", "custom") => "Custom",
         (_, "mainnetinflow") => "Main net inflow",
         (_, "pct") => "Change %",
         (_, "desc") => "Highest first",
@@ -903,6 +941,14 @@ mod tests {
         assert!(style.fields.iter().all(|field| {
             field.key.starts_with("appearance.") || field.key.starts_with("chart.")
         }));
+        assert!(style.fields.iter().any(|field| {
+            field.key == "appearance.terminal_disguise_choice"
+                && matches!(&field.kind, FieldKind::Choice { options } if options.iter().map(|(value, _)| value.as_str()).collect::<Vec<_>>() == vec!["off", "blank", "processes", "simple"])
+        }));
+        assert!(!style.fields.iter().any(|field| {
+            field.key == "appearance.terminal_disguise_enabled"
+                || field.key == "appearance.terminal_disguise_mode"
+        }));
         for key in [
             "appearance.language",
             "appearance.terminal_visible_columns",
@@ -911,8 +957,9 @@ mod tests {
             "appearance.terminal_show_grid",
             "appearance.terminal_bold",
             "appearance.terminal_color_enabled",
-            "appearance.terminal_disguise_enabled",
-            "appearance.terminal_disguise_mode",
+            "appearance.terminal_disguise_choice",
+            "appearance.terminal_page_shortcut_modifier",
+            "appearance.terminal_theme",
             "chart.daily_kline_ma_periods",
             "chart.timeline_chart_fixed_range_enabled",
             "chart.timeline_chart_candle_style",
@@ -941,7 +988,12 @@ mod tests {
     fn terminal_style_snapshot_is_typed_and_defaults_when_older_snapshots_omit_it() {
         let default = crate::ui::TerminalStyle::default();
         assert!(default.show_header && default.show_borders && default.color_enabled);
-        assert!(!default.show_grid && !default.bold && !default.disguise_enabled);
+        assert!(!default.show_grid && !default.bold);
+        assert_eq!(
+            default.page_shortcut_modifier,
+            crate::ui::PageShortcutModifier::Alt
+        );
+        assert_eq!(default.theme, crate::ui::TerminalTheme::Auto);
         assert_eq!(
             default.disguise_mode,
             crate::ui::TerminalDisguiseMode::Blank
@@ -956,6 +1008,23 @@ mod tests {
             serde_json::from_value(json!({"show_grid": true})).unwrap();
         assert!(partial.show_grid);
         assert!(partial.show_header && partial.show_borders && partial.color_enabled);
+        assert_eq!(
+            partial.page_shortcut_modifier,
+            crate::ui::PageShortcutModifier::Alt
+        );
+        assert_eq!(partial.theme, crate::ui::TerminalTheme::Auto);
+        assert_eq!(
+            serde_json::to_value(crate::ui::PageShortcutModifier::CtrlAlt).unwrap(),
+            json!("ctrl_alt")
+        );
+        assert_eq!(
+            serde_json::to_value(crate::ui::PageShortcutModifier::FunctionKeys).unwrap(),
+            json!("function_keys")
+        );
+        assert_eq!(
+            serde_json::to_value(crate::ui::TerminalTheme::Custom).unwrap(),
+            json!("custom")
+        );
         assert_eq!(
             serde_json::to_value(crate::ui::TerminalDisguiseMode::Processes).unwrap(),
             json!("processes")

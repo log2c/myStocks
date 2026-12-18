@@ -549,11 +549,27 @@ impl Runtime {
             show_grid: self.config.appearance.terminal_show_grid,
             bold: self.config.appearance.terminal_bold,
             color_enabled: self.config.appearance.terminal_color_enabled,
-            disguise_enabled: self.config.appearance.terminal_disguise_enabled,
-            disguise_mode: match self.config.appearance.terminal_disguise_mode.as_str() {
+            disguise_mode: match self.config.appearance.effective_terminal_disguise_choice() {
+                "off" => TerminalDisguiseMode::Off,
                 "processes" => TerminalDisguiseMode::Processes,
                 "simple" => TerminalDisguiseMode::Simple,
                 _ => TerminalDisguiseMode::Blank,
+            },
+            page_shortcut_modifier: match self
+                .config
+                .appearance
+                .terminal_page_shortcut_modifier
+                .as_str()
+            {
+                "ctrl_alt" => PageShortcutModifier::CtrlAlt,
+                "function_keys" => PageShortcutModifier::FunctionKeys,
+                _ => PageShortcutModifier::Alt,
+            },
+            theme: match self.config.appearance.terminal_theme.as_str() {
+                "light" => TerminalTheme::Light,
+                "dark" => TerminalTheme::Dark,
+                "custom" => TerminalTheme::Custom,
+                _ => TerminalTheme::Auto,
             },
         };
         self.state.floating_style = presentation::floating_style(&self.config);

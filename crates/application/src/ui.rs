@@ -130,10 +130,30 @@ pub struct WindowRect {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalDisguiseMode {
+    Off,
     #[default]
     Blank,
     Processes,
     Simple,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageShortcutModifier {
+    #[default]
+    Alt,
+    CtrlAlt,
+    FunctionKeys,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalTheme {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+    Custom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,8 +164,9 @@ pub struct TerminalStyle {
     pub show_grid: bool,
     pub bold: bool,
     pub color_enabled: bool,
-    pub disguise_enabled: bool,
     pub disguise_mode: TerminalDisguiseMode,
+    pub page_shortcut_modifier: PageShortcutModifier,
+    pub theme: TerminalTheme,
 }
 
 impl Default for TerminalStyle {
@@ -156,8 +177,9 @@ impl Default for TerminalStyle {
             show_grid: false,
             bold: false,
             color_enabled: true,
-            disguise_enabled: false,
             disguise_mode: TerminalDisguiseMode::Blank,
+            page_shortcut_modifier: PageShortcutModifier::Alt,
+            theme: TerminalTheme::Auto,
         }
     }
 }

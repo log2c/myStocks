@@ -1,6 +1,120 @@
 use mystocks_domain::*;
 
 #[test]
+fn terminal_preferences_default_and_migrate_legacy_disguise_with_new_choice_precedence() {
+    let fresh = Config::default().normalized();
+    assert_eq!(
+        fresh.appearance.terminal_disguise_choice.as_deref(),
+        Some("blank")
+    );
+    assert_eq!(fresh.appearance.terminal_page_shortcut_modifier, "alt");
+    assert_eq!(fresh.appearance.terminal_theme, "auto");
+
+    let legacy_off: Config = serde_json::from_value(serde_json::json!({
+        "appearance": {
+            "terminal_disguise_enabled": false,
+            "terminal_disguise_mode": "processes"
+        }
+    }))
+    .unwrap();
+    let legacy_off = legacy_off.normalized();
+    assert_eq!(
+        legacy_off.appearance.terminal_disguise_choice.as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        legacy_off.appearance.effective_terminal_disguise_choice(),
+        "off"
+    );
+
+    let legacy_mode: Config = serde_json::from_value(serde_json::json!({
+        "appearance": {
+            "terminal_disguise_enabled": true,
+            "terminal_disguise_mode": "simple"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        legacy_mode
+            .normalized()
+            .appearance
+            .effective_terminal_disguise_choice(),
+        "simple"
+    );
+
+    let new_wins: Config = serde_json::from_value(serde_json::json!({
+        "appearance": {
+            "terminal_disguise_choice": "blank",
+            "terminal_disguise_enabled": false,
+            "terminal_disguise_mode": "processes"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        new_wins
+            .normalized()
+            .appearance
+            .effective_terminal_disguise_choice(),
+        "blank"
+    );
+}
+
+#[test]
+fn terminal_preferences_normalize_and_roundtrip_all_choices() {
+    for modifier in ["alt", "ctrl_alt", "function_keys"] {
+        for theme in ["auto", "light", "dark", "custom"] {
+            for disguise in ["off", "blank", "processes", "simple"] {
+                let config: Config = serde_json::from_value(serde_json::json!({
+                    "appearance": {
+                        "terminal_disguise_choice": disguise,
+                        "terminal_disguise_enabled": false,
+                        "terminal_disguise_mode": "processes",
+                        "terminal_page_shortcut_modifier": modifier,
+                        "terminal_theme": theme
+                    }
+                }))
+                .unwrap();
+                let config = config.normalized();
+                assert_eq!(
+                    config.appearance.effective_terminal_disguise_choice(),
+                    disguise
+                );
+                assert_eq!(config.appearance.terminal_page_shortcut_modifier, modifier);
+                assert_eq!(config.appearance.terminal_theme, theme);
+                let reloaded: Config =
+                    serde_json::from_value(serde_json::to_value(config.for_persistence()).unwrap())
+                        .unwrap();
+                assert_eq!(reloaded.normalized(), config);
+            }
+        }
+    }
+    let mut invalid = Config::default();
+    invalid.appearance.terminal_page_shortcut_modifier = "invalid".into();
+    invalid.appearance.terminal_theme = "invalid".into();
+    invalid.appearance.terminal_disguise_choice = Some("invalid".into());
+    invalid.normalize();
+    assert_eq!(invalid.appearance.terminal_page_shortcut_modifier, "alt");
+    assert_eq!(invalid.appearance.terminal_theme, "auto");
+    assert_eq!(
+        invalid.appearance.terminal_disguise_choice.as_deref(),
+        Some("blank")
+    );
+    invalid.appearance.terminal_page_shortcut_modifier = " CTRL_ALT ".into();
+    invalid.appearance.terminal_theme = " LIGHT ".into();
+    invalid.appearance.terminal_disguise_choice = Some(" SIMPLE ".into());
+    invalid.normalize();
+    assert_eq!(
+        invalid.appearance.terminal_page_shortcut_modifier,
+        "ctrl_alt"
+    );
+    assert_eq!(invalid.appearance.terminal_theme, "light");
+    assert_eq!(
+        invalid.appearance.terminal_disguise_choice.as_deref(),
+        Some("simple")
+    );
+}
+
+#[test]
 fn defaults_and_persisted_column_ids_match_old_app() {
     let cfg = Config::default();
     assert_eq!(cfg.refresh.poll_ms, 1000);
@@ -40,7 +154,6 @@ fn defaults_and_persisted_column_ids_match_old_app() {
     assert!(!cfg.appearance.terminal_show_grid);
     assert!(!cfg.appearance.terminal_bold);
     assert!(cfg.appearance.terminal_color_enabled);
-    assert!(!cfg.appearance.terminal_disguise_enabled);
     assert_eq!(cfg.appearance.terminal_disguise_mode, "blank");
     assert_eq!(cfg.appearance.terminal_column_widths[&1], 16);
     assert_eq!(
@@ -54,7 +167,6 @@ fn defaults_and_persisted_column_ids_match_old_app() {
     assert!(!legacy.appearance.terminal_show_grid);
     assert!(!legacy.appearance.terminal_bold);
     assert!(legacy.appearance.terminal_color_enabled);
-    assert!(!legacy.appearance.terminal_disguise_enabled);
     assert_eq!(legacy.appearance.terminal_disguise_mode, "blank");
     assert_eq!(
         legacy.appearance.terminal_tone_columns,
